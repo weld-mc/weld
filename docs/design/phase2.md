@@ -704,6 +704,28 @@ Fabric API 0.169.0+26.3 (bytecode: networking v1 6.4.4, resource loader v1 3.1.3
 1. **The content bundle**: one zip per server, the single thing a client installs:
    - `weld/content.json` (today's content list: entries in registration order, vanilla's counts, the Minecraft
      version, a `bundle_format` number), `pack.mcmeta`, and `assets/…` (the mods' models, textures and names).
+     Format 2 (step 6d): each block entry also has `block` (destroy time, explosion resistance, friction, needs the
+     right tool), which the client applies over its copy of `copy_of`. The client predicts breaking with these, so a
+     copy's own settings made blocks break on the client and come back (ghost blocks; found with hello_wasm's
+     glow block, `strength(1.0)` and `mined_with` over glowstone's 0.3 and no tool).
+
+     **Bundle formats (decided 2026-12-12):** a player only ever needs the newest Weld Client for their game.
+     - Formats only add fields; a missing one means the old way (format 1 has no `block`: the copy's settings stay).
+     - Weld Client reads every format from `MIN_BUNDLE_FORMAT` to `BUNDLE_FORMAT` (`ContentList.java`). A newer
+       format than it reads: "update Weld Client"; older than its minimum: "the server needs a newer Weld".
+     - A Weld Client fix that sends nothing new changes no format.
+     - The minimum follows the jar, not the Minecraft version: a jar runs on whatever versions its `fabric.mod.json`
+       range says, big or small. It rises only when the jar drops its oldest Minecraft version, to the oldest format
+       a server for the oldest one left can send, and the readers below it are deleted. A new jar line for a new
+       Minecraft version starts at the format current then.
+
+       | When | Servers send | Newest client reads |
+       |---|---|---|
+       | 26.3 today | 1–2 | 1–2 |
+       | a format 3 is added | 26.3: 1–3 | 1–3 |
+       | the same jar also runs 26.4 | 26.3: 1–3, 26.4: 3 | 1–3 |
+       | a new jar line for 27.0 (from format 4) | 27.0: 4+ | 27.0 jar: 4+; 26.x jar: 1–4 |
+       | the 26.x jar drops 26.3 | 26.4: 3+ | 3–4 |
    - So the bundle *is* a resource pack too: the launcher (option B), the download (option C) and, one day, plain
      clients all use the same file.
    - Built by the server at startup from what was registered, plus the mods' assets. Mods keep their assets in an

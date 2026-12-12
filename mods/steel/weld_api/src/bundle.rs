@@ -21,7 +21,7 @@ use super::{Kind, Registered};
 
 /// The bundle layout's version. A client that only knows older formats asks for an update
 /// instead of downloading.
-pub const BUNDLE_FORMAT: u32 = 1;
+pub const BUNDLE_FORMAT: u32 = 2;
 
 /// A built bundle: its bytes and their SHA-256.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,9 +138,19 @@ pub fn content_json(registered: &Registered) -> String {
             Kind::Item => "item",
         };
         let comma = if i + 1 < registered.client.len() { "," } else { "" };
+        // Format 2: a block's own settings (`ClientBlock`), as the server has them.
+        let block = e.block.map_or_else(String::new, |b| {
+            format!(
+                ", \"block\": {{ \"destroy_time\": {}, \"explosion_resistance\": {}, \"friction\": {}, \"requires_tool\": {} }}",
+                json_number(b.destroy_time),
+                json_number(b.explosion_resistance),
+                json_number(b.friction),
+                b.requires_tool
+            )
+        });
         let _ = writeln!(
             out,
-            "    {{ \"kind\": \"{kind}\", \"id\": {}, \"copy_of\": {}, \"looks_like\": {}, \"name\": {} }}{comma}",
+            "    {{ \"kind\": \"{kind}\", \"id\": {}, \"copy_of\": {}, \"looks_like\": {}, \"name\": {}{block} }}{comma}",
             json_text(&e.id.to_string()),
             json_text(&e.copy_of.to_string()),
             json_text(&e.looks_like.to_string()),
@@ -150,6 +160,11 @@ pub fn content_json(registered: &Registered) -> String {
     let _ = writeln!(out, "  ]");
     let _ = writeln!(out, "}}");
     out
+}
+
+/// A number as JSON (which has no infinity or NaN; no block setting is either).
+fn json_number(v: f32) -> String {
+    if v.is_finite() { format!("{v:?}") } else { "0.0".to_owned() }
 }
 
 fn json_text(s: &str) -> String {
@@ -246,6 +261,12 @@ mod tests {
             looks_like: Identifier::vanilla_static("stone"),
             name: name.into(),
             block_item,
+            block: (kind == Kind::Block).then_some(crate::mods::weld_api::ClientBlock {
+                destroy_time: 1.0,
+                explosion_resistance: 6.5,
+                friction: 0.6,
+                requires_tool: true,
+            }),
         };
         Registered {
             vanilla_blocks: 10,
@@ -302,8 +323,12 @@ mod tests {
         );
         assert_eq!(files["assets/gems/textures/item/ruby.png"], b"png");
         let content: serde_json::Value = serde_json::from_slice(&files["weld/content.json"]).unwrap();
-        assert_eq!(content["bundle_format"], 1);
+        assert_eq!(content["bundle_format"], 2);
         assert_eq!(content["entries"][2]["id"], "gems:ruby");
+        let block = &content["entries"][0]["block"];
+        assert_eq!((block["destroy_time"].as_f64(), block["requires_tool"].as_bool()), (Some(1.0), Some(true)));
+        assert_eq!(block["explosion_resistance"].as_f64(), Some(6.5));
+        assert!(content["entries"][1].get("block").is_none(), "items have no block settings");
         let pack: serde_json::Value = serde_json::from_slice(&files["pack.mcmeta"]).unwrap();
         assert!(pack["pack"]["min_format"][0].as_u64().unwrap() > 0);
     }

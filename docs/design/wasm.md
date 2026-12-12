@@ -768,6 +768,19 @@ The test for the whole step: `example_gems` rewritten on `weld-mod` only.
   nothing. The epoch ticker now starts with the first package and runs for the server's run; each hook call will
   set its own deadline (part 4). Left for part 3: a mod's stdout/stderr is collected in a buffer per run today,
   so the hooks need a stream that logs line by line; and the registrar's calls must be refused from a hook.
+  **Part 3 built (2026-12-12):** WIT 0.1.1 gains a `hooks` interface (`held-item`, `block-state`, `use-context`,
+  `drops-context`, all resources; `pos` a record), `on-used`/`on-drops` on `block-builder` (a number the mod picks),
+  and the exports `call-used`/`call-drops`, looked up by name so 0.1.0 packages still load. `weld-mod` keeps a
+  mod's closures in a table and sends only the number; its `hooks` module has the woven one's names and methods
+  (`player_name` returns a `String` in both now). On the server a hook is `Hook::Native(closure)` or
+  `Hook::Wasm(n)`; both go through `ModRef::enter`, which hands the call the mod's instance under its lock, so the
+  marker, lock and time limits are the same. The context is lent for the call and taken back; `tell-player`
+  queues lines, sent after the hook returns. Each call gets the deadline `tick_limit_ms` (part 4 refines it). A
+  trap, a missing export or a registrar call from a hook is a failure (`on_mod_failure`). A mod's output goes to the
+  log line by line (at most 200 lines a call; the old buffer trapped a mod after 64 KiB). The import checks (Weld's
+  and the server's) skip type imports: a world whose exports use `use-context` imports its name, which reaches
+  nothing. Tested: `hello_wasm`'s `on_drops` runs in its instance through the adapter (shears: 9 glowstone dust;
+  otherwise the declared drops).
 - **6e The ruby mod** on `weld-mod`, both forms (no drop code left: declared `Loot`), a small
   test mod with a `drops` hook and a `used` hook, Flint parity, in-game check with Weld Client.
 

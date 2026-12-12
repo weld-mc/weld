@@ -31,7 +31,7 @@ pub mod bindings {
     });
 }
 
-use bindings::weld::api::{log as host_log, loot as wire, registrar as host};
+use bindings::weld::api::{hooks as host_hooks, log as host_log, loot as wire, registrar as host};
 
 /// Declared drops: `Loot`, its conditions (`correct_tool()`, `silk_touch()`, ...), `Tier` and `Tool`. The
 /// same file the server compiles for woven mods, so both forms build the same `Loot`.
@@ -40,8 +40,259 @@ pub mod loot;
 
 /// The names a mod uses (the conditions are in `loot`: `use weld_mod::loot::*;`).
 pub mod prelude {
+    pub use super::hooks::{Drops, Used};
     pub use super::loot::{Loot, Tier, Tool};
     pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};
+}
+
+/// Block hooks: what `on_used` and `on_drops` get and answer. The same names and methods as woven mods'
+/// (`weld_api/src/hooks.rs`); here each call asks the server.
+pub mod hooks {
+    use std::cell::RefCell;
+
+    use super::host_hooks as host;
+
+    /// What an `on_used` hook decided.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Used {
+        /// Done: the base behaviour and the held item's use don't run.
+        Handled,
+        /// Not handled: the base behaviour runs.
+        Pass,
+    }
+
+    /// What an `on_drops` hook decided.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Drops {
+        /// The block's declared drops (`.drops(..)`).
+        Default,
+        /// These instead: item keys and counts.
+        Items(Vec<(String, i32)>),
+    }
+
+    impl Drops {
+        /// These items instead of the declared drops: `Drops::items([("minecraft:coal", 2)])`.
+        pub fn items<'s>(list: impl IntoIterator<Item = (&'s str, i32)>) -> Self {
+            Self::Items(list.into_iter().map(|(k, n)| (k.to_owned(), n)).collect())
+        }
+    }
+
+    /// A block position.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct Pos {
+        pub x: i32,
+        pub y: i32,
+        pub z: i32,
+    }
+
+    /// A side of a block.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Face {
+        Down,
+        Up,
+        North,
+        South,
+        West,
+        East,
+    }
+
+    /// Which hand.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Hand {
+        Main,
+        Off,
+    }
+
+    /// An item stack a hook looks at.
+    pub struct Held(host::HeldItem);
+
+    impl Held {
+        /// The item's key, as "minecraft:stick"; "minecraft:air" for an empty hand.
+        #[must_use]
+        pub fn item(&self) -> String {
+            self.0.item()
+        }
+        /// Whether it's this item.
+        #[must_use]
+        pub fn is(&self, item: &str) -> bool {
+            self.0.item() == item
+        }
+        /// Whether the hand is empty.
+        #[must_use]
+        pub fn is_empty(&self) -> bool {
+            self.0.is_empty()
+        }
+        /// How many.
+        #[must_use]
+        pub fn count(&self) -> i32 {
+            self.0.count()
+        }
+        /// An enchantment's level (0 without it).
+        #[must_use]
+        pub fn enchantment(&self, id: &str) -> i32 {
+            self.0.enchantment(id)
+        }
+        /// Whether the item is in this item tag.
+        #[must_use]
+        pub fn in_tag(&self, tag: &str) -> bool {
+            self.0.in_tag(tag)
+        }
+    }
+
+    /// A block state a hook looks at.
+    pub struct State(host::BlockState);
+
+    impl State {
+        /// The block's key, as "example_gems:ruby_lamp".
+        #[must_use]
+        pub fn block(&self) -> String {
+            self.0.block()
+        }
+        /// Whether it's this block.
+        #[must_use]
+        pub fn is(&self, block: &str) -> bool {
+            self.0.block() == block
+        }
+        /// A property's value ("true", "north", ...), if the block has it.
+        #[must_use]
+        pub fn property(&self, name: &str) -> Option<String> {
+            self.0.property(name)
+        }
+    }
+
+    const fn pos(p: host::Pos) -> Pos {
+        Pos { x: p.x, y: p.y, z: p.z }
+    }
+    const fn host_pos(p: Pos) -> host::Pos {
+        host::Pos { x: p.x, y: p.y, z: p.z }
+    }
+
+    /// What an `on_used` hook gets.
+    pub struct UseContext<'a>(&'a host::UseContext);
+
+    impl UseContext<'_> {
+        /// The player's name.
+        #[must_use]
+        pub fn player_name(&self) -> String {
+            self.0.player_name()
+        }
+        /// The hand used (the hook runs once per hand, main hand first).
+        #[must_use]
+        pub fn hand(&self) -> Hand {
+            match self.0.hand() {
+                host::Hand::Main => Hand::Main,
+                host::Hand::Off => Hand::Off,
+            }
+        }
+        /// What's in that hand.
+        #[must_use]
+        pub fn held(&self) -> Held {
+            Held(self.0.held())
+        }
+        /// Where the block is.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos())
+        }
+        /// The block's state.
+        #[must_use]
+        pub fn state(&self) -> State {
+            State(self.0.state())
+        }
+        /// The side clicked.
+        #[must_use]
+        pub fn face(&self) -> Face {
+            match self.0.face() {
+                host::Face::Down => Face::Down,
+                host::Face::Up => Face::Up,
+                host::Face::North => Face::North,
+                host::Face::South => Face::South,
+                host::Face::West => Face::West,
+                host::Face::East => Face::East,
+            }
+        }
+        /// The block at another position.
+        #[must_use]
+        pub fn block_at(&self, at: Pos) -> State {
+            State(self.0.block_at(host_pos(at)))
+        }
+        /// Sends the player a line in chat (when the hook returns).
+        pub fn tell_player(&self, message: &str) {
+            self.0.tell_player(message);
+        }
+    }
+
+    /// What an `on_drops` hook gets.
+    pub struct DropsContext<'a>(&'a host::DropsContext);
+
+    impl DropsContext<'_> {
+        /// The tool (an empty hand when the block wasn't broken by a player).
+        #[must_use]
+        pub fn tool(&self) -> Held {
+            Held(self.0.tool())
+        }
+        /// The explosion's radius, when an explosion broke it.
+        #[must_use]
+        pub fn explosion(&self) -> Option<f32> {
+            self.0.explosion()
+        }
+        /// Where the block is.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos())
+        }
+        /// The state being broken.
+        #[must_use]
+        pub fn state(&self) -> State {
+            State(self.0.state())
+        }
+        /// The block at another position.
+        #[must_use]
+        pub fn block_at(&self, at: Pos) -> State {
+            State(self.0.block_at(host_pos(at)))
+        }
+    }
+
+    type UsedHook = Box<dyn Fn(&UseContext<'_>) -> Used + Send + Sync>;
+    type DropsHook = Box<dyn Fn(&DropsContext<'_>) -> Drops + Send + Sync>;
+
+    thread_local! {
+        /// The mod's hooks, by number (the server keeps only the number).
+        static USED: RefCell<Vec<UsedHook>> = const { RefCell::new(Vec::new()) };
+        static DROPS: RefCell<Vec<DropsHook>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn add_used(hook: UsedHook) -> u32 {
+        USED.with_borrow_mut(|v| {
+            v.push(hook);
+            u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
+        })
+    }
+
+    pub(super) fn add_drops(hook: DropsHook) -> u32 {
+        DROPS.with_borrow_mut(|v| {
+            v.push(hook);
+            u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn __call_used(n: u32, ctx: &host::UseContext) -> super::bindings::Used {
+        let used = USED.with_borrow(|v| v.get(n as usize).map(|h| h(&UseContext(ctx))));
+        match used.unwrap_or_else(|| panic!("the server asked for on_used hook {n}, which this mod never registered")) {
+            Used::Handled => super::bindings::Used::Handled,
+            Used::Pass => super::bindings::Used::Pass,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn __call_drops(n: u32, ctx: &host::DropsContext) -> super::bindings::Drops {
+        let drops = DROPS.with_borrow(|v| v.get(n as usize).map(|h| h(&DropsContext(ctx))));
+        match drops.unwrap_or_else(|| panic!("the server asked for on_drops hook {n}, which this mod never registered")) {
+            Drops::Default => super::bindings::Drops::Default,
+            Drops::Items(list) => super::bindings::Drops::Items(list),
+        }
+    }
 }
 
 /// What a mod's `register` gets.
@@ -159,6 +410,18 @@ impl BlockBuilder {
     /// partly as vanilla then; the server's log names them.
     pub fn vanilla_behavior(self) -> Self {
         self.inner.vanilla_behavior();
+        self
+    }
+    /// Runs when a player right-clicks it (once per hand): `Used::Handled` ends it there, `Used::Pass` lets
+    /// the base behaviour (and the held item's use) run.
+    pub fn on_used(self, hook: impl Fn(&hooks::UseContext<'_>) -> hooks::Used + Send + Sync + 'static) -> Self {
+        self.inner.on_used(hooks::add_used(Box::new(hook)));
+        self
+    }
+    /// Decides its drops in code, the rare case `.drops(Loot)` can't express: `Drops::Default` gives the
+    /// declared drops, `Drops::items(..)` others.
+    pub fn on_drops(self, hook: impl Fn(&hooks::DropsContext<'_>) -> hooks::Drops + Send + Sync + 'static) -> Self {
+        self.inner.on_drops(hooks::add_drops(Box::new(hook)));
         self
     }
     /// What it drops (see `loot`).
@@ -287,6 +550,12 @@ macro_rules! export {
             fn register() {
                 let mut reg = $crate::Registrar::__new();
                 $register(&mut reg);
+            }
+            fn call_used(hook: u32, ctx: &$crate::bindings::weld::api::hooks::UseContext) -> $crate::bindings::Used {
+                $crate::hooks::__call_used(hook, ctx)
+            }
+            fn call_drops(hook: u32, ctx: &$crate::bindings::weld::api::hooks::DropsContext) -> $crate::bindings::Drops {
+                $crate::hooks::__call_drops(hook, ctx)
             }
         }
         $crate::bindings::__export_world!(__WeldMod with_types_in $crate::bindings);

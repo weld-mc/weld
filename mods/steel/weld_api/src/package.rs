@@ -12,13 +12,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::Deserialize;
 use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
-use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use super::{ModBlock, ModItem, Registrar};
@@ -29,8 +28,14 @@ wasmtime::component::bindgen!({
     with: {
         "weld:api/registrar.block-builder": BlockSpec,
         "weld:api/registrar.item-builder": ItemSpec,
+        "weld:api/hooks.held-item": Held,
+        "weld:api/hooks.block-state": BlockView,
+        "weld:api/hooks.use-context": UseCall,
+        "weld:api/hooks.drops-context": DropsCall,
     },
 });
+
+pub use super::hooks::{Held, State as BlockView};
 
 use weld::api::log::Level;
 
@@ -49,7 +54,7 @@ const MAX_TOTAL_BYTES: u64 = 128 << 20;
 const MAX_MEMORY: usize = 64 << 20;
 /// How long `register` may run, in epochs (one per millisecond while packages load).
 const REGISTER_DEADLINE_MS: u64 = 5000;
-/// How much a mod may print to stdout and stderr during one call; the rest is cut off.
+/// How much a mod may write to stdout or stderr in one write.
 const OUTPUT_CAPACITY: usize = 64 << 10;
 
 /// The WASI interfaces a mod may import: the ones Rust's standard library needs, linked with nothing
@@ -193,7 +198,11 @@ fn check_manifest(m: &Manifest) -> Result<(), String> {
 /// WASI interfaces. Returns the `weld:api` version it was built for (mod.toml's if it imports none).
 fn check_imports(engine: &Engine, component: &Component, manifest: &Manifest) -> Result<String, String> {
     let mut api: Option<String> = None;
-    for (name, _) in component.component_type().imports(engine) {
+    for (name, item) in component.component_type().imports(engine) {
+        // A type the exports use (`use-context`): names a type, reaches nothing.
+        if matches!(item.ty, wasmtime::component::types::ComponentItem::Type(_) | wasmtime::component::types::ComponentItem::Resource(_)) {
+            continue;
+        }
         let (iface, version) = name.split_once('@').unwrap_or((name, ""));
         if iface.starts_with("weld:api/") {
             let Some(patch) = version.strip_prefix("0.1.").and_then(|p| p.parse::<u32>().ok()) else {
@@ -296,9 +305,11 @@ pub struct BlockSpec {
     looks_like: Option<String>,
     display: Option<String>,
     settings: Vec<Setting>,
-    drops: Option<Drops>,
+    drops: Option<DeclaredDrops>,
     mined: Option<(super::loot::Tool, super::loot::Tier)>,
     vanilla: bool,
+    used_hook: Option<u32>,
+    drops_hook: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -311,7 +322,7 @@ enum Setting {
 }
 
 #[derive(Debug, Clone)]
-enum Drops {
+enum DeclaredDrops {
     /// 0.1.0's `drops-like`.
     Like(String),
     /// 0.1.0's `drops-nothing`.
@@ -340,6 +351,9 @@ struct State {
     items: u32,
     /// A mistake in how the mod used the interface (not a registration mistake), reported after.
     misuse: Vec<String>,
+    /// What it prints, to the log line by line.
+    stdout: LogPipe,
+    stderr: LogPipe,
 }
 
 impl WasiView for State {
@@ -423,10 +437,20 @@ impl weld::api::registrar::HostBlockBuilder for State {
         match super::loot::Loot::from_nodes(&nodes) {
             Ok(loot) => {
                 if let Some(s) = self.block_spec(&r) {
-                    s.drops = Some(Drops::Loot(loot));
+                    s.drops = Some(DeclaredDrops::Loot(loot));
                 }
             }
             Err(e) => self.misuse.push(format!("a block's drops: {e}")),
+        }
+    }
+    fn on_used(&mut self, r: Resource<BlockSpec>, hook: u32) {
+        if let Some(s) = self.block_spec(&r) {
+            s.used_hook = Some(hook);
+        }
+    }
+    fn on_drops(&mut self, r: Resource<BlockSpec>, hook: u32) {
+        if let Some(s) = self.block_spec(&r) {
+            s.drops_hook = Some(hook);
         }
     }
     fn requires_tool(&mut self, r: Resource<BlockSpec>, value: bool) {
@@ -436,12 +460,12 @@ impl weld::api::registrar::HostBlockBuilder for State {
     }
     fn drops_like(&mut self, r: Resource<BlockSpec>, key: String) {
         if let Some(s) = self.block_spec(&r) {
-            s.drops = Some(Drops::Like(key));
+            s.drops = Some(DeclaredDrops::Like(key));
         }
     }
     fn drops_nothing(&mut self, r: Resource<BlockSpec>) {
         if let Some(s) = self.block_spec(&r) {
-            s.drops = Some(Drops::Nothing);
+            s.drops = Some(DeclaredDrops::Nothing);
         }
     }
     fn register(&mut self, r: Resource<BlockSpec>) -> u32 {
@@ -584,6 +608,120 @@ impl weld::api::log::Host for State {
     }
 }
 
+/// A mod's stdout or stderr: each line goes to the log as it's written (stderr as warnings), at most
+/// `MAX_LINES_PER_CALL` per call; the last few KiB are kept to find a panic's message.
+#[derive(Clone)]
+struct LogPipe(Arc<Mutex<LogBuffer>>);
+
+struct LogBuffer {
+    owner: &'static str,
+    warn: bool,
+    partial: Vec<u8>,
+    recent: String,
+    lines: u32,
+}
+
+const MAX_LINES_PER_CALL: u32 = 200;
+const RECENT_BYTES: usize = 8 << 10;
+
+impl LogPipe {
+    fn new(owner: &'static str, warn: bool) -> Self {
+        Self(Arc::new(Mutex::new(LogBuffer { owner, warn, partial: Vec::new(), recent: String::new(), lines: 0 })))
+    }
+
+    /// A call ended: logs a last line without its newline, and starts the next call's count.
+    fn end_call(&self) {
+        let mut b = super::lock(&self.0);
+        if !b.partial.is_empty() {
+            let line = std::mem::take(&mut b.partial);
+            b.line(&line);
+        }
+        b.lines = 0;
+    }
+
+    /// The last lines written (cleared by `start_call`).
+    fn recent(&self) -> String {
+        super::lock(&self.0).recent.clone()
+    }
+
+    fn start_call(&self) {
+        super::lock(&self.0).recent.clear();
+    }
+}
+
+impl LogBuffer {
+    fn line(&mut self, bytes: &[u8]) {
+        let text = String::from_utf8_lossy(bytes);
+        let text = text.trim_end_matches(['\r', '\n']);
+        if self.recent.len() + text.len() > RECENT_BYTES {
+            let cut = self.recent.len().saturating_sub(RECENT_BYTES / 2);
+            let at = (cut..self.recent.len()).find(|i| self.recent.is_char_boundary(*i)).unwrap_or(self.recent.len());
+            self.recent.drain(..at);
+        }
+        self.recent.push_str(text);
+        self.recent.push('\n');
+        self.lines += 1;
+        match self.lines.cmp(&MAX_LINES_PER_CALL) {
+            std::cmp::Ordering::Less if self.warn => log::warn!("[{}] {text}", self.owner),
+            std::cmp::Ordering::Less => log::info!("[{}] {text}", self.owner),
+            std::cmp::Ordering::Equal => log::warn!("[{}] (more output in this call is left out)", self.owner),
+            std::cmp::Ordering::Greater => {}
+        }
+    }
+}
+
+impl wasmtime_wasi::p2::OutputStream for LogPipe {
+    fn write(&mut self, bytes: bytes::Bytes) -> wasmtime_wasi::p2::StreamResult<()> {
+        let mut b = super::lock(&self.0);
+        b.partial.extend_from_slice(&bytes);
+        while let Some(i) = b.partial.iter().position(|c| *c == b'\n') {
+            let line: Vec<u8> = b.partial.drain(..=i).collect();
+            b.line(&line);
+        }
+        Ok(())
+    }
+    fn flush(&mut self) -> wasmtime_wasi::p2::StreamResult<()> {
+        Ok(())
+    }
+    fn check_write(&mut self) -> wasmtime_wasi::p2::StreamResult<usize> {
+        Ok(OUTPUT_CAPACITY)
+    }
+}
+
+#[wasmtime_wasi::async_trait]
+impl wasmtime_wasi::p2::Pollable for LogPipe {
+    async fn ready(&mut self) {}
+}
+
+impl tokio::io::AsyncWrite for LogPipe {
+    fn poll_write(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+        let mut this = self.get_mut().clone();
+        let _ = wasmtime_wasi::p2::OutputStream::write(&mut this, bytes::Bytes::copy_from_slice(buf));
+        std::task::Poll::Ready(Ok(buf.len()))
+    }
+    fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+    fn poll_shutdown(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+impl wasmtime_wasi::cli::IsTerminal for LogPipe {
+    fn is_terminal(&self) -> bool {
+        false
+    }
+}
+
+impl wasmtime_wasi::cli::StdoutStream for LogPipe {
+    fn p2_stream(&self) -> Box<dyn wasmtime_wasi::p2::OutputStream> {
+        Box::new(self.clone())
+    }
+    fn async_stream(&self) -> Box<dyn tokio::io::AsyncWrite + Send + Sync> {
+        Box::new(self.clone())
+    }
+}
+
 /// A pollable that is always ready: a mod's sleep or wait returns at once (wasm.md §6). A mod sleeping
 /// inside host code would block the thread where the epoch deadline is never checked.
 struct Ready;
@@ -631,21 +769,10 @@ fn linker(engine: &Engine, component: &Component) -> wasmtime::Result<Linker<Sta
     Ok(linker)
 }
 
-/// Writes what the mod printed to the log, one line at a time.
-fn log_output(owner: &str, stdout: &MemoryOutputPipe, stderr: &MemoryOutputPipe) {
-    for line in String::from_utf8_lossy(&stdout.contents()).lines() {
-        log::info!("[{owner}] {line}");
-    }
-    for line in String::from_utf8_lossy(&stderr.contents()).lines() {
-        log::warn!("[{owner}] {line}");
-    }
-}
-
 /// A package's running instance, kept for the server's run after `register` (its hooks call into it,
 /// wasm.md §5). Reached only through its mod's lock (`hooks::ModRef`), so one call at a time.
 pub(crate) struct Live {
     store: Store<State>,
-    #[expect(dead_code, reason = "the hooks call into it (step 6d part 3)")]
     instance: wasmtime::component::Instance,
 }
 
@@ -662,8 +789,8 @@ fn run_register(package: &Package, owner: &'static str) -> Result<(Vec<Op>, Stri
     let component = Component::new(engine, &package.wasm).map_err(|e| format!("its code doesn't load: {e:#}"))?;
     let api = check_imports(engine, &component, &package.manifest)?;
     let linker = linker(engine, &component).map_err(|e| format!("linking: {e:#}"))?;
-    let stdout = MemoryOutputPipe::new(OUTPUT_CAPACITY);
-    let stderr = MemoryOutputPipe::new(OUTPUT_CAPACITY);
+    let stdout = LogPipe::new(owner, false);
+    let stderr = LogPipe::new(owner, true);
     let wasi = WasiCtxBuilder::new().stdout(stdout.clone()).stderr(stderr.clone()).build();
     let limits = StoreLimitsBuilder::new().memory_size(MAX_MEMORY).build();
     let state = State {
@@ -675,6 +802,8 @@ fn run_register(package: &Package, owner: &'static str) -> Result<(Vec<Op>, Stri
         blocks: 0,
         items: 0,
         misuse: Vec::new(),
+        stdout: stdout.clone(),
+        stderr: stderr.clone(),
     };
     let mut store = Store::new(engine, state);
     store.limiter(|s| &mut s.limits);
@@ -685,10 +814,11 @@ fn run_register(package: &Package, owner: &'static str) -> Result<(Vec<Op>, Stri
         register.call(&mut store, ())?;
         Ok(instance)
     })();
-    log_output(owner, &stdout, &stderr);
+    stdout.end_call();
+    stderr.end_call();
     let instance = match result {
         Ok(instance) => instance,
-        Err(e) => return Err(register_failed(&e, &stderr)),
+        Err(e) => return Err(format!("`register` failed: {}", failure(&e, &stderr.recent()))),
     };
     let state = store.data_mut();
     if let Some(m) = state.misuse.first() {
@@ -698,8 +828,11 @@ fn run_register(package: &Package, owner: &'static str) -> Result<(Vec<Op>, Stri
     Ok((ops, api, Live { store, instance }))
 }
 
-/// The error for a `register` that failed: the mod's panic message if it printed one.
-fn register_failed(e: &wasmtime::Error, stderr: &MemoryOutputPipe) -> String {
+/// Why a call into a package failed: the mod's panic message if it printed one, or the trap.
+fn failure(e: &wasmtime::Error, stderr: &str) -> String {
+    if e.downcast_ref::<wasmtime::Trap>() == Some(&wasmtime::Trap::Interrupt) {
+        return "it ran past its time limit (tick_limit_ms; 5 s for `register`)".to_owned();
+    }
     {
         let wasi_note = if format!("{e:#}").contains("wasi:") {
             " (if it names a wasi: interface, the mod needs a newer WASI than this server's wasmtime has)"
@@ -707,7 +840,7 @@ fn register_failed(e: &wasmtime::Error, stderr: &MemoryOutputPipe) -> String {
             ""
         };
         // Rust prints "thread '...' panicked at <file>:<line>:" and the message on the next line(s).
-        let text = String::from_utf8_lossy(&stderr.contents()).into_owned();
+        let text = stderr;
         let panic = text.lines().position(|l| l.contains("panicked at")).map(|i| {
             let mut lines = text.lines().skip(i);
             let at = lines.next().unwrap_or("").split("panicked at ").nth(1).unwrap_or("").trim_end_matches(':');
@@ -715,10 +848,254 @@ fn register_failed(e: &wasmtime::Error, stderr: &MemoryOutputPipe) -> String {
             format!("panicked at {at}: {}", message.join(" "))
         });
         match panic {
-            Some(p) => format!("`register` failed: {p}"),
-            None => format!("`register` failed: {e:#}{wasi_note}"),
+            Some(p) => p,
+            None => format!("{e:#}{wasi_note}"),
         }
     }
+}
+
+// ---- Hooks (wasm.md §4, §5) ----
+
+/// What a WebAssembly `on_used` hook is lent (the `use-context` resource): a copy of the context, and the
+/// chat lines it asks for, sent once it returns.
+pub struct UseCall {
+    world: Arc<crate::world::World>,
+    player_name: String,
+    hand: super::hooks::Hand,
+    held: steel_registry::item_stack::ItemStack,
+    pos: super::hooks::Pos,
+    state: BlockView,
+    face: super::hooks::Face,
+    messages: Vec<String>,
+}
+
+/// What a WebAssembly `on_drops` hook is lent (the `drops-context` resource).
+pub struct DropsCall {
+    world: Arc<crate::world::World>,
+    tool: steel_registry::item_stack::ItemStack,
+    explosion: Option<f32>,
+    pos: super::hooks::Pos,
+    state: BlockView,
+}
+
+mod hook_wire {
+    use super::super::hooks::{Drops, Face, Hand, Pos, Used};
+    use super::weld::api::hooks as w;
+
+    pub(super) const fn pos(p: Pos) -> w::Pos {
+        w::Pos { x: p.x, y: p.y, z: p.z }
+    }
+    pub(super) const fn from_pos(p: w::Pos) -> Pos {
+        Pos { x: p.x, y: p.y, z: p.z }
+    }
+    pub(super) const fn face(f: Face) -> w::Face {
+        match f {
+            Face::Down => w::Face::Down,
+            Face::Up => w::Face::Up,
+            Face::North => w::Face::North,
+            Face::South => w::Face::South,
+            Face::West => w::Face::West,
+            Face::East => w::Face::East,
+        }
+    }
+    pub(super) const fn hand(h: Hand) -> w::Hand {
+        match h {
+            Hand::Main => w::Hand::Main,
+            Hand::Off => w::Hand::Off,
+        }
+    }
+    pub(super) const fn used(u: w::Used) -> Used {
+        match u {
+            w::Used::Handled => Used::Handled,
+            w::Used::Pass => Used::Pass,
+        }
+    }
+    pub(super) fn drops(d: w::Drops) -> Drops {
+        match d {
+            w::Drops::Default => Drops::Default,
+            w::Drops::Items(list) => Drops::Items(list),
+        }
+    }
+}
+
+impl State {
+    /// A resource the host lent: wasmtime checks the guest's handles, so a missing one is a bug in Weld, not
+    /// the mod; it's noted (the call fails) instead of panicking, which would stop a release server.
+    fn lent<T: 'static>(&mut self, r: &Resource<T>) -> Option<&T> {
+        match self.table.get(r) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.misuse.push(format!("a hook's context: {e}"));
+                None
+            }
+        }
+    }
+    fn lend<T: Send + 'static>(&mut self, v: T) -> Resource<T> {
+        self.table.push(v).expect("the resource table has room")
+    }
+}
+
+impl weld::api::hooks::Host for State {}
+
+impl weld::api::hooks::HostHeldItem for State {
+    fn item(&mut self, r: Resource<Held>) -> String {
+        self.lent(&r).map(Held::item).unwrap_or_default()
+    }
+    fn is_empty(&mut self, r: Resource<Held>) -> bool {
+        self.lent(&r).is_none_or(Held::is_empty)
+    }
+    fn count(&mut self, r: Resource<Held>) -> i32 {
+        self.lent(&r).map_or(0, Held::count)
+    }
+    fn enchantment(&mut self, r: Resource<Held>, id: String) -> i32 {
+        self.lent(&r).map_or(0, |h| h.enchantment(&id))
+    }
+    fn in_tag(&mut self, r: Resource<Held>, tag: String) -> bool {
+        self.lent(&r).is_some_and(|h| h.in_tag(&tag))
+    }
+    fn drop(&mut self, r: Resource<Held>) -> wasmtime::Result<()> {
+        self.table.delete(r)?;
+        Ok(())
+    }
+}
+
+impl weld::api::hooks::HostBlockState for State {
+    fn block(&mut self, r: Resource<BlockView>) -> String {
+        self.lent(&r).map(BlockView::block).unwrap_or_default()
+    }
+    fn property(&mut self, r: Resource<BlockView>, name: String) -> Option<String> {
+        self.lent(&r).and_then(|b| b.property(&name))
+    }
+    fn drop(&mut self, r: Resource<BlockView>) -> wasmtime::Result<()> {
+        self.table.delete(r)?;
+        Ok(())
+    }
+}
+
+impl weld::api::hooks::HostUseContext for State {
+    fn player_name(&mut self, r: Resource<UseCall>) -> String {
+        self.lent(&r).map(|c| c.player_name.clone()).unwrap_or_default()
+    }
+    fn hand(&mut self, r: Resource<UseCall>) -> weld::api::hooks::Hand {
+        hook_wire::hand(self.lent(&r).map_or(super::hooks::Hand::Main, |c| c.hand))
+    }
+    fn held(&mut self, r: Resource<UseCall>) -> Resource<Held> {
+        let stack = self.lent(&r).map(|c| c.held.clone()).unwrap_or_else(steel_registry::item_stack::ItemStack::empty);
+        self.lend(Held::new(stack))
+    }
+    fn pos(&mut self, r: Resource<UseCall>) -> weld::api::hooks::Pos {
+        hook_wire::pos(self.lent(&r).map_or(super::hooks::Pos { x: 0, y: 0, z: 0 }, |c| c.pos))
+    }
+    fn state(&mut self, r: Resource<UseCall>) -> Resource<BlockView> {
+        let state = self.lent(&r).map_or_else(BlockView::air, |c| c.state);
+        self.lend(state)
+    }
+    fn face(&mut self, r: Resource<UseCall>) -> weld::api::hooks::Face {
+        hook_wire::face(self.lent(&r).map_or(super::hooks::Face::Up, |c| c.face))
+    }
+    fn block_at(&mut self, r: Resource<UseCall>, pos: weld::api::hooks::Pos) -> Resource<BlockView> {
+        let state = self.lent(&r).map_or_else(BlockView::air, |c| BlockView::at(&c.world, hook_wire::from_pos(pos)));
+        self.lend(state)
+    }
+    fn tell_player(&mut self, r: Resource<UseCall>, message: String) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.messages.push(message);
+        }
+    }
+    fn drop(&mut self, r: Resource<UseCall>) -> wasmtime::Result<()> {
+        // Lent for the call; Weld deletes it after (`call_used`).
+        let _ = r;
+        Ok(())
+    }
+}
+
+impl weld::api::hooks::HostDropsContext for State {
+    fn tool(&mut self, r: Resource<DropsCall>) -> Resource<Held> {
+        let stack = self.lent(&r).map(|c| c.tool.clone()).unwrap_or_else(steel_registry::item_stack::ItemStack::empty);
+        self.lend(Held::new(stack))
+    }
+    fn explosion(&mut self, r: Resource<DropsCall>) -> Option<f32> {
+        self.lent(&r).and_then(|c| c.explosion)
+    }
+    fn pos(&mut self, r: Resource<DropsCall>) -> weld::api::hooks::Pos {
+        hook_wire::pos(self.lent(&r).map_or(super::hooks::Pos { x: 0, y: 0, z: 0 }, |c| c.pos))
+    }
+    fn state(&mut self, r: Resource<DropsCall>) -> Resource<BlockView> {
+        let state = self.lent(&r).map_or_else(BlockView::air, |c| c.state);
+        self.lend(state)
+    }
+    fn block_at(&mut self, r: Resource<DropsCall>, pos: weld::api::hooks::Pos) -> Resource<BlockView> {
+        let state = self.lent(&r).map_or_else(BlockView::air, |c| BlockView::at(&c.world, hook_wire::from_pos(pos)));
+        self.lend(state)
+    }
+    fn drop(&mut self, r: Resource<DropsCall>) -> wasmtime::Result<()> {
+        let _ = r;
+        Ok(())
+    }
+}
+
+/// Calls a package's `call-used`/`call-drops` export with a lent context: sets the call's deadline, runs
+/// it, takes the context back. `Err` is a failure (`hooks::ModRef::enter` switches the mod off).
+fn call_hook<C: Send + 'static, W: wasmtime::component::ComponentType + wasmtime::component::Lift + Send + Sync + 'static>(
+    live: Option<&mut Live>,
+    export: &str,
+    n: u32,
+    ctx: C,
+) -> Result<(W, C), String> {
+    let live = live.ok_or("it has no running WebAssembly instance")?;
+    let func = live
+        .instance
+        .get_typed_func::<(u32, Resource<C>), (W,)>(&mut live.store, export)
+        .map_err(|e| format!("it registered a hook but its code has no `{export}` ({e:#})"))?;
+    let lent = live.store.data_mut().lend(ctx);
+    let borrowed = Resource::new_borrow(lent.rep());
+    let limit = super::hooks::Limits::from_settings().limit;
+    live.store.set_epoch_deadline(u64::try_from(limit.as_millis()).unwrap_or(u64::MAX).max(1));
+    let state = live.store.data();
+    state.stdout.start_call();
+    state.stderr.start_call();
+    let result = func.call(&mut live.store, (n, borrowed));
+    let state = live.store.data_mut();
+    state.stdout.end_call();
+    state.stderr.end_call();
+    let ctx = state.table.delete(lent).map_err(|e| format!("taking its context back: {e}"))?;
+    if !state.ops.is_empty() {
+        state.ops.clear();
+        return Err("it called the registrar from a hook, after registration ended".to_owned());
+    }
+    if let Some(m) = state.misuse.pop() {
+        return Err(m);
+    }
+    match result {
+        Ok((w,)) => Ok((w, ctx)),
+        Err(e) => Err(failure(&e, &live.store.data().stderr.recent())),
+    }
+}
+
+/// A WebAssembly mod's `on_used` hook number `n`.
+pub(crate) fn call_used(live: Option<&mut Live>, n: u32, ctx: &super::hooks::UseContext<'_>) -> Result<super::hooks::Used, String> {
+    let call = UseCall {
+        world: Arc::clone(ctx.world),
+        player_name: ctx.player_name(),
+        hand: ctx.hand,
+        held: ctx.held.stack.clone(),
+        pos: ctx.pos,
+        state: ctx.state,
+        face: ctx.face,
+        messages: Vec::new(),
+    };
+    let (used, call): (weld::api::hooks::Used, UseCall) = call_hook(live, "call-used", n, call)?;
+    for m in &call.messages {
+        ctx.tell_player(m);
+    }
+    Ok(hook_wire::used(used))
+}
+
+/// A WebAssembly mod's `on_drops` hook number `n`.
+pub(crate) fn call_drops(live: Option<&mut Live>, n: u32, ctx: &super::hooks::DropsContext<'_>) -> Result<super::hooks::Drops, String> {
+    let call = DropsCall { world: Arc::clone(ctx.world), tool: ctx.tool.stack.clone(), explosion: ctx.explosion, pos: ctx.pos, state: ctx.state };
+    let (drops, _): (weld::api::hooks::Drops, DropsCall) = call_hook(live, "call-drops", n, call)?;
+    Ok(hook_wire::drops(drops))
 }
 
 /// Replays a package's registration into the `Registrar`, as if a woven mod had made the same calls.
@@ -766,10 +1143,11 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 if spec.vanilla {
                     b = b.vanilla_behavior();
                 }
+                b = b.wasm_hooks(spec.used_hook, spec.drops_hook);
                 b = match spec.drops {
-                    Some(Drops::Like(k)) => b.drops(super::loot::Loot::like(&k)),
-                    Some(Drops::Nothing) => b.drops(super::loot::Loot::nothing()),
-                    Some(Drops::Loot(loot)) => b.drops(loot),
+                    Some(DeclaredDrops::Like(k)) => b.drops(super::loot::Loot::like(&k)),
+                    Some(DeclaredDrops::Nothing) => b.drops(super::loot::Loot::nothing()),
+                    Some(DeclaredDrops::Loot(loot)) => b.drops(loot),
                     None => b,
                 };
                 blocks.push(b.register());
@@ -994,9 +1372,11 @@ mod tests {
             looks_like: Some("minecraft:redstone_block".into()),
             display: None,
             settings: vec![Setting::Strength(3.0)],
-            drops: Some(Drops::Loot(Loot::ore("minecraft:diamond"))),
+            drops: Some(DeclaredDrops::Loot(Loot::ore("minecraft:diamond"))),
             mined: Some((Tool::Pickaxe, Tier::Iron)),
             vanilla: false,
+            used_hook: None,
+            drops_hook: None,
         };
         replay(&mut reg, vec![Op::Block(spec), Op::BlockItem(0), Op::BlockTag("minecraft:mineable/pickaxe".into(), 0), Op::BlockItem(7)]);
         assert_eq!(reg.errors.len(), 1, "{:?}", reg.errors);
@@ -1035,6 +1415,38 @@ mod tests {
         assert_eq!(reg.out.drops[0].loot, glow);
         assert!(reg.out.blocks[0].config.requires_correct_tool_for_drops, "mined_with");
         assert!(info.assets.iter().any(|(p, _)| p == "assets/hello_wasm/lang/en_us.json"));
+    }
+
+    #[test]
+    fn a_packages_on_drops_hook_runs_in_its_instance() {
+        use steel_registry::item_stack::ItemStack;
+        use steel_registry::vanilla_items;
+
+        use crate::behavior::{BlockLootContext, DefaultBlockBehavior};
+        use crate::mods::weld_api::adapter::ModBlockBehavior;
+        use crate::mods::weld_api::hooks::{BlockHooks, Hook, ModRef};
+
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        // hello_wasm's glow block registers on_drops as its hook number 0; run it as the adapter would
+        let glowstone = &steel_registry::vanilla_blocks::GLOWSTONE;
+        let hooks = BlockHooks { owner: ModRef::of("hello_wasm"), used: None, drops: Some(Hook::Wasm(0)) };
+        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(glowstone)), hooks);
+        let fixture = crate::test_support::fresh_test_world("wasm_on_drops");
+        let drops_with = |tool: &ItemStack| {
+            let context = BlockLootContext::new(&fixture.world, steel_utils::BlockPos::new(0, 64, 0)).with_tool(tool);
+            let items = adapter.get_drops(glowstone.default_state(), &context).unwrap();
+            items.iter().map(|i| (i.item.key.to_string(), i.count())).collect::<Vec<_>>()
+        };
+        let shears = drops_with(&ItemStack::new(&vanilla_items::SHEARS));
+        assert_eq!(shears, [("minecraft:glowstone_dust".to_owned(), 9)], "the hook decided");
+        // Drops::Default: the declared drops (glowstone itself has none declared here)
+        assert_eq!(drops_with(&ItemStack::new(&vanilla_items::IRON_PICKAXE)), []);
+        assert!(!ModRef::of("hello_wasm").is_off());
     }
 
     #[test]

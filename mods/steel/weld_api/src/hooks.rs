@@ -127,11 +127,11 @@ pub enum Hand {
 /// An item stack a hook looks at (a copy: hooks don't change inventories in step 6).
 #[derive(Debug, Clone)]
 pub struct Held {
-    stack: ItemStack,
+    pub(super) stack: ItemStack,
 }
 
 impl Held {
-    fn new(stack: ItemStack) -> Self {
+    pub(super) const fn new(stack: ItemStack) -> Self {
         Self { stack }
     }
 
@@ -175,7 +175,7 @@ impl Held {
 /// A block state a hook looks at.
 #[derive(Debug, Clone, Copy)]
 pub struct State {
-    state: BlockStateId,
+    pub(super) state: BlockStateId,
 }
 
 impl State {
@@ -198,22 +198,34 @@ impl State {
     }
 }
 
+impl State {
+    /// Air (a stand-in when a context is missing; see `package::State::lent`).
+    pub(super) fn air() -> Self {
+        Self { state: steel_registry::vanilla_blocks::AIR.default_state() }
+    }
+
+    /// The block at `pos` in `world`.
+    pub(super) fn at(world: &Arc<World>, pos: Pos) -> Self {
+        Self { state: world.get_block_state(pos.into()) }
+    }
+}
+
 /// What an `on_used` hook gets.
 pub struct UseContext<'a> {
-    player: &'a Player,
-    world: &'a Arc<World>,
-    hand: Hand,
-    held: Held,
-    pos: Pos,
-    state: State,
-    face: Face,
+    pub(super) player: &'a Player,
+    pub(super) world: &'a Arc<World>,
+    pub(super) hand: Hand,
+    pub(super) held: Held,
+    pub(super) pos: Pos,
+    pub(super) state: State,
+    pub(super) face: Face,
 }
 
 impl UseContext<'_> {
     /// The player's name.
     #[must_use]
-    pub fn player_name(&self) -> &str {
-        self.player.gameprofile.name()
+    pub fn player_name(&self) -> String {
+        self.player.gameprofile.name().to_owned()
     }
 
     /// The hand used (the hook runs once per hand, main hand first).
@@ -260,11 +272,11 @@ impl UseContext<'_> {
 
 /// What an `on_drops` hook gets.
 pub struct DropsContext<'a> {
-    world: &'a Arc<World>,
-    tool: Held,
-    explosion: Option<f32>,
-    pos: Pos,
-    state: State,
+    pub(super) world: &'a Arc<World>,
+    pub(super) tool: Held,
+    pub(super) explosion: Option<f32>,
+    pub(super) pos: Pos,
+    pub(super) state: State,
 }
 
 impl DropsContext<'_> {
@@ -302,12 +314,19 @@ impl DropsContext<'_> {
 pub(crate) type UsedHook = Arc<dyn Fn(&UseContext<'_>) -> Used + Send + Sync>;
 pub(crate) type DropsHook = Arc<dyn Fn(&DropsContext<'_>) -> Drops + Send + Sync>;
 
+/// A hook: a woven mod's closure, or a WebAssembly mod's hook number (its `call-used`/`call-drops`).
+#[derive(Clone)]
+pub(crate) enum Hook<F> {
+    Native(F),
+    Wasm(u32),
+}
+
 /// A block's hooks, and the mod they belong to.
 #[derive(Clone)]
 pub(crate) struct BlockHooks {
     pub owner: ModRef,
-    pub used: Option<UsedHook>,
-    pub drops: Option<DropsHook>,
+    pub used: Option<Hook<UsedHook>>,
+    pub drops: Option<Hook<DropsHook>>,
 }
 
 impl BlockHooks {
@@ -336,14 +355,20 @@ impl BlockHooks {
             state: State { state },
             face: face.into(),
         };
-        self.owner.call("on_used", || hook(&ctx))
+        match hook {
+            Hook::Native(hook) => self.owner.call("on_used", || hook(&ctx)),
+            Hook::Wasm(n) => self.owner.enter("on_used", Limits::from_settings(), |live| super::package::call_used(live, *n, &ctx)),
+        }
     }
 
     /// Runs `on_drops`; `None` when there is none or it didn't run (the declared drops are used then).
     pub(crate) fn drops(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos, tool: ItemStack, explosion: Option<f32>) -> Option<Drops> {
         let hook = self.drops.as_ref()?;
         let ctx = DropsContext { world, tool: Held::new(tool), explosion, pos: pos.into(), state: State { state } };
-        self.owner.call("on_drops", || hook(&ctx))
+        match hook {
+            Hook::Native(hook) => self.owner.call("on_drops", || hook(&ctx)),
+            Hook::Wasm(n) => self.owner.enter("on_drops", Limits::from_settings(), |live| super::package::call_drops(live, *n, &ctx)),
+        }
     }
 }
 
@@ -398,17 +423,17 @@ struct Spent {
 /// The time limits for a mod's hooks (design §6). The clock counts a busy machine's pauses too, so one slow
 /// tick is only a warning; a failure is a mod that is stuck (one very long tick) or always slow.
 #[derive(Debug, Clone, Copy)]
-struct Limits {
+pub(crate) struct Limits {
     /// Over this in one tick: a warning in the log (at most once a minute per mod).
     budget: Duration,
     /// Over this in one tick: a failure.
-    limit: Duration,
+    pub(crate) limit: Duration,
     /// Over the budget this many ticks in a row: a failure.
     ticks: u32,
 }
 
 impl Limits {
-    fn from_settings() -> Self {
+    pub(crate) fn from_settings() -> Self {
         let s = super::companion::settings();
         Self {
             budget: Duration::from_millis(s.tick_budget_ms),
@@ -536,6 +561,17 @@ impl ModRef {
     }
 
     fn call_within<R>(&self, hook: &str, limits: Limits, f: impl FnOnce() -> R) -> Option<R> {
+        self.enter(hook, limits, |_| Ok(f()))
+    }
+
+    /// The one way into a mod, as `call`, with the mod's WebAssembly instance (if any) for the call. An
+    /// `Err` is a failure, as a panic is (a trap, a hook the package doesn't export).
+    pub(crate) fn enter<R>(
+        &self,
+        hook: &str,
+        limits: Limits,
+        f: impl FnOnce(Option<&mut super::package::Live>) -> Result<R, String>,
+    ) -> Option<R> {
         if INSIDE_MOD.with(Cell::get) {
             log::warn!(
                 "[Weld API] mod `{}`: `{hook}` was reached from inside another hook, so it didn't run (the block's base behaviour did)",
@@ -554,7 +590,8 @@ impl ModRef {
         let start = Instant::now();
         let result = {
             let _inside = Inside::enter();
-            catch_unwind(AssertUnwindSafe(f))
+            let wasm = guarded.wasm.as_mut();
+            catch_unwind(AssertUnwindSafe(|| f(wasm)))
         };
         let over = guarded.spent.add(self.id(), TICK.load(Ordering::Relaxed), start.elapsed(), limits);
         drop(guarded);
@@ -564,7 +601,11 @@ impl ModRef {
                 self.fail(hook, &why);
                 None
             }
-            (Ok(value), None) => Some(value),
+            (Ok(Ok(value)), None) => Some(value),
+            (Ok(Err(why)), _) => {
+                self.fail(hook, &why);
+                None
+            }
             (Err(payload), _) => {
                 self.fail(hook, &super::panic_message(&*payload));
                 None
@@ -773,7 +814,7 @@ mod tests {
         let pos = BlockPos::new(0, 64, 0);
         let pickaxe = ItemStack::new(&vanilla_items::IRON_PICKAXE);
         let drops_with = |owner: &'static str, hook: DropsHook| {
-            let hooks = BlockHooks { owner: ModRef::of(owner), used: None, drops: Some(hook) };
+            let hooks = BlockHooks { owner: ModRef::of(owner), used: None, drops: Some(Hook::Native(hook)) };
             let adapter = crate::mods::weld_api::adapter::ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(ore)), hooks);
             let context = BlockLootContext::new(world, pos).with_tool(&pickaxe);
             let items = adapter.get_drops(state, &context).unwrap();

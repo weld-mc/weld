@@ -117,7 +117,12 @@ fn check_imports(wasm: &[u8]) -> Result<String> {
             wasmparser::Payload::End(_) => depth -= 1,
             wasmparser::Payload::ComponentImportSection(reader) if depth == 1 => {
                 for import in reader {
-                    let name = import?.name.full_name().into_owned();
+                    let import = import?;
+                    // A type the exports use (`use-context`): names a type, reaches nothing.
+                    if matches!(import.ty, wasmparser::ComponentTypeRef::Type(_)) {
+                        continue;
+                    }
+                    let name = import.name.full_name().into_owned();
                     let (iface, version) = name.split_once('@').unwrap_or((&name, ""));
                     if iface.starts_with("weld:api/") {
                         api = Some(version.to_owned());

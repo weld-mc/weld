@@ -201,7 +201,7 @@ mod tests {
     fn hello_is_laid_out_the_way_a_friendly_byte_buf_reads_it() {
         let hello = hello(&bundle(300));
         let mc = steel_utils::MC_VERSION;
-        let mut expected = vec![1, 1]; // protocol, bundle format (VarInts)
+        let mut expected = vec![1, u8::try_from(BUNDLE_FORMAT).unwrap()]; // protocol, bundle format (VarInts)
         expected.extend([7; 32]); // sha256
         expected.extend([0xAC, 0x02]); // size 300 as a VarInt
         expected.push(u8::try_from(mc.len()).unwrap());

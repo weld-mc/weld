@@ -102,7 +102,7 @@ pub struct LookAlike {
 
 /// One modded block or item, as a client needs it to register the same thing (`weld steel world
 /// content` writes these out for Weld Client).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClientEntry {
     pub kind: Kind,
     pub id: Identifier,
@@ -114,6 +114,29 @@ pub struct ClientEntry {
     pub name: String,
     /// For an item: whether it's the item form of a modded block with the same id.
     pub block_item: bool,
+    /// For a block: the settings the client predicts with, which may differ from `copy_of`'s.
+    pub block: Option<ClientBlock>,
+}
+
+/// A block's settings the client predicts with: how long breaking takes and how players slide on it.
+/// When they differ from the server's, the client "breaks" a block the server refuses (a ghost block).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClientBlock {
+    pub destroy_time: f32,
+    pub explosion_resistance: f32,
+    pub friction: f32,
+    pub requires_tool: bool,
+}
+
+/// A modded item's name, as vanilla's: its translation key (`item.<mod>.<name>`, or `block.` for a block's
+/// item), with `.name()` as the text where the player's game has no translation. Chat, hovers and tooltips
+/// then show the same name, from the mod's language files when it has them.
+fn translated_name(kind: &str, key: &Identifier, display: &str) -> TextComponent {
+    TextComponent::translated(text_components::translation::TranslatedMessage {
+        key: format!("{kind}.{}.{}", key.namespace, key.path).into(),
+        fallback: Some(display.to_owned().into()),
+        args: None,
+    })
 }
 
 /// A block a mod registered. Pass it to `block_item`, `block_tag` and (later) behaviours. If its
@@ -321,7 +344,7 @@ impl<'a> Registrar<'a> {
             self.error(format_args!("\"{}\" already has an item", block.key));
             return ModItem(None);
         }
-        let mut item = Item::from_block(block, TextComponent::plain(name.clone()));
+        let mut item = Item::from_block(block, translated_name("block", &block.key, &name));
         Self::copy_components(&mut item, source, shown);
         let item: ItemRef = Box::leak(Box::new(item));
         self.registry.items.register(item);
@@ -338,6 +361,7 @@ impl<'a> Registrar<'a> {
             looks_like: shown.key.clone(),
             name,
             block_item: true,
+            block: None,
         });
         ModItem(Some(item))
     }
@@ -457,8 +481,8 @@ pub struct BlockBuilder<'r, 'a> {
     loot: Option<loot::Loot>,
     mined: Option<(loot::Tool, loot::Tier)>,
     vanilla: bool,
-    used: Option<hooks::UsedHook>,
-    on_drops: Option<hooks::DropsHook>,
+    used: Option<hooks::Hook<hooks::UsedHook>>,
+    on_drops: Option<hooks::Hook<hooks::DropsHook>>,
 }
 
 impl BlockBuilder<'_, '_> {
@@ -487,18 +511,31 @@ impl BlockBuilder<'_, '_> {
     /// Runs when a player right-clicks it (once per hand): `Used::Handled` ends it there, `Used::Pass` lets
     /// the base behaviour (and the held item's use) run. See `hooks`.
     pub fn on_used(mut self, hook: impl Fn(&hooks::UseContext<'_>) -> hooks::Used + Send + Sync + 'static) -> Self {
-        self.used = Some(std::sync::Arc::new(hook));
+        self.used = Some(hooks::Hook::Native(std::sync::Arc::new(hook)));
         self
     }
 
     /// Decides its drops in code, the rare case `.drops(Loot)` can't express: `Drops::Default` gives the
     /// declared drops, `Drops::items(..)` others. See `hooks`.
     pub fn on_drops(mut self, hook: impl Fn(&hooks::DropsContext<'_>) -> hooks::Drops + Send + Sync + 'static) -> Self {
-        self.on_drops = Some(std::sync::Arc::new(hook));
+        self.on_drops = Some(hooks::Hook::Native(std::sync::Arc::new(hook)));
         self
     }
 
-    /// The name players see on its item. Defaults to the name in title case ("ruby_ore" → "Ruby Ore").
+    /// A WebAssembly mod's hooks, by number (`package.rs` replays them).
+    pub(crate) fn wasm_hooks(mut self, used: Option<u32>, drops: Option<u32>) -> Self {
+        if let Some(n) = used {
+            self.used = Some(hooks::Hook::Wasm(n));
+        }
+        if let Some(n) = drops {
+            self.on_drops = Some(hooks::Hook::Wasm(n));
+        }
+        self
+    }
+
+    /// The name players see on its item. Defaults to the name in title case ("ruby_ore" → "Ruby Ore"). The
+    /// mod's `assets/<mod>/lang/*.json` wins where it has `block.<mod>.<name>` (players see it by translation
+    /// key, as in vanilla); this is the text where no translation exists.
     pub fn name(mut self, display: &str) -> Self {
         self.display = Some(display.to_owned());
         self
@@ -635,6 +672,12 @@ impl BlockBuilder<'_, '_> {
             looks_like: looks_like.key.clone(),
             name: display.clone(),
             block_item: false,
+            block: Some(ClientBlock {
+                destroy_time: block.config.destroy_time,
+                explosion_resistance: block.config.explosion_resistance,
+                friction: block.config.friction,
+                requires_tool: block.config.requires_correct_tool_for_drops,
+            }),
         });
         let hooks = hooks::BlockHooks { owner: hooks::ModRef::of(reg.owner), used: self.used, drops: self.on_drops };
         reg.infos.push(BlockInfo { block, vanilla: self.vanilla, hooks, name: display, copy_of: source, looks_like });
@@ -665,7 +708,9 @@ impl ItemBuilder<'_, '_> {
         self
     }
 
-    /// The name players see. Defaults to the name in title case ("ruby" → "Ruby").
+    /// The name players see. Defaults to the name in title case ("ruby" → "Ruby"). The mod's
+    /// `assets/<mod>/lang/*.json` wins where it has `item.<mod>.<name>` (players see it by translation key, as
+    /// in vanilla); this is the text where no translation exists.
     pub fn name(mut self, display: &str) -> Self {
         self.display = Some(display.to_owned());
         self
@@ -694,7 +739,7 @@ impl ItemBuilder<'_, '_> {
             return ModItem(None);
         }
         let display = self.display.unwrap_or_else(|| title_case(&self.name));
-        let mut item = Item::new(key.clone(), TextComponent::plain(display.clone()), source.craft_remainder.clone());
+        let mut item = Item::new(key.clone(), translated_name("item", &key, &display), source.craft_remainder.clone());
         Registrar::copy_components(&mut item, source, shown);
         let item: ItemRef = Box::leak(Box::new(item));
         reg.registry.items.register(item);
@@ -707,6 +752,7 @@ impl ItemBuilder<'_, '_> {
             looks_like: shown.key.clone(),
             name: display,
             block_item: false,
+            block: None,
         });
         ModItem(Some(item))
     }
@@ -985,9 +1031,20 @@ mod tests {
         // its drops are its own (`.drops`), drawing from its own random sequence, not diamond ore's table
         assert_eq!(block.config.loot_table.map(ToString::to_string).as_deref(), Some("t:blocks/ruby_ore"));
         assert!(block.config.requires_correct_tool_for_drops, "mined_with sets the tool rule");
+        // the client is told the same, not diamond ore's settings (or it predicts breaks the server refuses)
+        let client = out.client[0].block.expect("a block's entry has its settings");
+        assert_eq!((client.destroy_time, client.requires_tool), (4.0, true));
+        assert_eq!(out.client[1].block, None, "its item has none");
         assert_eq!(registry.blocks.get_base_state_id(block).0, vanilla_states, "first modded state follows vanilla");
         let item = item.get().expect("item registered");
         assert_eq!(registry.items.by_block(block).key, item.key);
+        assert_eq!(
+            item.components.get_ref(super::ITEM_NAME),
+            Some(&super::translated_name("block", &block.key, "Ruby Ore")),
+            "named by its translation key, with its name as the fallback"
+        );
+        let text = format!("{:?}", super::translated_name("item", &block.key, "Ruby"));
+        assert!(text.contains("item.t.ruby_ore") && text.contains("Ruby"), "{text}");
         assert_eq!(
             item.components.get_ref(super::ITEM_MODEL).map(ToString::to_string).as_deref(),
             Some("minecraft:redstone_ore"),

@@ -221,8 +221,14 @@ pub mod weld_mod {
         pub use super::super::weld_api::loot::model::*;
     }
 
+    /// Block hooks: what `on_used` and `on_drops` get and answer.
+    pub mod hooks {
+        pub use super::super::weld_api::hooks::{Drops, DropsContext, Face, Hand, Held, Pos, State, UseContext, Used};
+    }
+
     /// The names a mod uses.
     pub mod prelude {
+        pub use super::hooks::{Drops, Used};
         pub use super::loot::{Loot, Tier, Tool};
         pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};
     }

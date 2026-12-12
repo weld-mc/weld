@@ -14,6 +14,8 @@ ctor = "1"
 wasmtime = "51"
 wasmtime-wasi = "51"
 zip = { version = "9.4.0", default-features = false, features = ["deflate"] }
+# The byte buffers wasmtime-wasi's streams take (already in SteelMC's tree through it): a mod's output to the log.
+bytes = "1"
 
 # Code every crate's hooks can reach: steel-utils is the lowest crate, below steel-registry and steel-core.
 [[insert]]

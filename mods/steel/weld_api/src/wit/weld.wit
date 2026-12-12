@@ -49,6 +49,62 @@ interface loot {
     }
 }
 
+/// What a mod's block hooks see and answer (`hooks.rs`), added in 0.1.1. Everything a hook gets is a resource
+/// (it can grow without breaking older mods), lent for the length of the call.
+interface hooks {
+    record pos { x: s32, y: s32, z: s32 }
+    enum face { down, up, north, south, west, east }
+    enum hand { main, off }
+
+    /// What `on-used` decided: `handled` ends it there; `pass` lets the block's base behaviour run.
+    enum used { handled, pass }
+    /// What `on-drops` decided: the declared drops, or these items (key, count).
+    variant drops { default, items(list<tuple<string, s32>>) }
+
+    /// An item stack (a copy): what's held, or the tool.
+    resource held-item {
+        /// "minecraft:stick"; "minecraft:air" for an empty hand.
+        item: func() -> string;
+        is-empty: func() -> bool;
+        count: func() -> s32;
+        /// The level (0 without it).
+        enchantment: func(id: string) -> s32;
+        in-tag: func(tag: string) -> bool;
+    }
+
+    /// A block state.
+    resource block-state {
+        /// "example_gems:ruby_lamp".
+        block: func() -> string;
+        /// A property's value ("true", "north"), if the block has it.
+        property: func(name: string) -> option<string>;
+    }
+
+    /// What `on-used` gets: a player right-clicked one of the mod's blocks (once per hand).
+    resource use-context {
+        player-name: func() -> string;
+        hand: func() -> hand;
+        held: func() -> held-item;
+        pos: func() -> pos;
+        state: func() -> block-state;
+        face: func() -> face;
+        block-at: func(pos: pos) -> block-state;
+        /// A chat line for the player, sent when the hook returns.
+        tell-player: func(message: string);
+    }
+
+    /// What `on-drops` gets: one of the mod's blocks is broken.
+    resource drops-context {
+        /// An empty hand when no player broke it.
+        tool: func() -> held-item;
+        /// The explosion's radius, when one broke it.
+        explosion: func() -> option<f32>;
+        pos: func() -> pos;
+        state: func() -> block-state;
+        block-at: func(pos: pos) -> block-state;
+    }
+}
+
 /// Registering blocks and items, in the registration window (the same as a woven mod's `Registrar`).
 /// Handles (`u32`) are this mod's own blocks and items, numbered as registered.
 interface registrar {
@@ -75,6 +131,9 @@ interface registrar {
         vanilla-behavior: func();
         /// What it drops (0.1.1).
         drops: func(loot: list<loot-node>);
+        /// Its hooks (0.1.1): the number is the mod's own, passed back to `call-used`/`call-drops`.
+        on-used: func(hook: u32);
+        on-drops: func(hook: u32);
         /// 0.1.0's, kept so packages built for it still run; `weld-mod` uses the three above instead.
         requires-tool: func(value: bool);
         drops-like: func(key: string);
@@ -111,6 +170,13 @@ interface log {
 world weld-mod {
     import registrar;
     import log;
+    import hooks;
+    use hooks.{use-context, drops-context, used, drops};
+
     /// Runs once, in the registration window.
     export register: func();
+    /// Runs hook number `hook` (registered with `on-used`/`on-drops`). Added in 0.1.1: the server looks
+    /// them up by name, so a 0.1.0 package without them still loads.
+    export call-used: func(hook: u32, ctx: borrow<use-context>) -> used;
+    export call-drops: func(hook: u32, ctx: borrow<drops-context>) -> drops;
 }

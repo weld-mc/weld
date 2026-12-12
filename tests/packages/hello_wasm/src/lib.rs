@@ -13,6 +13,24 @@ pub fn register(reg: &mut Registrar) {
         .strength(1.0)
         .mined_with(Tool::Pickaxe, Tier::Wood)
         .drops(Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1)))
+        // Right-clicked with a stick: says so in chat, with what's around it (step 6d's hooks).
+        .on_used(|ctx| {
+            if !ctx.held().is("minecraft:stick") {
+                return Used::Pass;
+            }
+            let p = ctx.pos();
+            let below = ctx.block_at(weld_mod::hooks::Pos { y: p.y - 1, ..p }).block();
+            ctx.tell_player(&format!("The glow block hums at {} {} {}, above {below}.", p.x, p.y, p.z));
+            Used::Handled
+        })
+        // Broken with shears: a pile of vanilla glowstone dust instead of the declared drops.
+        .on_drops(|ctx| {
+            if ctx.tool().is("minecraft:shears") {
+                Drops::items([("minecraft:glowstone_dust", 9)])
+            } else {
+                Drops::Default
+            }
+        })
         .register();
     reg.block_item(block);
     reg.block_tag("minecraft:mineable/pickaxe", block);

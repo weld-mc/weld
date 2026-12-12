@@ -3,6 +3,18 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## Unreleased (0.2.2, step 6d: WebAssembly mods at parity)
+
+- **WIT `weld:api@0.1.1`:** `mined-with`, `vanilla-behavior` and `drops(Loot)` for WebAssembly mods; packages built
+  for 0.1.0 still load.
+- **Instances stay alive** after `register`, for the hooks.
+- **Hooks in WebAssembly mods:** `on_used` and `on_drops`, with the same names as woven mods, through the same lock,
+  marker and time limits; a mod's output goes to the log line by line.
+- **Bundle format 2:** each block's breaking and sliding settings reach Weld Client (no more ghost blocks when a
+  block's hardness or tool rule differs from its `copy_of`). Needs Weld Client 0.1.1.
+- **Names by translation key:** modded items are named `item.<mod>.<name>` / `block.<mod>.<name>`, as in vanilla,
+  with `.name()` as the fallback text, so chat and hovers show the same name.
+
 ## 0.2.1 (2026-12-12): Phase 2 step 6c, behaviours for woven mods
 
 Everything in Phase 2 up to here: `weld steel check`, `[[insert]]` and the `weld_api` mod, registration and save
