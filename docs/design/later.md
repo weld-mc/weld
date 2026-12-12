@@ -105,6 +105,23 @@ part for it. An author who wants all of Java on the client can still ship a Fabr
   speed doesn't; when the mod is done it's the other way round. A `weld-dev` profile (many code units, no LTO,
   incremental, still optimised enough to play) should bring a woven rebuild from ~10 min to a minute or two.
   Measure it; a small step after 6e. Hot-patching a running server (Dioxus "subsecond") is a research item.
+- **Woven mods as their own crates** (idea, Sjims liked it, 2026-12-12; a design round after step 7): today every
+  woven mod's code is compiled inside the core crate, one unit that mostly builds on one thread, so a 500-mod pack
+  could take an hour and any change rebuilds it all. Instead each mod's body becomes its own crate
+  (`weld_mod_<id>`, depending on the core crate), and only the stitching stays in the core: the injected calls and
+  the fields mods add. Crates can't depend on each other both ways, so the core never names a mod: each hook site
+  calls through a slot, and the top-level `steel` crate fills the slots at startup (several mods on one site in load
+  order). Gains: mods compile in parallel, a change to one mod rebuilds only its crate and the link, and the core
+  crate is rebuilt only when the list of hook sites changes. Costs: a separate crate sees only SteelMC's `pub` items
+  (Weld widens what a mod needs), types added to SteelMC's structs live in the stitching, slot calls don't inline
+  without LTO, and the weaver does more. Same program and memory as now: hooks still get `&World` and the rest
+  directly, and there's still no sandbox. Compiled crates stay in the server's own build folder: never inside a
+  `.weld` (tied to the compiler and SteelMC versions, and a binary can't be checked against its source) and never
+  shared between hosts unless the author allows it (most mods' licences forbid redistribution).
+- **A cache for packages' machine code:** the server compiles each `api` package at every start; keep the result in
+  a `weld-cache/` folder keyed by the package's contents and the wasmtime version (wasmtime has this built in).
+  Never inside the `.weld`: loading machine code skips the sandbox, so only code the server compiled itself is
+  loaded. Deleting the folder is always safe.
 
 ## Mod bridges (idea, 2026-12-12, low priority)
 

@@ -1,7 +1,8 @@
-//! A test package (steps 6b, 6d): the same registration a woven mod would do, built as WebAssembly, with
-//! declared drops sent as loot nodes.
+//! A test package (steps 6b, 6d, 7a): the same registration a woven mod would do, built as WebAssembly, with
+//! declared drops sent as loot nodes, deciding hooks, and reacting hooks that change the world.
 
 use weld_mod::loot::correct_tool;
+use weld_mod::hooks::Pos;
 use weld_mod::prelude::*;
 
 pub fn register(reg: &mut Registrar) {
@@ -41,6 +42,58 @@ pub fn register(reg: &mut Registrar) {
     reg.block_item(block);
     reg.block_tag("minecraft:mineable/pickaxe", block);
     reg.item("glow_dust").copy_of("minecraft:glowstone_dust").name("Glow Dust").register();
+
+    // A lamp chain (step 7a): a glow chain lamp next to a redstone block or a lit one lights two ticks later, so
+    // a row of them lights one by one. A neighbour change asks for a tick (`schedule_tick`), the tick lights it
+    // (`set_block`), and that change reaches the next lamp's `on_neighbor_changed`: the same mod again. One placed
+    // next to power lights at once: the client predicts a placed redstone lamp lit, so waiting would flicker.
+    // Lamps only light, they never go out: lit ones power each other.
+    let chain = reg
+        .block("glow_chain")
+        .copy_of("minecraft:redstone_lamp")
+        .looks_like("minecraft:redstone_lamp")
+        .strength(0.3)
+        .drops(Loot::itself())
+        .on_placed(|ctx| {
+            if !is_lit(&ctx.state()) && powered(|p| ctx.block_at(p), ctx.pos())
+                && let Some(lit) = ctx.state().with("lit", "true")
+            {
+                ctx.world().set_block(ctx.pos(), lit);
+            }
+        })
+        .on_neighbor_changed(|ctx| {
+            if !is_lit(&ctx.state()) && powered(|p| ctx.block_at(p), ctx.pos()) {
+                ctx.world().schedule_tick(ctx.pos(), 2);
+            }
+        })
+        .on_scheduled_tick(|ctx| {
+            if !is_lit(&ctx.state()) && powered(|p| ctx.block_at(p), ctx.pos())
+                && let Some(lit) = ctx.state().with("lit", "true")
+            {
+                ctx.world().set_block(ctx.pos(), lit);
+            }
+        })
+        // Now and then a lit one sheds a little glowstone dust (random ticks, `drop_items`).
+        .on_random_tick(|ctx| {
+            if is_lit(&ctx.state()) {
+                let p = ctx.pos();
+                ctx.world().drop_items(Pos { y: p.y + 1, ..p }, [("minecraft:glowstone_dust", 1)]);
+            }
+        })
+        .register();
+    reg.block_item(chain);
+}
+
+fn is_lit(state: &State) -> bool {
+    state.property("lit").as_deref() == Some("true")
+}
+
+/// Whether a neighbour of `p` is a redstone block or a lit glow chain lamp.
+fn powered(block_at: impl Fn(Pos) -> State, p: Pos) -> bool {
+    let near = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
+    near.into_iter().map(|(x, y, z)| block_at(Pos { x: p.x + x, y: p.y + y, z: p.z + z })).any(|s| {
+        s.is("minecraft:redstone_block") || (s.is("hello_wasm:glow_chain") && is_lit(&s))
+    })
 }
 
 weld_mod::export!(register);

@@ -13,10 +13,20 @@
 //!     .register();
 //! ```
 //!
-//! Step 6 has two, both deciding (they replace the base, with a way back to it):
+//! Two deciding hooks (they replace the base, with a way back to it):
 //! - `on_used`: a player right-clicks the block (SteelMC's `use_item_on`, once per hand);
 //! - `on_drops`: what it drops, the rare escape hatch next to `.drops(Loot)`: `Drops::Default` is the declared
 //!   loot.
+//!
+//! Four reacting hooks (step 7a): they run **after** the base behaviour, with the block's state as the base left
+//! it (and not at all if the base removed the block):
+//! - `on_placed`: the block's state changed (placed, or any later change that keeps it this block);
+//! - `on_neighbor_changed`: a neighbouring block changed;
+//! - `on_scheduled_tick`: a tick it asked for (`World::schedule_tick`) is due;
+//! - `on_random_tick`: a random tick (giving a block this hook makes it randomly ticking).
+//!
+//! `on_used` and the reacting hooks get a `World` (`ctx.world()`): reads, and changes that are applied when the
+//! hook returns (`writes.rs`).
 //!
 //! Every call into a mod goes through `ModRef::call`: one call into a mod at a time (the mod's lock, the same
 //! rule as for WebAssembly mods, where an instance can't run twice at once), never a call into any mod from
@@ -33,6 +43,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use serde::Deserialize;
 
 use steel_protocol::packets::game::CSystemChat;
+use steel_registry::blocks::BlockRef;
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::{REGISTRY, RegistryExt, TaggedRegistryExt};
@@ -42,7 +53,7 @@ use text_components::TextComponent;
 
 use crate::player::Player;
 use crate::server::Server;
-use crate::world::{LevelReader as _, World};
+use crate::world::{LevelReader as _, World as SteelWorld};
 
 // ---- What a hook returns ----
 
@@ -196,6 +207,24 @@ impl State {
     pub fn property(&self, name: &str) -> Option<String> {
         self.state.get_property_str(name).map(str::to_owned)
     }
+
+    /// A block's default state: `State::of("minecraft:redstone_lamp")`. `None` if there's no such block.
+    #[must_use]
+    pub fn of(block: &str) -> Option<Self> {
+        let block = REGISTRY.blocks.by_key(&block.parse::<Identifier>().ok()?)?;
+        Some(Self { state: REGISTRY.blocks.get_default_state_id(block) })
+    }
+
+    /// This state with one property changed: `state.with("lit", "true")`. `None` if the block has no such
+    /// property or value.
+    #[must_use]
+    pub fn with(&self, property: &str, value: &str) -> Option<Self> {
+        let block = self.state.get_block();
+        let mut props: Vec<(&str, &str)> = REGISTRY.blocks.properties(self.state).collect();
+        let slot = props.iter_mut().find(|(name, _)| *name == property)?;
+        slot.1 = value;
+        Some(Self { state: REGISTRY.blocks.state_id_from_properties(&block.key, &props)? })
+    }
 }
 
 impl State {
@@ -205,15 +234,63 @@ impl State {
     }
 
     /// The block at `pos` in `world`.
-    pub(super) fn at(world: &Arc<World>, pos: Pos) -> Self {
+    pub(super) fn at(world: &Arc<SteelWorld>, pos: Pos) -> Self {
         Self { state: world.get_block_state(pos.into()) }
+    }
+
+    /// Its id within this run.
+    pub(super) const fn id(self) -> BlockStateId {
+        self.state
+    }
+}
+
+// ---- The world, for hooks that may change it ----
+
+/// The world as a hook that may change it sees it (`ctx.world()`). Reads are immediate; changes are queued and
+/// applied once the hook returns, in order, through SteelMC's own calls (so reads in the same call don't see
+/// them). Changes to an unloaded chunk are dropped.
+pub struct World<'a> {
+    pub(super) world: &'a Arc<SteelWorld>,
+    pub(super) owner: &'static str,
+    /// The hook's own block: what `schedule_tick` schedules.
+    pub(super) block: BlockRef,
+}
+
+impl World<'_> {
+    /// The block at a position.
+    #[must_use]
+    pub fn block_at(&self, pos: Pos) -> State {
+        State::at(self.world, pos)
+    }
+
+    /// Sets the block at `pos` (with block updates, as vanilla's `setBlock` with all flags).
+    pub fn set_block(&self, pos: Pos, state: State) {
+        super::writes::queue(self.world, super::writes::Change::Block { pos: pos.into(), state: state.state });
+    }
+
+    /// Asks for a scheduled tick of this hook's block at `pos` in `delay_ticks` ticks: its `on_scheduled_tick`
+    /// (and its base's tick) runs then, if the block is still there.
+    pub fn schedule_tick(&self, pos: Pos, delay_ticks: i32) {
+        let change = super::writes::Change::Tick { pos: pos.into(), block: self.block, delay: delay_ticks.max(1) };
+        super::writes::queue(self.world, change);
+    }
+
+    /// Drops items at `pos`, as a broken block does: `world.drop_items(pos, [("minecraft:coal", 2)])`. Unknown
+    /// items are skipped with an error in the log.
+    pub fn drop_items<'s>(&self, pos: Pos, items: impl IntoIterator<Item = (&'s str, i32)>) {
+        let list = items.into_iter().map(|(k, n)| (k.to_owned(), n)).collect();
+        let stacks = stacks(self.owner, list);
+        if !stacks.is_empty() {
+            super::writes::queue(self.world, super::writes::Change::Drop { pos: pos.into(), stacks });
+        }
     }
 }
 
 /// What an `on_used` hook gets.
 pub struct UseContext<'a> {
     pub(super) player: &'a Player,
-    pub(super) world: &'a Arc<World>,
+    pub(super) world: &'a Arc<SteelWorld>,
+    pub(super) owner: &'static str,
     pub(super) hand: Hand,
     pub(super) held: Held,
     pub(super) pos: Pos,
@@ -268,11 +345,17 @@ impl UseContext<'_> {
     pub fn tell_player(&self, message: &str) {
         self.player.send_packet(CSystemChat { content: TextComponent::plain(message.to_owned()), overlay: false });
     }
+
+    /// The world, to change it (applied when the hook returns; after the base if it answers `Pass`).
+    #[must_use]
+    pub fn world(&self) -> World<'_> {
+        World { world: self.world, owner: self.owner, block: self.state.state.get_block() }
+    }
 }
 
 /// What an `on_drops` hook gets.
 pub struct DropsContext<'a> {
-    pub(super) world: &'a Arc<World>,
+    pub(super) world: &'a Arc<SteelWorld>,
     pub(super) tool: Held,
     pub(super) explosion: Option<f32>,
     pub(super) pos: Pos,
@@ -311,8 +394,134 @@ impl DropsContext<'_> {
     }
 }
 
+/// What an `on_placed` hook gets: the block's state changed (placed, or changed while staying this block).
+pub struct PlacedContext<'a> {
+    pub(super) world: &'a Arc<SteelWorld>,
+    pub(super) owner: &'static str,
+    pub(super) pos: Pos,
+    pub(super) state: State,
+    pub(super) old_state: State,
+    pub(super) moved_by_piston: bool,
+}
+
+impl PlacedContext<'_> {
+    /// Where the block is.
+    #[must_use]
+    pub const fn pos(&self) -> Pos {
+        self.pos
+    }
+
+    /// Its state now.
+    #[must_use]
+    pub const fn state(&self) -> State {
+        self.state
+    }
+
+    /// The state before: another block when it was just placed, this one when only its state changed.
+    #[must_use]
+    pub const fn old_state(&self) -> State {
+        self.old_state
+    }
+
+    /// Whether a piston moved it here.
+    #[must_use]
+    pub const fn moved_by_piston(&self) -> bool {
+        self.moved_by_piston
+    }
+
+    /// The block at another position.
+    #[must_use]
+    pub fn block_at(&self, pos: Pos) -> State {
+        State::at(self.world, pos)
+    }
+
+    /// The world, to change it (applied when the hook returns).
+    #[must_use]
+    pub fn world(&self) -> World<'_> {
+        World { world: self.world, owner: self.owner, block: self.state.state.get_block() }
+    }
+}
+
+/// What an `on_neighbor_changed` hook gets: a neighbouring block changed.
+pub struct NeighborContext<'a> {
+    pub(super) world: &'a Arc<SteelWorld>,
+    pub(super) owner: &'static str,
+    pub(super) pos: Pos,
+    pub(super) state: State,
+    pub(super) from_block: BlockRef,
+}
+
+impl NeighborContext<'_> {
+    /// Where the block is.
+    #[must_use]
+    pub const fn pos(&self) -> Pos {
+        self.pos
+    }
+
+    /// Its state.
+    #[must_use]
+    pub const fn state(&self) -> State {
+        self.state
+    }
+
+    /// The block that caused the update, as "minecraft:redstone_wire".
+    #[must_use]
+    pub fn from_block(&self) -> String {
+        self.from_block.key.to_string()
+    }
+
+    /// The block at another position.
+    #[must_use]
+    pub fn block_at(&self, pos: Pos) -> State {
+        State::at(self.world, pos)
+    }
+
+    /// The world, to change it (applied when the hook returns).
+    #[must_use]
+    pub fn world(&self) -> World<'_> {
+        World { world: self.world, owner: self.owner, block: self.state.state.get_block() }
+    }
+}
+
+/// What `on_scheduled_tick` and `on_random_tick` hooks get.
+pub struct TickContext<'a> {
+    pub(super) world: &'a Arc<SteelWorld>,
+    pub(super) owner: &'static str,
+    pub(super) pos: Pos,
+    pub(super) state: State,
+}
+
+impl TickContext<'_> {
+    /// Where the block is.
+    #[must_use]
+    pub const fn pos(&self) -> Pos {
+        self.pos
+    }
+
+    /// Its state.
+    #[must_use]
+    pub const fn state(&self) -> State {
+        self.state
+    }
+
+    /// The block at another position.
+    #[must_use]
+    pub fn block_at(&self, pos: Pos) -> State {
+        State::at(self.world, pos)
+    }
+
+    /// The world, to change it (applied when the hook returns).
+    #[must_use]
+    pub fn world(&self) -> World<'_> {
+        World { world: self.world, owner: self.owner, block: self.state.state.get_block() }
+    }
+}
+
 pub(crate) type UsedHook = Arc<dyn Fn(&UseContext<'_>) -> Used + Send + Sync>;
 pub(crate) type DropsHook = Arc<dyn Fn(&DropsContext<'_>) -> Drops + Send + Sync>;
+pub(crate) type PlacedHook = Arc<dyn Fn(&PlacedContext<'_>) + Send + Sync>;
+pub(crate) type NeighborHook = Arc<dyn Fn(&NeighborContext<'_>) + Send + Sync>;
+pub(crate) type TickHook = Arc<dyn Fn(&TickContext<'_>) + Send + Sync>;
 
 /// A hook: a woven mod's closure, or a WebAssembly mod's hook number (its `call-used`/`call-drops`).
 #[derive(Clone)]
@@ -321,12 +530,50 @@ pub(crate) enum Hook<F> {
     Wasm(u32),
 }
 
+/// The hooks a block was given (on its builder).
+#[derive(Clone, Default)]
+pub(crate) struct HookSet {
+    pub used: Option<Hook<UsedHook>>,
+    pub drops: Option<Hook<DropsHook>>,
+    pub placed: Option<Hook<PlacedHook>>,
+    pub neighbor_changed: Option<Hook<NeighborHook>>,
+    pub scheduled_tick: Option<Hook<TickHook>>,
+    pub random_tick: Option<Hook<TickHook>>,
+}
+
+/// A WebAssembly mod's hook numbers for one block (`package.rs` replays them).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct WasmHooks {
+    pub used: Option<u32>,
+    pub drops: Option<u32>,
+    pub placed: Option<u32>,
+    pub neighbor_changed: Option<u32>,
+    pub scheduled_tick: Option<u32>,
+    pub random_tick: Option<u32>,
+}
+
+impl HookSet {
+    /// Sets the hooks a WebAssembly mod gave by number.
+    pub(crate) fn set_wasm(&mut self, w: WasmHooks) {
+        fn set<F>(slot: &mut Option<Hook<F>>, n: Option<u32>) {
+            if let Some(n) = n {
+                *slot = Some(Hook::Wasm(n));
+            }
+        }
+        set(&mut self.used, w.used);
+        set(&mut self.drops, w.drops);
+        set(&mut self.placed, w.placed);
+        set(&mut self.neighbor_changed, w.neighbor_changed);
+        set(&mut self.scheduled_tick, w.scheduled_tick);
+        set(&mut self.random_tick, w.random_tick);
+    }
+}
+
 /// A block's hooks, and the mod they belong to.
 #[derive(Clone)]
 pub(crate) struct BlockHooks {
     pub owner: ModRef,
-    pub used: Option<Hook<UsedHook>>,
-    pub drops: Option<Hook<DropsHook>>,
+    pub on: HookSet,
 }
 
 impl BlockHooks {
@@ -334,14 +581,14 @@ impl BlockHooks {
     pub(crate) fn used(
         &self,
         state: BlockStateId,
-        world: &Arc<World>,
+        world: &Arc<SteelWorld>,
         pos: BlockPos,
         player: &Player,
         hand: steel_utils::types::InteractionHand,
         face: Direction,
         held: ItemStack,
-    ) -> Option<Used> {
-        let hook = self.used.as_ref()?;
+    ) -> Option<(Used, super::writes::Writes)> {
+        let hook = self.on.used.as_ref()?;
         let hand = match hand {
             steel_utils::types::InteractionHand::MainHand => Hand::Main,
             steel_utils::types::InteractionHand::OffHand => Hand::Off,
@@ -349,31 +596,81 @@ impl BlockHooks {
         let ctx = UseContext {
             player,
             world,
+            owner: self.owner.id(),
             hand,
             held: Held::new(held),
             pos: pos.into(),
             state: State { state },
             face: face.into(),
         };
+        let limits = Limits::from_settings();
         match hook {
-            Hook::Native(hook) => self.owner.call("on_used", || hook(&ctx)),
-            Hook::Wasm(n) => self.owner.enter("on_used", Limits::from_settings(), |live| super::package::call_used(live, *n, &ctx)),
+            Hook::Native(hook) => self.owner.enter_writing("on_used", limits, |_| Ok(hook(&ctx))),
+            Hook::Wasm(n) => self.owner.enter_writing("on_used", limits, |live| super::package::call_used(live, *n, &ctx)),
         }
     }
 
     /// Runs `on_drops`; `None` when there is none or it didn't run (the declared drops are used then).
-    pub(crate) fn drops(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos, tool: ItemStack, explosion: Option<f32>) -> Option<Drops> {
-        let hook = self.drops.as_ref()?;
+    pub(crate) fn drops(&self, state: BlockStateId, world: &Arc<SteelWorld>, pos: BlockPos, tool: ItemStack, explosion: Option<f32>) -> Option<Drops> {
+        let hook = self.on.drops.as_ref()?;
         let ctx = DropsContext { world, tool: Held::new(tool), explosion, pos: pos.into(), state: State { state } };
         match hook {
             Hook::Native(hook) => self.owner.call("on_drops", || hook(&ctx)),
             Hook::Wasm(n) => self.owner.enter("on_drops", Limits::from_settings(), |live| super::package::call_drops(live, *n, &ctx)),
         }
     }
+
+    /// The block's state at `pos` now, if it's still the block `state` is of: a reacting hook runs after the
+    /// base, which may have changed or removed the block.
+    fn still_there(state: BlockStateId, world: &Arc<SteelWorld>, pos: BlockPos) -> Option<State> {
+        let now = world.get_block_state(pos);
+        std::ptr::eq(now.get_block(), state.get_block()).then_some(State { state: now })
+    }
+
+    /// Runs a reacting hook and applies its changes.
+    fn react<C, F>(&self, name: &str, hook: &Hook<F>, ctx: &C, native: impl FnOnce(&F, &C), wasm: impl FnOnce(Option<&mut super::package::Live>, u32, &C) -> Result<(), String>) {
+        let limits = Limits::from_settings();
+        let done = match hook {
+            Hook::Native(f) => self.owner.enter_writing(name, limits, |_| {
+                native(f, ctx);
+                Ok(())
+            }),
+            Hook::Wasm(n) => self.owner.enter_writing(name, limits, |live| wasm(live, *n, ctx)),
+        };
+        if let Some(((), writes)) = done {
+            writes.apply(self.owner);
+        }
+    }
+
+    /// `on_placed`, after the base's `on_place`.
+    pub(crate) fn placed(&self, state: BlockStateId, world: &Arc<SteelWorld>, pos: BlockPos, old_state: BlockStateId, moved_by_piston: bool) {
+        let Some(hook) = &self.on.placed else { return };
+        let Some(now) = Self::still_there(state, world, pos) else { return };
+        let ctx = PlacedContext { world, owner: self.owner.id(), pos: pos.into(), state: now, old_state: State { state: old_state }, moved_by_piston };
+        self.react("on_placed", hook, &ctx, |f, c| f(c), super::package::call_placed);
+    }
+
+    /// `on_neighbor_changed`, after the base's `handle_neighbor_changed`.
+    pub(crate) fn neighbor_changed(&self, state: BlockStateId, world: &Arc<SteelWorld>, pos: BlockPos, from_block: BlockRef) {
+        let Some(hook) = &self.on.neighbor_changed else { return };
+        let Some(now) = Self::still_there(state, world, pos) else { return };
+        let ctx = NeighborContext { world, owner: self.owner.id(), pos: pos.into(), state: now, from_block };
+        self.react("on_neighbor_changed", hook, &ctx, |f, c| f(c), super::package::call_neighbor_changed);
+    }
+
+    /// `on_scheduled_tick` or `on_random_tick`, after the base's.
+    pub(crate) fn tick(&self, random: bool, state: BlockStateId, world: &Arc<SteelWorld>, pos: BlockPos) {
+        let (hook, name) = if random { (&self.on.random_tick, "on_random_tick") } else { (&self.on.scheduled_tick, "on_scheduled_tick") };
+        let Some(hook) = hook else { return };
+        let Some(now) = Self::still_there(state, world, pos) else { return };
+        let ctx = TickContext { world, owner: self.owner.id(), pos: pos.into(), state: now };
+        let wasm = move |live: Option<&mut super::package::Live>, n: u32, c: &TickContext<'_>| super::package::call_tick(live, random, n, c);
+        self.react(name, hook, &ctx, |f, c| f(c), wasm);
+    }
 }
 
-/// The stacks for `Drops::Items`; unknown items are skipped with an error in the log.
-pub(crate) fn stacks(owner: &ModRef, list: Vec<(String, i32)>) -> Vec<ItemStack> {
+/// The stacks for `Drops::Items` and `drop_items`; unknown items are skipped with an error in the log.
+pub(crate) fn stacks(owner: &str, list: Vec<(String, i32)>) -> Vec<ItemStack> {
     let mut out = Vec::new();
     for (key, count) in list {
         let item = key.parse::<Identifier>().ok().and_then(|id| REGISTRY.items.by_key(&id));
@@ -384,7 +681,7 @@ pub(crate) fn stacks(owner: &ModRef, list: Vec<(String, i32)>) -> Vec<ItemStack>
                 out.push(stack);
             }
             Some(_) => {}
-            None => log::error!("[Weld API] mod `{}`: on_drops returned \"{key}\", which is not an item", owner.id()),
+            None => log::error!("[Weld API] mod `{owner}`: \"{key}\" is not an item, so it isn't dropped"),
         }
     }
     out
@@ -568,6 +865,32 @@ impl ModRef {
 
     fn call_within<R>(&self, hook: &str, limits: Limits, f: impl FnOnce() -> R) -> Option<R> {
         self.enter(hook, limits, |_| Ok(f()))
+    }
+
+    /// `enter` for a hook that may change the world: its changes are queued during the call (`writes.rs`) and
+    /// returned for the caller to apply. A failure drops them all; queueing too many is a failure.
+    pub(crate) fn enter_writing<R>(
+        &self,
+        hook: &str,
+        limits: Limits,
+        f: impl FnOnce(Option<&mut super::package::Live>) -> Result<R, String>,
+    ) -> Option<(R, super::writes::Writes)> {
+        // Inside another hook `enter` refuses before anything runs; opening the queue then would drop the outer
+        // call's changes.
+        if INSIDE_MOD.with(Cell::get) {
+            return self.enter(hook, limits, f).map(|r| (r, super::writes::Writes::default()));
+        }
+        super::writes::open();
+        let result = self.enter(hook, limits, f);
+        let writes = super::writes::close();
+        match (result, writes) {
+            (Some(value), Ok(writes)) => Some((value, writes)),
+            (Some(_), Err(why)) => {
+                self.fail(hook, &why);
+                None
+            }
+            (None, _) => None,
+        }
     }
 
     /// The one way into a mod, as `call`, with the mod's WebAssembly instance (if any) for the call. An
@@ -832,7 +1155,7 @@ mod tests {
         let pos = BlockPos::new(0, 64, 0);
         let pickaxe = ItemStack::new(&vanilla_items::IRON_PICKAXE);
         let drops_with = |owner: &'static str, hook: DropsHook| {
-            let hooks = BlockHooks { owner: ModRef::of(owner), used: None, drops: Some(Hook::Native(hook)) };
+            let hooks = BlockHooks { owner: ModRef::of(owner), on: HookSet { drops: Some(Hook::Native(hook)), ..HookSet::default() } };
             let adapter = crate::mods::weld_api::adapter::ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(ore)), hooks);
             let context = BlockLootContext::new(world, pos).with_tool(&pickaxe);
             let items = adapter.get_drops(state, &context).unwrap();

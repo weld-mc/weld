@@ -3,6 +3,25 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.5 (2026-12-12): Phase 2 step 7a, world writes and reacting hooks
+
+- **Hooks change the world:** `ctx.world()` on `on_used` and the new hooks gives `set_block`, `schedule_tick` and
+  `drop_items` (and `block_at`); `State::of(block)` and `state.with(property, value)` make states. Changes are
+  queued while the hook runs and applied when it returns (after the base for `on_used` with `Pass`); a hook that
+  fails applies none, and queueing more than 4,096 in one call is a failure.
+- **Four reacting hooks**, run after the block's base behaviour with its state as the base left it: `on_placed`,
+  `on_neighbor_changed`, `on_scheduled_tick`, `on_random_tick` (which makes the block randomly ticking).
+- **Chains are bounded the vanilla way:** changes applied inside a `set_block` carry its remaining update limit on,
+  and nest at most 64 deep through mods; past that the rest of the chain is dropped with one warning. No mod fails.
+- **WIT `weld:api@0.1.2`** with all of the above for WebAssembly mods; packages built for 0.1.0 and 0.1.1 still load.
+- **Measured:** a WebAssembly reacting hook costs about 2.2 µs a call (a native one 0.17 µs), so a mod block that
+  fills the world and randomly ticks is expensive; numbers in `docs/design/events.md` part B. A package's hook
+  exports are looked up once, not on every call.
+- **Weld's injections:** `fn_args` and `call_args` on `before`/`after` hand the hook the function's or the call's
+  arguments (plain names and literals lent in place); `head` and `tail` work on methods taking `self: &Arc<Self>`.
+- **Design:** step 7's design (`docs/design/events.md`, four review rounds and an injection spike), removing a mod
+  as a startup question (cross-cutting §3), and step 9, the full API.
+
 ## 0.2.4 (2026-12-12): the weld-dev build profile
 
 - **`weld-dev`:** Weld adds a `[profile.weld-dev]` to the work copy's workspace `Cargo.toml` (release without LTO,

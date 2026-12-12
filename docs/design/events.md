@@ -151,7 +151,8 @@ enum Write { Block { pos, state }, Tick { pos, block, delay }, Drop { pos, stack
 struct Writes(Vec<Write>);           // one per ModRef::enter call; at most 4,096 entries (more is a failure)
 thread_local! { static REMAINING: RefCell<Vec<i32>> /* empty = 512 */; static APPLYING: RefCell<Vec<&'static str>> }
 
-// ModRef::enter: create Writes, lend it in the context, call, take it back; release the lock, clear the marker.
+// ModRef::enter_writing (built, 7a): opens a per-thread queue, calls enter, closes it. A WebAssembly mod's calls
+//   into the server run on the calling thread, so both forms queue into the same place; nothing is lent.
 //   Err            -> drop the writes, fail()                      (nothing half-applied)
 //   Ok, deciding   -> return them to the adapter, which runs the base first, then applies them (wasm.md §5)
 //   Ok, reacting   -> the base already ran: apply now
@@ -159,6 +160,9 @@ thread_local! { static REMAINING: RefCell<Vec<i32>> /* empty = 512 */; static AP
 //          world.set_block_with_limit(.., UPDATE_ALL, REMAINING - 1) / schedule_block_tick / drop_items
 ```
 
+- As built (7a): `ctx.world()` gives the `World`; the hooks are `on_placed`, `on_neighbor_changed`,
+  `on_scheduled_tick`, `on_random_tick`; WIT 0.1.2 exports `call-placed`, `call-neighbor-changed` and one `call-tick`
+  for both ticks. `schedule_tick` schedules the hook's own block.
 - Mod-facing (both forms, a `World` on every context that may write): `set_block(pos, state)`,
   `schedule_tick(pos, delay_ticks)` (the mod's own block at `pos`), `drop_items(pos, Drops)`. States come from
   `State::of(block)` and `.with(property, value)`; within a run a state is a number, so hot hooks pass numbers, not
@@ -221,6 +225,24 @@ arithmetic; that isn't a realistic build. 7a measures instead:
 3. **The worst case** (a whole loaded area of the block) is reported, not passed or failed, with its number in the
    docs so mod authors know. If 1 or 2 fail: batch random ticks per world tick (one WASM call with a list of
    positions), before `wasm.md` §5's option B (an instance per world).
+
+**Measured (7a)**, at `opt-level = 3` as the server ships (`measure_a_random_tick_hook_call`; Ryzen desktop,
+Windows). The package's hook reads the state and one property; the native one is empty:
+
+| | 1 world | 3 worlds at once |
+|---|---|---|
+| WebAssembly | 2.2 µs | 12.9 µs |
+| native | 0.17 µs | 0.9 µs |
+
+- 1.8 µs of the WebAssembly call is wasmtime's call itself (the call in and the two calls back out), not Weld's
+  bookkeeping. The 3-world figure is three threads calling one block of one mod in a tight loop: the mod's lock
+  passes the instance between cores on every call. Measurement 1 **fails** as written.
+- Measurement 2 passes by arithmetic: 5,000 blocks over 20 chunks get about 4 random-tick calls a tick (3 picks per
+  section, 1 in 400 blocks modded), about 10 µs. The worst case (3): a block filling the whole loaded area of one
+  player (441 chunks) gets about 32,000 calls a tick, about 70 ms: 2.2 µs each.
+- In a weld-dev build (`opt-level = 1`) the same call is 3.0 µs: measure optimised.
+- Stack: 1.9 KB a level of nesting, 122 KiB at `MAX_NESTING` 64, which stays.
+- **Decision** (Sjims, 2026-12-12): accepted for 7a; random ticks are batched first thing in 7b.
 
 ### Bugs we could cause
 
@@ -489,7 +511,7 @@ debris gets one (iron is one below diamond).
 | Step | What | Done when |
 |---|---|---|
 | **7a** | `fn_args`/`call_args` (0, built; plain names kept in place; limits documented); world writes within the update limit (A); the four reacting hooks (B), both forms; WIT 0.1.2; `failing_wasm` gets a toggling `placed` block; `hello_wasm` a lamp chain; the measurements | all 0/A/B tests; measurements pass; in game: the chain lights, the toggling block stops with a warning and no crash |
-| **7b** | Game events (C), both forms; spike the join spot first | C tests; in game: a test mod cancels breaking glowstone and says so; join and leave messages |
+| **7b** | First, batched random ticks (one WebAssembly call per mod per world tick with the list of picks; measured against 7a's 2.2 µs a call, Sjims 2026-12-12). Then game events (C), both forms; spike the join spot first | C tests; in game: a test mod cancels breaking glowstone and says so; join and leave messages |
 | **7c** | Loot generated event (D1), declared loot included; spike the roll's random source first | D1 tests; in game: rubies in dungeon chests (a test mod) |
 | **7d** | Changing other blocks' drops: the vanilla adapter, `each`, the late pass (D2, D3); the wrong-tool gap (E) | D2/E tests |
 | **7e** | `ore_pieces` (F), both forms, Flint, in game | pieces drop in game with Weld Client |

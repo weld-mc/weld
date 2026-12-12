@@ -40,7 +40,7 @@ pub mod loot;
 
 /// The names a mod uses (the conditions are in `loot`: `use weld_mod::loot::*;`).
 pub mod prelude {
-    pub use super::hooks::{Drops, Used};
+    pub use super::hooks::{Drops, Pos, State, Used};
     pub use super::loot::{Loot, Tier, Tool};
     pub use super::state::ModState;
     pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};
@@ -50,8 +50,8 @@ pub mod prelude {
 #[path = "../../../mods/steel/weld_api/src/state.rs"]
 pub mod state;
 
-/// Block hooks: what `on_used` and `on_drops` get and answer. The same names and methods as woven mods'
-/// (`weld_api/src/hooks.rs`); here each call asks the server.
+/// Block hooks: what they get and answer, and the `World` they change. The same names and methods as woven
+/// mods' (`weld_api/src/hooks.rs`); here each call asks the server.
 pub mod hooks {
     use std::cell::RefCell;
 
@@ -148,6 +148,17 @@ pub mod hooks {
     pub struct State(host::BlockState);
 
     impl State {
+        /// A block's default state: `State::of("minecraft:redstone_lamp")`. `None` if there's no such block.
+        #[must_use]
+        pub fn of(block: &str) -> Option<Self> {
+            host::state_of(block).map(State)
+        }
+        /// This state with one property changed: `state.with("lit", "true")`. `None` if the block has no
+        /// such property or value.
+        #[must_use]
+        pub fn with(&self, property: &str, value: &str) -> Option<Self> {
+            self.0.with_property(property, value).map(State)
+        }
         /// The block's key, as "example_gems:ruby_lamp".
         #[must_use]
         pub fn block(&self) -> String {
@@ -162,6 +173,31 @@ pub mod hooks {
         #[must_use]
         pub fn property(&self, name: &str) -> Option<String> {
             self.0.property(name)
+        }
+    }
+
+    /// The world as a hook that may change it sees it (`ctx.world()`). Reads are immediate; changes are
+    /// applied once the hook returns, in order (so reads in the same call don't see them).
+    pub struct World(host::World);
+
+    impl World {
+        /// The block at a position.
+        #[must_use]
+        pub fn block_at(&self, at: Pos) -> State {
+            State(self.0.block_at(host_pos(at)))
+        }
+        /// Sets the block at `pos` (with block updates).
+        pub fn set_block(&self, at: Pos, state: State) {
+            self.0.set_block(host_pos(at), &state.0);
+        }
+        /// Asks for a scheduled tick of this hook's block at `pos` in `delay_ticks` ticks.
+        pub fn schedule_tick(&self, at: Pos, delay_ticks: i32) {
+            self.0.schedule_tick(host_pos(at), delay_ticks);
+        }
+        /// Drops items at `pos`, as a broken block does: `world.drop_items(pos, [("minecraft:coal", 2)])`.
+        pub fn drop_items<'s>(&self, at: Pos, items: impl IntoIterator<Item = (&'s str, i32)>) {
+            let list: Vec<(String, i32)> = items.into_iter().map(|(k, n)| (k.to_owned(), n)).collect();
+            self.0.drop_items(host_pos(at), &list);
         }
     }
 
@@ -225,6 +261,104 @@ pub mod hooks {
         pub fn tell_player(&self, message: &str) {
             self.0.tell_player(message);
         }
+        /// The world, to change it (applied when the hook returns; after the base if it answers `Pass`).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+    }
+
+    /// What an `on_placed` hook gets: the block's state changed (placed, or changed while staying this block).
+    pub struct PlacedContext<'a>(&'a host::PlacedContext);
+
+    impl PlacedContext<'_> {
+        /// Where the block is.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos())
+        }
+        /// Its state now.
+        #[must_use]
+        pub fn state(&self) -> State {
+            State(self.0.state())
+        }
+        /// The state before: another block when it was just placed, this one when only its state changed.
+        #[must_use]
+        pub fn old_state(&self) -> State {
+            State(self.0.old_state())
+        }
+        /// Whether a piston moved it here.
+        #[must_use]
+        pub fn moved_by_piston(&self) -> bool {
+            self.0.moved_by_piston()
+        }
+        /// The block at another position.
+        #[must_use]
+        pub fn block_at(&self, at: Pos) -> State {
+            State(self.0.block_at(host_pos(at)))
+        }
+        /// The world, to change it (applied when the hook returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+    }
+
+    /// What an `on_neighbor_changed` hook gets: a neighbouring block changed.
+    pub struct NeighborContext<'a>(&'a host::NeighborContext);
+
+    impl NeighborContext<'_> {
+        /// Where the block is.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos())
+        }
+        /// Its state.
+        #[must_use]
+        pub fn state(&self) -> State {
+            State(self.0.state())
+        }
+        /// The block that caused the update, as "minecraft:redstone_wire".
+        #[must_use]
+        pub fn from_block(&self) -> String {
+            self.0.from_block()
+        }
+        /// The block at another position.
+        #[must_use]
+        pub fn block_at(&self, at: Pos) -> State {
+            State(self.0.block_at(host_pos(at)))
+        }
+        /// The world, to change it (applied when the hook returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+    }
+
+    /// What `on_scheduled_tick` and `on_random_tick` hooks get.
+    pub struct TickContext<'a>(&'a host::TickContext);
+
+    impl TickContext<'_> {
+        /// Where the block is.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos())
+        }
+        /// Its state.
+        #[must_use]
+        pub fn state(&self) -> State {
+            State(self.0.state())
+        }
+        /// The block at another position.
+        #[must_use]
+        pub fn block_at(&self, at: Pos) -> State {
+            State(self.0.block_at(host_pos(at)))
+        }
+        /// The world, to change it (applied when the hook returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
     }
 
     /// What an `on_drops` hook gets.
@@ -260,11 +394,55 @@ pub mod hooks {
 
     type UsedHook = Box<dyn Fn(&UseContext<'_>) -> Used + Send + Sync>;
     type DropsHook = Box<dyn Fn(&DropsContext<'_>) -> Drops + Send + Sync>;
+    type PlacedHook = Box<dyn Fn(&PlacedContext<'_>) + Send + Sync>;
+    type NeighborHook = Box<dyn Fn(&NeighborContext<'_>) + Send + Sync>;
+    type TickHook = Box<dyn Fn(&TickContext<'_>) + Send + Sync>;
 
     thread_local! {
         /// The mod's hooks, by number (the server keeps only the number).
         static USED: RefCell<Vec<UsedHook>> = const { RefCell::new(Vec::new()) };
         static DROPS: RefCell<Vec<DropsHook>> = const { RefCell::new(Vec::new()) };
+        static PLACED: RefCell<Vec<PlacedHook>> = const { RefCell::new(Vec::new()) };
+        static NEIGHBOR: RefCell<Vec<NeighborHook>> = const { RefCell::new(Vec::new()) };
+        static SCHEDULED: RefCell<Vec<TickHook>> = const { RefCell::new(Vec::new()) };
+        static RANDOM: RefCell<Vec<TickHook>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Adds a hook to its list, returning its number.
+    fn add<H>(list: &'static std::thread::LocalKey<RefCell<Vec<H>>>, hook: H) -> u32 {
+        list.with_borrow_mut(|v| {
+            v.push(hook);
+            u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
+        })
+    }
+
+    pub(super) fn add_placed(hook: PlacedHook) -> u32 {
+        add(&PLACED, hook)
+    }
+    pub(super) fn add_neighbor_changed(hook: NeighborHook) -> u32 {
+        add(&NEIGHBOR, hook)
+    }
+    pub(super) fn add_tick(random: bool, hook: TickHook) -> u32 {
+        add(if random { &RANDOM } else { &SCHEDULED }, hook)
+    }
+
+    #[doc(hidden)]
+    pub fn __call_placed(n: u32, ctx: &host::PlacedContext) {
+        let ran = PLACED.with_borrow(|v| v.get(n as usize).map(|h| h(&PlacedContext(ctx))));
+        ran.unwrap_or_else(|| panic!("the server asked for on_placed hook {n}, which this mod never registered"));
+    }
+
+    #[doc(hidden)]
+    pub fn __call_neighbor_changed(n: u32, ctx: &host::NeighborContext) {
+        let ran = NEIGHBOR.with_borrow(|v| v.get(n as usize).map(|h| h(&NeighborContext(ctx))));
+        ran.unwrap_or_else(|| panic!("the server asked for on_neighbor_changed hook {n}, which this mod never registered"));
+    }
+
+    #[doc(hidden)]
+    pub fn __call_tick(n: u32, random: bool, ctx: &host::TickContext) {
+        let list = if random { &RANDOM } else { &SCHEDULED };
+        let ran = list.with_borrow(|v| v.get(n as usize).map(|h| h(&TickContext(ctx))));
+        ran.unwrap_or_else(|| panic!("the server asked for tick hook {n} (random: {random}), which this mod never registered"));
     }
 
     pub(super) fn add_used(hook: UsedHook) -> u32 {
@@ -429,6 +607,28 @@ impl BlockBuilder {
         self.inner.on_drops(hooks::add_drops(Box::new(hook)));
         self
     }
+    /// Runs after the block's state changes: placed, or changed while staying this block. Runs after the
+    /// base. A hook that changes its own block here runs again for that change.
+    pub fn on_placed(self, hook: impl Fn(&hooks::PlacedContext<'_>) + Send + Sync + 'static) -> Self {
+        self.inner.on_placed(hooks::add_placed(Box::new(hook)));
+        self
+    }
+    /// Runs after a neighbouring block changes (after the base's own reaction).
+    pub fn on_neighbor_changed(self, hook: impl Fn(&hooks::NeighborContext<'_>) + Send + Sync + 'static) -> Self {
+        self.inner.on_neighbor_changed(hooks::add_neighbor_changed(Box::new(hook)));
+        self
+    }
+    /// Runs when a tick it asked for (`World::schedule_tick`) is due, after the base's.
+    pub fn on_scheduled_tick(self, hook: impl Fn(&hooks::TickContext<'_>) + Send + Sync + 'static) -> Self {
+        self.inner.on_scheduled_tick(hooks::add_tick(false, Box::new(hook)));
+        self
+    }
+    /// Runs on random ticks (about every 68 seconds per block at the default tick speed), after the base's.
+    /// Gives every state of the block random ticks.
+    pub fn on_random_tick(self, hook: impl Fn(&hooks::TickContext<'_>) + Send + Sync + 'static) -> Self {
+        self.inner.on_random_tick(hooks::add_tick(true, Box::new(hook)));
+        self
+    }
     /// What it drops (see `loot`).
     pub fn drops(self, loot: loot::Loot) -> Self {
         let nodes: Vec<_> = loot.to_nodes().into_iter().map(wire_node).collect();
@@ -561,6 +761,15 @@ macro_rules! export {
             }
             fn call_drops(hook: u32, ctx: &$crate::bindings::weld::api::hooks::DropsContext) -> $crate::bindings::Drops {
                 $crate::hooks::__call_drops(hook, ctx)
+            }
+            fn call_placed(hook: u32, ctx: &$crate::bindings::weld::api::hooks::PlacedContext) {
+                $crate::hooks::__call_placed(hook, ctx)
+            }
+            fn call_neighbor_changed(hook: u32, ctx: &$crate::bindings::weld::api::hooks::NeighborContext) {
+                $crate::hooks::__call_neighbor_changed(hook, ctx)
+            }
+            fn call_tick(hook: u32, random: bool, ctx: &$crate::bindings::weld::api::hooks::TickContext) {
+                $crate::hooks::__call_tick(hook, random, ctx)
             }
         }
         $crate::bindings::__export_world!(__WeldMod with_types_in $crate::bindings);

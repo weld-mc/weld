@@ -3,7 +3,7 @@
 // Versions (wasm.md §1): additions go in a patch version while on 0.1 (a mod built for 0.1.0 runs on a
 // 0.1.1 server); the server reads a mod's version from its imports. Builders and contexts are resources,
 // not records, so they can grow without breaking older mods.
-package weld:api@0.1.1;
+package weld:api@0.1.2;
 
 /// Declared drops (`loot_model.rs`): a mod's `Loot` as a flat list of nodes. Children come before their
 /// parent, the root is last, and a node only points back (the server refuses a list that doesn't). Added in
@@ -78,6 +78,23 @@ interface hooks {
         block: func() -> string;
         /// A property's value ("true", "north"), if the block has it.
         property: func(name: string) -> option<string>;
+        /// This state with one property changed; none if the block has no such property or value (0.1.2).
+        with-property: func(name: string, value: string) -> option<block-state>;
+    }
+
+    /// A block's default state, as "minecraft:redstone_lamp"; none if there's no such block (0.1.2).
+    state-of: func(block: string) -> option<block-state>;
+
+    /// The world, for hooks that may change it (0.1.2). Reads are immediate; changes are applied when the
+    /// hook returns, in order.
+    resource %world {
+        block-at: func(pos: pos) -> block-state;
+        /// Sets a block, with block updates.
+        set-block: func(pos: pos, state: borrow<block-state>);
+        /// A scheduled tick of the hook's own block at `pos`, in `delay` ticks.
+        schedule-tick: func(pos: pos, delay: s32);
+        /// Drops items (key, count) as a broken block does.
+        drop-items: func(pos: pos, items: list<tuple<string, s32>>);
     }
 
     /// What `on-used` gets: a player right-clicked one of the mod's blocks (once per hand).
@@ -91,6 +108,36 @@ interface hooks {
         block-at: func(pos: pos) -> block-state;
         /// A chat line for the player, sent when the hook returns.
         tell-player: func(message: string);
+        /// The world, to change it (0.1.2).
+        %world: func() -> %world;
+    }
+
+    /// What `on-placed` gets: the block's state changed, placed or while staying this block (0.1.2).
+    resource placed-context {
+        pos: func() -> pos;
+        state: func() -> block-state;
+        old-state: func() -> block-state;
+        moved-by-piston: func() -> bool;
+        block-at: func(pos: pos) -> block-state;
+        %world: func() -> %world;
+    }
+
+    /// What `on-neighbor-changed` gets: a neighbouring block changed (0.1.2).
+    resource neighbor-context {
+        pos: func() -> pos;
+        state: func() -> block-state;
+        /// The block that caused the update, as "minecraft:redstone_wire".
+        from-block: func() -> string;
+        block-at: func(pos: pos) -> block-state;
+        %world: func() -> %world;
+    }
+
+    /// What `on-scheduled-tick` and `on-random-tick` get (0.1.2).
+    resource tick-context {
+        pos: func() -> pos;
+        state: func() -> block-state;
+        block-at: func(pos: pos) -> block-state;
+        %world: func() -> %world;
     }
 
     /// What `on-drops` gets: one of the mod's blocks is broken.
@@ -134,6 +181,11 @@ interface registrar {
         /// Its hooks (0.1.1): the number is the mod's own, passed back to `call-used`/`call-drops`.
         on-used: func(hook: u32);
         on-drops: func(hook: u32);
+        /// The reacting hooks (0.1.2), run after the base: `call-placed`, `call-neighbor-changed`, `call-tick`.
+        on-placed: func(hook: u32);
+        on-neighbor-changed: func(hook: u32);
+        on-scheduled-tick: func(hook: u32);
+        on-random-tick: func(hook: u32);
         /// 0.1.0's, kept so packages built for it still run; `weld-mod` uses the three above instead.
         requires-tool: func(value: bool);
         drops-like: func(key: string);
@@ -171,7 +223,7 @@ world weld-mod {
     import registrar;
     import log;
     import hooks;
-    use hooks.{use-context, drops-context, used, drops};
+    use hooks.{use-context, drops-context, placed-context, neighbor-context, tick-context, used, drops};
 
     /// Runs once, in the registration window.
     export register: func();
@@ -179,4 +231,9 @@ world weld-mod {
     /// them up by name, so a 0.1.0 package without them still loads.
     export call-used: func(hook: u32, ctx: borrow<use-context>) -> used;
     export call-drops: func(hook: u32, ctx: borrow<drops-context>) -> drops;
+    /// The reacting hooks (0.1.2), also looked up by name. `call-tick` runs both tick hooks (their numbers are
+    /// counted separately by the mod: `random` says which).
+    export call-placed: func(hook: u32, ctx: borrow<placed-context>);
+    export call-neighbor-changed: func(hook: u32, ctx: borrow<neighbor-context>);
+    export call-tick: func(hook: u32, random: bool, ctx: borrow<tick-context>);
 }

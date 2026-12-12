@@ -90,6 +90,13 @@ as they are at that call (an argument moved earlier in the body is a build error
 (refused when the call's receiver contains a call, since the arguments would then run first). The hook gets
 `self`, then the function's arguments, then the call's, and for `after` `&mut` the result last.
 
+A plain name or literal argument is lent where it is (`&x`); any other is moved into a local, which changes a few
+things: temporaries inside it end at that `let` (a lock guard in the argument is released earlier), with `before`
+its side effects run even when the hook cancels, a `&mut` argument is moved instead of reborrowed (a later use is a
+build error), and a closure argument loses the type it would get from the call. With `after`, an argument the call
+moves can't be lent (a build error). Another injection that edits inside a moved argument, or a second mod's
+`call_args` on it, is refused when weaving, naming both mods.
+
 `async = true` on a `head` or `before` injection into an async function makes the hook an `async fn`, awaited
 there (to send packets or wait on I/O before deciding). The weave refuses it on other kinds and on functions that
 aren't async.

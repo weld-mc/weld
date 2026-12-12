@@ -1084,6 +1084,8 @@ on. Steps 1–3 don't change; they're server-side and needed either way.
 Also planned, outside the numbered steps (now in step 9): dimensions and biomes through `Registrar` (they're synced to clients at
 join, so they need no client code); a movement-settings check in `Registrar` (friction, speed and jump factors and
 collision that differ from the look-alike make plain clients rubber-band; companion clients know the real block);
-singleplayer through the launcher (later.md).
+singleplayer through the launcher (later.md); a **placement-state hook** (vanilla's `getStateForPlacement`: the
+state a block is placed in, such as a lamp placed lit next to power; found in 7a's in-game test, where the client
+predicts the look-alike's placed state and the server corrects it, a visible flicker).
 
 Every row of every bug table above maps to one of these steps; the test is written in that step.

@@ -32,6 +32,10 @@ wasmtime::component::bindgen!({
         "weld:api/hooks.block-state": BlockView,
         "weld:api/hooks.use-context": UseCall,
         "weld:api/hooks.drops-context": DropsCall,
+        "weld:api/hooks.world": WorldCall,
+        "weld:api/hooks.placed-context": PlacedCall,
+        "weld:api/hooks.neighbor-context": NeighborCall,
+        "weld:api/hooks.tick-context": TickCall,
     },
 });
 
@@ -44,7 +48,7 @@ use weld::api::log::Level;
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 1;
+pub const API_PATCH: u32 = 2;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -311,8 +315,7 @@ pub struct BlockSpec {
     drops: Option<DeclaredDrops>,
     mined: Option<(super::loot::Tool, super::loot::Tier)>,
     vanilla: bool,
-    used_hook: Option<u32>,
-    drops_hook: Option<u32>,
+    hooks: super::hooks::WasmHooks,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -448,12 +451,32 @@ impl weld::api::registrar::HostBlockBuilder for State {
     }
     fn on_used(&mut self, r: Resource<BlockSpec>, hook: u32) {
         if let Some(s) = self.block_spec(&r) {
-            s.used_hook = Some(hook);
+            s.hooks.used = Some(hook);
         }
     }
     fn on_drops(&mut self, r: Resource<BlockSpec>, hook: u32) {
         if let Some(s) = self.block_spec(&r) {
-            s.drops_hook = Some(hook);
+            s.hooks.drops = Some(hook);
+        }
+    }
+    fn on_placed(&mut self, r: Resource<BlockSpec>, hook: u32) {
+        if let Some(s) = self.block_spec(&r) {
+            s.hooks.placed = Some(hook);
+        }
+    }
+    fn on_neighbor_changed(&mut self, r: Resource<BlockSpec>, hook: u32) {
+        if let Some(s) = self.block_spec(&r) {
+            s.hooks.neighbor_changed = Some(hook);
+        }
+    }
+    fn on_scheduled_tick(&mut self, r: Resource<BlockSpec>, hook: u32) {
+        if let Some(s) = self.block_spec(&r) {
+            s.hooks.scheduled_tick = Some(hook);
+        }
+    }
+    fn on_random_tick(&mut self, r: Resource<BlockSpec>, hook: u32) {
+        if let Some(s) = self.block_spec(&r) {
+            s.hooks.random_tick = Some(hook);
         }
     }
     fn requires_tool(&mut self, r: Resource<BlockSpec>, value: bool) {
@@ -780,6 +803,8 @@ fn linker(engine: &Engine, component: &Component) -> wasmtime::Result<Linker<Sta
 pub(crate) struct Live {
     store: Store<State>,
     instance: wasmtime::component::Instance,
+    /// The hook exports found so far, typed: finding one by name and checking its type costs more than the call.
+    exports: Vec<(&'static str, Box<dyn std::any::Any + Send + Sync>)>,
 }
 
 impl std::fmt::Debug for Live {
@@ -831,7 +856,7 @@ fn run_register(package: &Package, owner: &'static str) -> Result<(Vec<Op>, Stri
         return Err(format!("used the interface wrongly: {m}"));
     }
     let ops = std::mem::take(&mut state.ops);
-    Ok((ops, api, Live { store, instance }))
+    Ok((ops, api, Live { store, instance, exports: Vec::new() }))
 }
 
 /// Why a call into a package failed: the mod's panic message if it printed one, or the trap.
@@ -866,6 +891,7 @@ fn failure(e: &wasmtime::Error, stderr: &str) -> String {
 /// chat lines it asks for, sent once it returns.
 pub struct UseCall {
     world: Arc<crate::world::World>,
+    owner: &'static str,
     player_name: String,
     hand: super::hooks::Hand,
     held: steel_registry::item_stack::ItemStack,
@@ -873,6 +899,47 @@ pub struct UseCall {
     state: BlockView,
     face: super::hooks::Face,
     messages: Vec<String>,
+}
+
+/// The `world` resource: what `World` (`hooks.rs`) holds, for a WebAssembly hook. Its changes go to the same
+/// queue as a woven hook's (`writes.rs`), open while the hook runs on this thread.
+/// `None` when the context it came from was missing (a bug in Weld, already noted: the call fails).
+pub struct WorldCall(Option<(Arc<crate::world::World>, &'static str, steel_registry::blocks::BlockRef)>);
+
+impl WorldCall {
+    fn new(world: &Arc<crate::world::World>, owner: &'static str, state: BlockView) -> Self {
+        Self(Some((Arc::clone(world), owner, steel_registry::blocks::block_state_ext::BlockStateExt::get_block(&state.id()))))
+    }
+    fn view(&self) -> Option<super::hooks::World<'_>> {
+        self.0.as_ref().map(|(world, owner, block)| super::hooks::World { world, owner, block })
+    }
+}
+
+/// What a WebAssembly `on_placed` hook is lent.
+pub struct PlacedCall {
+    world: Arc<crate::world::World>,
+    owner: &'static str,
+    pos: super::hooks::Pos,
+    state: BlockView,
+    old_state: BlockView,
+    moved_by_piston: bool,
+}
+
+/// What a WebAssembly `on_neighbor_changed` hook is lent.
+pub struct NeighborCall {
+    world: Arc<crate::world::World>,
+    owner: &'static str,
+    pos: super::hooks::Pos,
+    state: BlockView,
+    from_block: String,
+}
+
+/// What a WebAssembly tick hook is lent.
+pub struct TickCall {
+    world: Arc<crate::world::World>,
+    owner: &'static str,
+    pos: super::hooks::Pos,
+    state: BlockView,
 }
 
 /// What a WebAssembly `on_drops` hook is lent (the `drops-context` resource).
@@ -941,7 +1008,117 @@ impl State {
     }
 }
 
-impl weld::api::hooks::Host for State {}
+impl weld::api::hooks::Host for State {
+    fn state_of(&mut self, block: String) -> Option<Resource<BlockView>> {
+        let state = BlockView::of(&block)?;
+        Some(self.lend(state))
+    }
+}
+
+impl weld::api::hooks::HostWorld for State {
+    fn block_at(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos) -> Resource<BlockView> {
+        let state = self.lent(&r).and_then(WorldCall::view).map_or_else(BlockView::air, |w| w.block_at(hook_wire::from_pos(pos)));
+        self.lend(state)
+    }
+    fn set_block(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, state: Resource<BlockView>) {
+        let Some(state) = self.lent(&state).copied() else { return };
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            w.set_block(hook_wire::from_pos(pos), state);
+        }
+    }
+    fn schedule_tick(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, delay: i32) {
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            w.schedule_tick(hook_wire::from_pos(pos), delay);
+        }
+    }
+    fn drop_items(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, items: Vec<(String, i32)>) {
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            w.drop_items(hook_wire::from_pos(pos), items.iter().map(|(k, n)| (k.as_str(), *n)));
+        }
+    }
+    fn drop(&mut self, r: Resource<WorldCall>) -> wasmtime::Result<()> {
+        self.table.delete(r)?;
+        Ok(())
+    }
+}
+
+/// The `world` method every writing context has: a new `world` resource for the hook's block.
+macro_rules! lend_world {
+    ($self:ident, $r:ident) => {{
+        let world = $self.lent(&$r).map(|c| WorldCall::new(&c.world, c.owner, c.state));
+        $self.lend(WorldCall(world.and_then(|w| w.0)))
+    }};
+}
+
+impl weld::api::hooks::HostPlacedContext for State {
+    fn pos(&mut self, r: Resource<PlacedCall>) -> weld::api::hooks::Pos {
+        hook_wire::pos(self.lent(&r).map_or(super::hooks::Pos { x: 0, y: 0, z: 0 }, |c| c.pos))
+    }
+    fn state(&mut self, r: Resource<PlacedCall>) -> Resource<BlockView> {
+        let state = self.lent(&r).map_or_else(BlockView::air, |c| c.state);
+        self.lend(state)
+    }
+    fn old_state(&mut self, r: Resource<PlacedCall>) -> Resource<BlockView> {
+        let state = self.lent(&r).map_or_else(BlockView::air, |c| c.old_state);
+        self.lend(state)
+    }
+    fn moved_by_piston(&mut self, r: Resource<PlacedCall>) -> bool {
+        self.lent(&r).is_some_and(|c| c.moved_by_piston)
+    }
+    fn block_at(&mut self, r: Resource<PlacedCall>, pos: weld::api::hooks::Pos) -> Resource<BlockView> {
+        let state = self.lent(&r).map_or_else(BlockView::air, |c| BlockView::at(&c.world, hook_wire::from_pos(pos)));
+        self.lend(state)
+    }
+    fn world(&mut self, r: Resource<PlacedCall>) -> Resource<WorldCall> {
+        lend_world!(self, r)
+    }
+    fn drop(&mut self, _r: Resource<PlacedCall>) -> wasmtime::Result<()> {
+        Ok(())
+    }
+}
+
+impl weld::api::hooks::HostNeighborContext for State {
+    fn pos(&mut self, r: Resource<NeighborCall>) -> weld::api::hooks::Pos {
+        hook_wire::pos(self.lent(&r).map_or(super::hooks::Pos { x: 0, y: 0, z: 0 }, |c| c.pos))
+    }
+    fn state(&mut self, r: Resource<NeighborCall>) -> Resource<BlockView> {
+        let state = self.lent(&r).map_or_else(BlockView::air, |c| c.state);
+        self.lend(state)
+    }
+    fn from_block(&mut self, r: Resource<NeighborCall>) -> String {
+        self.lent(&r).map(|c| c.from_block.clone()).unwrap_or_default()
+    }
+    fn block_at(&mut self, r: Resource<NeighborCall>, pos: weld::api::hooks::Pos) -> Resource<BlockView> {
+        let state = self.lent(&r).map_or_else(BlockView::air, |c| BlockView::at(&c.world, hook_wire::from_pos(pos)));
+        self.lend(state)
+    }
+    fn world(&mut self, r: Resource<NeighborCall>) -> Resource<WorldCall> {
+        lend_world!(self, r)
+    }
+    fn drop(&mut self, _r: Resource<NeighborCall>) -> wasmtime::Result<()> {
+        Ok(())
+    }
+}
+
+impl weld::api::hooks::HostTickContext for State {
+    fn pos(&mut self, r: Resource<TickCall>) -> weld::api::hooks::Pos {
+        hook_wire::pos(self.lent(&r).map_or(super::hooks::Pos { x: 0, y: 0, z: 0 }, |c| c.pos))
+    }
+    fn state(&mut self, r: Resource<TickCall>) -> Resource<BlockView> {
+        let state = self.lent(&r).map_or_else(BlockView::air, |c| c.state);
+        self.lend(state)
+    }
+    fn block_at(&mut self, r: Resource<TickCall>, pos: weld::api::hooks::Pos) -> Resource<BlockView> {
+        let state = self.lent(&r).map_or_else(BlockView::air, |c| BlockView::at(&c.world, hook_wire::from_pos(pos)));
+        self.lend(state)
+    }
+    fn world(&mut self, r: Resource<TickCall>) -> Resource<WorldCall> {
+        lend_world!(self, r)
+    }
+    fn drop(&mut self, _r: Resource<TickCall>) -> wasmtime::Result<()> {
+        Ok(())
+    }
+}
 
 impl weld::api::hooks::HostHeldItem for State {
     fn item(&mut self, r: Resource<Held>) -> String {
@@ -971,6 +1148,10 @@ impl weld::api::hooks::HostBlockState for State {
     }
     fn property(&mut self, r: Resource<BlockView>, name: String) -> Option<String> {
         self.lent(&r).and_then(|b| b.property(&name))
+    }
+    fn with_property(&mut self, r: Resource<BlockView>, name: String, value: String) -> Option<Resource<BlockView>> {
+        let state = self.lent(&r)?.with(&name, &value)?;
+        Some(self.lend(state))
     }
     fn drop(&mut self, r: Resource<BlockView>) -> wasmtime::Result<()> {
         self.table.delete(r)?;
@@ -1007,6 +1188,9 @@ impl weld::api::hooks::HostUseContext for State {
         if let Ok(c) = self.table.get_mut(&r) {
             c.messages.push(message);
         }
+    }
+    fn world(&mut self, r: Resource<UseCall>) -> Resource<WorldCall> {
+        lend_world!(self, r)
     }
     fn drop(&mut self, r: Resource<UseCall>) -> wasmtime::Result<()> {
         // Lent for the call; Weld deletes it after (`call_used`).
@@ -1050,23 +1234,31 @@ impl Live {
 
 /// Calls a package's `call-used`/`call-drops` export with a lent context: sets the call's deadline, runs
 /// it, takes the context back. `Err` is a failure (`hooks::ModRef::enter` switches the mod off).
-fn call_hook<C: Send + 'static, W: wasmtime::component::ComponentType + wasmtime::component::Lift + Send + Sync + 'static>(
-    live: Option<&mut Live>,
-    export: &str,
-    n: u32,
-    ctx: C,
-) -> Result<(W, C), String> {
+fn call_hook<C, P, W>(live: Option<&mut Live>, export: &'static str, ctx: C, params: impl FnOnce(Resource<C>) -> P) -> Result<(W, C), String>
+where
+    C: Send + 'static,
+    P: wasmtime::component::ComponentNamedList + wasmtime::component::Lower + Send + Sync + 'static,
+    W: wasmtime::component::ComponentNamedList + wasmtime::component::Lift + Send + Sync + 'static,
+{
     let live = live.ok_or("it has no running WebAssembly instance")?;
-    let func = live
-        .instance
-        .get_typed_func::<(u32, Resource<C>), (W,)>(&mut live.store, export)
-        .map_err(|e| format!("it registered a hook but its code has no `{export}` ({e:#})"))?;
+    let found = live.exports.iter().find(|(name, _)| *name == export).and_then(|(_, f)| f.downcast_ref::<wasmtime::component::TypedFunc<P, W>>());
+    let func = match found {
+        Some(func) => *func,
+        None => {
+            let func = live
+                .instance
+                .get_typed_func::<P, W>(&mut live.store, export)
+                .map_err(|e| format!("it registered a hook but its code has no `{export}` ({e:#})"))?;
+            live.exports.push((export, Box::new(func)));
+            func
+        }
+    };
     let lent = live.store.data_mut().lend(ctx);
     let borrowed = Resource::new_borrow(lent.rep());
     let state = live.store.data();
     state.stdout.start_call();
     state.stderr.start_call();
-    let result = func.call(&mut live.store, (n, borrowed));
+    let result = func.call(&mut live.store, params(borrowed));
     let state = live.store.data_mut();
     state.stdout.end_call();
     state.stderr.end_call();
@@ -1079,7 +1271,7 @@ fn call_hook<C: Send + 'static, W: wasmtime::component::ComponentType + wasmtime
         return Err(m);
     }
     match result {
-        Ok((w,)) => Ok((w, ctx)),
+        Ok(w) => Ok((w, ctx)),
         Err(e) => Err(failure(&e, &live.store.data().stderr.recent())),
     }
 }
@@ -1088,6 +1280,7 @@ fn call_hook<C: Send + 'static, W: wasmtime::component::ComponentType + wasmtime
 pub(crate) fn call_used(live: Option<&mut Live>, n: u32, ctx: &super::hooks::UseContext<'_>) -> Result<super::hooks::Used, String> {
     let call = UseCall {
         world: Arc::clone(ctx.world),
+        owner: ctx.owner,
         player_name: ctx.player_name(),
         hand: ctx.hand,
         held: ctx.held.stack.clone(),
@@ -1096,7 +1289,7 @@ pub(crate) fn call_used(live: Option<&mut Live>, n: u32, ctx: &super::hooks::Use
         face: ctx.face,
         messages: Vec::new(),
     };
-    let (used, call): (weld::api::hooks::Used, UseCall) = call_hook(live, "call-used", n, call)?;
+    let ((used,), call): ((weld::api::hooks::Used,), UseCall) = call_hook(live, "call-used", call, |c| (n, c))?;
     for m in &call.messages {
         ctx.tell_player(m);
     }
@@ -1106,8 +1299,36 @@ pub(crate) fn call_used(live: Option<&mut Live>, n: u32, ctx: &super::hooks::Use
 /// A WebAssembly mod's `on_drops` hook number `n`.
 pub(crate) fn call_drops(live: Option<&mut Live>, n: u32, ctx: &super::hooks::DropsContext<'_>) -> Result<super::hooks::Drops, String> {
     let call = DropsCall { world: Arc::clone(ctx.world), tool: ctx.tool.stack.clone(), explosion: ctx.explosion, pos: ctx.pos, state: ctx.state };
-    let (drops, _): (weld::api::hooks::Drops, DropsCall) = call_hook(live, "call-drops", n, call)?;
+    let ((drops,), _): ((weld::api::hooks::Drops,), DropsCall) = call_hook(live, "call-drops", call, |c| (n, c))?;
     Ok(hook_wire::drops(drops))
+}
+
+/// A WebAssembly mod's `on_placed` hook number `n`.
+pub(crate) fn call_placed(live: Option<&mut Live>, n: u32, ctx: &super::hooks::PlacedContext<'_>) -> Result<(), String> {
+    let call = PlacedCall {
+        world: Arc::clone(ctx.world),
+        owner: ctx.owner,
+        pos: ctx.pos,
+        state: ctx.state,
+        old_state: ctx.old_state,
+        moved_by_piston: ctx.moved_by_piston,
+    };
+    let ((), _): ((), PlacedCall) = call_hook(live, "call-placed", call, |c| (n, c))?;
+    Ok(())
+}
+
+/// A WebAssembly mod's `on_neighbor_changed` hook number `n`.
+pub(crate) fn call_neighbor_changed(live: Option<&mut Live>, n: u32, ctx: &super::hooks::NeighborContext<'_>) -> Result<(), String> {
+    let call = NeighborCall { world: Arc::clone(ctx.world), owner: ctx.owner, pos: ctx.pos, state: ctx.state, from_block: ctx.from_block() };
+    let ((), _): ((), NeighborCall) = call_hook(live, "call-neighbor-changed", call, |c| (n, c))?;
+    Ok(())
+}
+
+/// A WebAssembly mod's `on_scheduled_tick` (or, `random`, `on_random_tick`) hook number `n`.
+pub(crate) fn call_tick(live: Option<&mut Live>, random: bool, n: u32, ctx: &super::hooks::TickContext<'_>) -> Result<(), String> {
+    let call = TickCall { world: Arc::clone(ctx.world), owner: ctx.owner, pos: ctx.pos, state: ctx.state };
+    let ((), _): ((), TickCall) = call_hook(live, "call-tick", call, |c| (n, random, c))?;
+    Ok(())
 }
 
 /// Replays a package's registration into the `Registrar`, as if a woven mod had made the same calls.
@@ -1155,7 +1376,7 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 if spec.vanilla {
                     b = b.vanilla_behavior();
                 }
-                b = b.wasm_hooks(spec.used_hook, spec.drops_hook);
+                b = b.wasm_hooks(spec.hooks);
                 b = match spec.drops {
                     Some(DeclaredDrops::Like(k)) => b.drops(super::loot::Loot::like(&k)),
                     Some(DeclaredDrops::Nothing) => b.drops(super::loot::Loot::nothing()),
@@ -1419,8 +1640,7 @@ mod tests {
             drops: Some(DeclaredDrops::Loot(Loot::ore("minecraft:diamond"))),
             mined: Some((Tool::Pickaxe, Tier::Iron)),
             vanilla: false,
-            used_hook: None,
-            drops_hook: None,
+            hooks: crate::mods::weld_api::hooks::WasmHooks::default(),
         };
         replay(&mut reg, vec![Op::Block(spec), Op::BlockItem(0), Op::BlockTag("minecraft:mineable/pickaxe".into(), 0), Op::BlockItem(7)]);
         assert_eq!(reg.errors.len(), 1, "{:?}", reg.errors);
@@ -1450,10 +1670,10 @@ mod tests {
         load_packages(&mut reg, vec![package], &[]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         let keys: Vec<_> = reg.out.client.iter().map(|c| c.id.to_string()).collect();
-        assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust"]);
+        assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.1"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.2"));
         // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
         let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
         assert_eq!(reg.out.drops[0].loot, glow);
@@ -1468,7 +1688,7 @@ mod tests {
 
         use crate::behavior::{BlockLootContext, DefaultBlockBehavior};
         use crate::mods::weld_api::adapter::ModBlockBehavior;
-        use crate::mods::weld_api::hooks::{BlockHooks, Hook, ModRef};
+        use crate::mods::weld_api::hooks::{BlockHooks, Hook, HookSet, ModRef};
 
         let Some(bytes) = test_package("hello_wasm.weld") else { return };
         crate::bootstrap::init_globals();
@@ -1478,7 +1698,7 @@ mod tests {
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         // hello_wasm's glow block registers on_drops as its hook number 0; run it as the adapter would
         let glowstone = &steel_registry::vanilla_blocks::GLOWSTONE;
-        let hooks = BlockHooks { owner: ModRef::of("hello_wasm"), used: None, drops: Some(Hook::Wasm(0)) };
+        let hooks = BlockHooks { owner: ModRef::of("hello_wasm"), on: HookSet { drops: Some(Hook::Wasm(0)), ..HookSet::default() } };
         let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(glowstone)), hooks);
         let fixture = crate::test_support::fresh_test_world("wasm_on_drops");
         let drops_with = |tool: &ItemStack| {
@@ -1490,6 +1710,118 @@ mod tests {
         assert_eq!(shears, [("minecraft:glowstone_dust".to_owned(), 9)], "the hook decided");
         // Drops::Default: the declared drops (glowstone itself has none declared here)
         assert_eq!(drops_with(&ItemStack::new(&vanilla_items::IRON_PICKAXE)), []);
+        assert!(!ModRef::of("hello_wasm").is_off());
+    }
+
+    #[test]
+    fn a_packages_reacting_hooks_change_the_world_in_order() {
+        use steel_registry::blocks::block_state_ext::BlockStateExt as _;
+        use steel_registry::vanilla_blocks::{REDSTONE_BLOCK, REDSTONE_LAMP};
+        use steel_utils::types::UpdateFlags;
+        use steel_utils::{BlockPos, ChunkPos};
+
+        use crate::behavior::DefaultBlockBehavior;
+        use crate::mods::weld_api::adapter::ModBlockBehavior;
+        use crate::mods::weld_api::hooks::{BlockHooks, Hook, HookSet, ModRef};
+        use crate::world::LevelReader as _;
+
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        // hello_wasm's glow chain lamp's hooks (each its kind's number 0), run as the adapter would, here around a
+        // vanilla redstone lamp (the package's own blocks are only in its test registry).
+        let on = HookSet {
+            placed: Some(Hook::Wasm(0)),
+            neighbor_changed: Some(Hook::Wasm(0)),
+            scheduled_tick: Some(Hook::Wasm(0)),
+            random_tick: Some(Hook::Wasm(0)),
+            ..HookSet::default()
+        };
+        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on });
+        let fixture = crate::test_support::fresh_test_world("wasm_reacting");
+        let world = &fixture.world;
+        crate::test_support::insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let pos = BlockPos::new(3, 64, 3);
+        let lamp = REDSTONE_LAMP.default_state();
+        assert!(world.set_block(pos, lamp, UpdateFlags::UPDATE_NONE));
+        assert!(world.set_block(BlockPos::new(4, 64, 3), REDSTONE_BLOCK.default_state(), UpdateFlags::UPDATE_NONE));
+        // A neighbour changed: the hook asks for a tick (the change applies when it returns).
+        adapter.handle_neighbor_changed(lamp, world, pos, &REDSTONE_BLOCK, false);
+        assert!(world.has_scheduled_block_tick(pos, &REDSTONE_LAMP), "on_neighbor_changed's schedule_tick");
+        // The tick: the hook lights it (`State::with`, `set_block`).
+        adapter.tick(lamp, world, pos);
+        assert_eq!(world.get_block_state(pos).get_property_str("lit"), Some("true"), "on_scheduled_tick lit it");
+        // A random tick of the lit lamp drops glowstone dust above it.
+        adapter.random_tick(world.get_block_state(pos), world, pos);
+        let dropped = crate::test_support::dropped_items(world, BlockPos::new(3, 65, 3).get_center());
+        assert!(!dropped.is_empty(), "on_random_tick's drop_items");
+        // A lamp placed next to the redstone block lights at once (placing it changes no neighbour of its own).
+        let placed = BlockPos::new(5, 64, 3);
+        assert!(world.set_block(placed, lamp, UpdateFlags::UPDATE_NONE));
+        adapter.on_place(lamp, world, placed, steel_registry::vanilla_blocks::AIR.default_state(), false);
+        assert_eq!(world.get_block_state(placed).get_property_str("lit"), Some("true"), "on_placed lit it");
+        assert!(!ModRef::of("hello_wasm").is_off());
+    }
+
+    /// What one call into a package's reacting hook costs, with 3 threads (3 worlds) calling the same mod at
+    /// once (events.md part B, measurement 1; pass: under 2 µs). Run at `opt-level = 3`, as the server ships:
+    /// weld-dev's `opt-level = 1` makes wasmtime's calls about half as fast again. With `--ignored --nocapture`
+    /// and `--config 'profile.weld-bench.inherits="weld-dev"' --config profile.weld-bench.opt-level=3
+    /// --profile weld-bench`, which keeps weld-dev's build.
+    #[test]
+    #[ignore = "a measurement: run at opt-level 3 (see its comment)"]
+    fn measure_a_random_tick_hook_call() {
+        use std::time::Instant;
+
+        use steel_registry::vanilla_blocks::REDSTONE_LAMP;
+        use steel_utils::types::UpdateFlags;
+        use steel_utils::{BlockPos, ChunkPos};
+
+        use crate::behavior::DefaultBlockBehavior;
+        use crate::mods::weld_api::adapter::ModBlockBehavior;
+        use crate::mods::weld_api::hooks::{BlockHooks, Hook, HookSet, ModRef};
+
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        let block = |hook: Hook<_>| {
+            let on = HookSet { random_tick: Some(hook), ..HookSet::default() };
+            Arc::new(ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on }))
+        };
+        // The package's hook reads the state and a property (two calls back into the server); the native one is
+        // empty, so it shows what the lock, the timing and the re-read cost on their own.
+        let empty: crate::mods::weld_api::hooks::TickHook = Arc::new(|_| {});
+        let kinds = [("WebAssembly", block(Hook::Wasm(0))), ("native, empty", block(Hook::Native(empty)))];
+        let fixture = crate::test_support::fresh_test_world("wasm_measure");
+        let world = Arc::clone(&fixture.world);
+        crate::test_support::insert_ready_full_chunk(&world, ChunkPos::new(0, 0));
+        let pos = BlockPos::new(1, 64, 1);
+        let lamp = REDSTONE_LAMP.default_state();
+        assert!(world.set_block(pos, lamp, UpdateFlags::UPDATE_NONE));
+        const CALLS: u32 = 20_000;
+        for ((kind, adapter), threads) in kinds.iter().flat_map(|k| [(k, 1), (k, 3)]) {
+            let start = Instant::now();
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
+                    let (adapter, world) = (Arc::clone(&adapter), Arc::clone(&world));
+                    std::thread::spawn(move || {
+                        for _ in 0..CALLS {
+                            adapter.random_tick(lamp, &world, pos);
+                        }
+                    })
+                })
+                .collect();
+            for h in handles {
+                h.join().unwrap();
+            }
+            let each = start.elapsed().as_secs_f64() * 1e6 / f64::from(CALLS);
+            println!("weld: {kind}, {threads} thread(s): {each:.2} µs per call, as each thread sees it");
+        }
         assert!(!ModRef::of("hello_wasm").is_off());
     }
 

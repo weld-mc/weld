@@ -57,6 +57,7 @@ pub mod loot;
 pub mod migrate;
 pub mod package;
 pub mod world;
+pub mod writes;
 
 /// The load path's hooks (see `load`).
 pub use load::{check_names, close_scope, keep_on_disk};
@@ -66,6 +67,7 @@ pub use world::run_tool;
 pub use hooks::{next_tick, player_joined};
 /// The drops' hooks (see `loot`).
 pub use loot::{drop_block_loot, requires_correct_tool};
+pub use writes::{set_block_ended, set_block_if_unchanged_started, set_block_started};
 
 use crate::behavior::items::BlockItem;
 use crate::behavior::{BlockBehavior, BlockBehaviorRegistry, DefaultBlockBehavior, ItemBehavior, ItemBehaviorRegistry};
@@ -322,8 +324,7 @@ impl<'a> Registrar<'a> {
             loot: None,
             mined: None,
             vanilla: false,
-            used: None,
-            on_drops: None,
+            hooks: hooks::HookSet::default(),
         }
     }
 
@@ -481,8 +482,7 @@ pub struct BlockBuilder<'r, 'a> {
     loot: Option<loot::Loot>,
     mined: Option<(loot::Tool, loot::Tier)>,
     vanilla: bool,
-    used: Option<hooks::Hook<hooks::UsedHook>>,
-    on_drops: Option<hooks::Hook<hooks::DropsHook>>,
+    hooks: hooks::HookSet,
 }
 
 impl BlockBuilder<'_, '_> {
@@ -511,25 +511,46 @@ impl BlockBuilder<'_, '_> {
     /// Runs when a player right-clicks it (once per hand): `Used::Handled` ends it there, `Used::Pass` lets
     /// the base behaviour (and the held item's use) run. See `hooks`.
     pub fn on_used(mut self, hook: impl Fn(&hooks::UseContext<'_>) -> hooks::Used + Send + Sync + 'static) -> Self {
-        self.used = Some(hooks::Hook::Native(std::sync::Arc::new(hook)));
+        self.hooks.used = Some(hooks::Hook::Native(std::sync::Arc::new(hook)));
         self
     }
 
     /// Decides its drops in code, the rare case `.drops(Loot)` can't express: `Drops::Default` gives the
     /// declared drops, `Drops::items(..)` others. See `hooks`.
     pub fn on_drops(mut self, hook: impl Fn(&hooks::DropsContext<'_>) -> hooks::Drops + Send + Sync + 'static) -> Self {
-        self.on_drops = Some(hooks::Hook::Native(std::sync::Arc::new(hook)));
+        self.hooks.drops = Some(hooks::Hook::Native(std::sync::Arc::new(hook)));
+        self
+    }
+
+    /// Runs after the block's state changes: placed, or changed while staying this block (as vanilla's
+    /// `onPlace`). Runs after the base. A hook that changes its own block here runs again for that change.
+    pub fn on_placed(mut self, hook: impl Fn(&hooks::PlacedContext<'_>) + Send + Sync + 'static) -> Self {
+        self.hooks.placed = Some(hooks::Hook::Native(std::sync::Arc::new(hook)));
+        self
+    }
+
+    /// Runs after a neighbouring block changes (after the base's own reaction: a lamp still lights).
+    pub fn on_neighbor_changed(mut self, hook: impl Fn(&hooks::NeighborContext<'_>) + Send + Sync + 'static) -> Self {
+        self.hooks.neighbor_changed = Some(hooks::Hook::Native(std::sync::Arc::new(hook)));
+        self
+    }
+
+    /// Runs when a tick it asked for (`World::schedule_tick`) is due, after the base's.
+    pub fn on_scheduled_tick(mut self, hook: impl Fn(&hooks::TickContext<'_>) + Send + Sync + 'static) -> Self {
+        self.hooks.scheduled_tick = Some(hooks::Hook::Native(std::sync::Arc::new(hook)));
+        self
+    }
+
+    /// Runs on random ticks (about every 68 seconds per block at the default tick speed), after the base's.
+    /// Gives every state of the block random ticks.
+    pub fn on_random_tick(mut self, hook: impl Fn(&hooks::TickContext<'_>) + Send + Sync + 'static) -> Self {
+        self.hooks.random_tick = Some(hooks::Hook::Native(std::sync::Arc::new(hook)));
         self
     }
 
     /// A WebAssembly mod's hooks, by number (`package.rs` replays them).
-    pub(crate) fn wasm_hooks(mut self, used: Option<u32>, drops: Option<u32>) -> Self {
-        if let Some(n) = used {
-            self.used = Some(hooks::Hook::Wasm(n));
-        }
-        if let Some(n) = drops {
-            self.on_drops = Some(hooks::Hook::Wasm(n));
-        }
+    pub(crate) fn wasm_hooks(mut self, wasm: hooks::WasmHooks) -> Self {
+        self.hooks.set_wasm(wasm);
         self
     }
 
@@ -647,7 +668,12 @@ impl BlockBuilder<'_, '_> {
             change(&mut config);
         }
         let display = self.display.unwrap_or_else(|| title_case(&self.name));
-        let block: BlockRef = Box::leak(Box::new(copy_block(source, key.clone(), config)));
+        let mut copied = copy_block(source, key.clone(), config);
+        if self.hooks.random_tick.is_some() {
+            // Chunks only pick states marked randomly ticking (wasm.md §4).
+            copied.randomly_ticking = steel_registry::blocks::StateBooleanData::TRUE;
+        }
+        let block: BlockRef = Box::leak(Box::new(copied));
         reg.registry.blocks.register(block);
         if let Some((tool, tier)) = self.mined {
             let tags = [tool.mineable_tag()].into_iter().chain(tier.needs_tag()).chain(tier.incorrect_tags().iter().copied());
@@ -679,7 +705,7 @@ impl BlockBuilder<'_, '_> {
                 requires_tool: block.config.requires_correct_tool_for_drops,
             }),
         });
-        let hooks = hooks::BlockHooks { owner: hooks::ModRef::of(reg.owner), used: self.used, drops: self.on_drops };
+        let hooks = hooks::BlockHooks { owner: hooks::ModRef::of(reg.owner), on: self.hooks };
         reg.infos.push(BlockInfo { block, vanilla: self.vanilla, hooks, name: display, copy_of: source, looks_like });
         ModBlock(Some(reg.infos.len() - 1))
     }
@@ -857,6 +883,8 @@ fn register_all(registry: &mut Registry) {
             reg.error(format_args!("`register` panicked: {message}"));
         }
     }
+    #[cfg(test)]
+    writes::register_test_blocks(&mut reg);
     let woven: Vec<&str> = super::VERSIONS.iter().map(|(id, _)| *id).filter(|id| replaced.as_deref() != Some(*id)).collect();
     package::load_dir(&mut reg, std::path::Path::new(package::MODS_DIR), &woven, instead);
     loot::check_declared(&mut reg);
