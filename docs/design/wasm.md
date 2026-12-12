@@ -787,6 +787,13 @@ The test for the whole step: `example_gems` rewritten on `weld-mod` only.
   instance with its memory (a trapped one can't be called again). Test package `failing_wasm`: `loop_block`'s
   `on_drops` never returns, `panic_block`'s `on_used` panics; tested: the loop is stopped after ~1 s, the block
   falls back to its own drops, the mod is switched off and its instance is gone.
+  In game the limit came out at ~1.2 s: the epoch clock counted 1 ms sleeps, and a Windows sleep runs about a fifth
+  long; the clock now follows `Instant` (the test asserts under 1150 ms).
+  **Part 5 built (2026-12-12):** `ModState` is one file (`state.rs`, std only) compiled into both forms; in
+  WebAssembly the instance is the mod's memory, so a failure drops its state with it. `hello_wasm` counts its hums
+  with one. **6d done (v0.2.2)**, tested in game: hooks, `ModState`, `"stop"` (reason in the disconnect screen) and
+  `"disable"` (ops told), a looping hook stopped at the limit. Also from the round: bundle format 2 (ghost blocks),
+  Weld Client 0.1.1, names by translation key, new settings added to old config files.
 - **6e The ruby mod** on `weld-mod`, both forms (no drop code left: declared `Loot`), a small
   test mod with a `drops` hook and a `used` hook, Flint parity, in-game check with Weld Client.
 

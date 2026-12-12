@@ -640,8 +640,9 @@ impl ModRef {
         match super::companion::settings().on_mod_failure {
             OnFailure::Stop => {
                 log::error!("[Weld API] mod `{id}` failed in `{hook}`: {message}. Saving and stopping the server (on_mod_failure = \"stop\").");
-                let line = format!("Server stopping: mod `{id}` failed ({hook}). The world is saved.");
-                for_each_player(|p| p.send_packet(chat(&line)));
+                // The reason goes in the disconnect screen: a chat line just before it is gone too fast to read.
+                let line = format!("Server stopped: mod `{id}` failed ({hook}). The world is saved.");
+                for_each_player(|p| p.disconnect(TextComponent::plain(line.clone())));
                 match server() {
                     Some(server) => server.cancel_token.cancel(),
                     None => log::error!("[Weld API] no running server to stop (a test?): mod `{id}` stays switched off"),

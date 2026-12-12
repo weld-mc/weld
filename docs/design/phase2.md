@@ -1060,7 +1060,7 @@ on. Steps 1–3 don't change; they're server-side and needed either way.
      moved to the bottom so resource packs can retexture modded content (tested with a player pack; SteelMC can't
      send server packs yet). Sjims tested it in game.
 6. **WebAssembly mods**, designed in [wasm.md](wasm.md) (draft 2026-12-11), together with Weld's own behaviour
-   API. ✅ 6a spike, ✅ 6b loading, ✅ 6c behaviours for woven mods; 6d hooks over WebAssembly next, then 6e the
+   API. ✅ 6a spike, ✅ 6b loading, ✅ 6c behaviours for woven mods (v0.2.1), ✅ 6d WebAssembly at parity (v0.2.2); 6e the
    ruby mod in both forms (wasm.md "Build order"). (later.md, decided 2026-12-10: the normal way to write a mod): first a spike, one WASM mod
    that registers a block and reacts to it being used, measuring the call cost; then Weld's own behaviour API
    (replacing the SteelMC types `block_behavior` and `configure` hand out today) and the WASM mode itself.

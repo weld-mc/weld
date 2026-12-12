@@ -42,8 +42,13 @@ pub mod loot;
 pub mod prelude {
     pub use super::hooks::{Drops, Used};
     pub use super::loot::{Loot, Tier, Tool};
+    pub use super::state::ModState;
     pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};
 }
+
+/// A mod's own state: `static COUNT: ModState<u32> = ModState::new(0);` (the same file as woven mods').
+#[path = "../../../mods/steel/weld_api/src/state.rs"]
+pub mod state;
 
 /// Block hooks: what `on_used` and `on_drops` get and answer. The same names and methods as woven mods'
 /// (`weld_api/src/hooks.rs`); here each call asks the server.

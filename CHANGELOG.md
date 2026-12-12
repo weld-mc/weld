@@ -3,7 +3,7 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
-## Unreleased (0.2.2, step 6d: WebAssembly mods at parity)
+## 0.2.2 (2026-12-12): Phase 2 step 6d, WebAssembly mods at parity
 
 - **WIT `weld:api@0.1.1`:** `mined-with`, `vanilla-behavior` and `drops(Loot)` for WebAssembly mods; packages built
   for 0.1.0 still load.
@@ -14,6 +14,14 @@ here. Versions before 0.2.1 weren't tagged per step; their history is in git and
   block's hardness or tool rule differs from its `copy_of`). Needs Weld Client 0.1.1.
 - **Names by translation key:** modded items are named `item.<mod>.<name>` / `block.<mod>.<name>`, as in vanilla,
   with `.name()` as the fallback text, so chat and hovers show the same name.
+- **Time limits stop a WebAssembly mod mid-call:** each call's deadline is what's left of the mod's
+  `tick_limit_ms` in this tick, on a clock that follows real time; any failure drops the mod's instance.
+- **`ModState` in WebAssembly mods:** the same file as woven mods' (`weld_mod::state`, in the prelude).
+- **`"stop"` tells players why** in their disconnect screen; `"disable"` tells ops in chat and again when they join.
+- **New settings reach old config files:** at startup Weld adds the settings a mod's `config/weld/<id>.toml` lacks,
+  with their comments, keeping the admin's values.
+- Test package `failing_wasm` (a hook that never returns, one that panics). Tested in game with Weld Client 0.1.1:
+  hooks, `ModState`, ghost-block fix, bundle cleanup, both failure modes.
 
 ## 0.2.1 (2026-12-12): Phase 2 step 6c, behaviours for woven mods
 

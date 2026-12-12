@@ -20,7 +20,13 @@ pub fn register(reg: &mut Registrar) {
             }
             let p = ctx.pos();
             let below = ctx.block_at(weld_mod::hooks::Pos { y: p.y - 1, ..p }).block();
-            ctx.tell_player(&format!("The glow block hums at {} {} {}, above {below}.", p.x, p.y, p.z));
+            // One count for the whole mod, kept between calls (`ModState`, as woven mods use it).
+            static HUMS: ModState<u32> = ModState::new(0);
+            let n = HUMS.with(|n| {
+                *n += 1;
+                *n
+            });
+            ctx.tell_player(&format!("The glow block hums at {} {} {}, above {below} (hum {n}).", p.x, p.y, p.z));
             Used::Handled
         })
         // Broken with shears: a pile of vanilla glowstone dust instead of the declared drops.

@@ -653,6 +653,9 @@ impl LogBuffer {
     fn line(&mut self, bytes: &[u8]) {
         let text = String::from_utf8_lossy(bytes);
         let text = text.trim_end_matches(['\r', '\n']);
+        if text.trim().is_empty() {
+            return; // Rust prints one before a panic message; it says nothing in a log
+        }
         if self.recent.len() + text.len() > RECENT_BYTES {
             let cut = self.recent.len().saturating_sub(RECENT_BYTES / 2);
             let at = (cut..self.recent.len()).find(|i| self.recent.is_char_boundary(*i)).unwrap_or(self.recent.len());
@@ -1200,10 +1203,18 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
 fn start_ticker() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
+        // One epoch per millisecond of real time: a sleep often takes longer than asked (on Windows, about a
+        // fifth longer), so the epochs follow the clock instead of counting sleeps.
         let ticker = std::thread::Builder::new().name("weld-epoch".into()).spawn(|| {
+            let start = std::time::Instant::now();
+            let mut epochs: u128 = 0;
             loop {
                 std::thread::sleep(Duration::from_millis(1));
-                engine().increment_epoch();
+                let now = start.elapsed().as_millis();
+                while epochs < now {
+                    engine().increment_epoch();
+                    epochs += 1;
+                }
             }
         });
         if let Err(e) = ticker {
@@ -1460,9 +1471,8 @@ mod tests {
         use steel_registry::item_stack::ItemStack;
         use steel_registry::vanilla_items;
 
-        use crate::behavior::{BlockLootContext, DefaultBlockBehavior};
-        use crate::mods::weld_api::adapter::ModBlockBehavior;
-        use crate::mods::weld_api::hooks::{BlockHooks, Hook, ModRef};
+        use crate::behavior::BlockLootContext;
+        use crate::mods::weld_api::hooks::ModRef;
 
         let Some(bytes) = test_package("failing_wasm.weld") else { return };
         crate::bootstrap::init_globals();
@@ -1472,10 +1482,14 @@ mod tests {
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         let owner = ModRef::of("failing_wasm");
         assert!(owner.has_instance());
-        // loop_block's on_drops (its hook number 0) loops forever
+        // loop_block's on_drops loops forever: its behaviour as the server builds it from the registration
+        let (_, block, make) = super::super::block_behaviors_with_adapter(&mut reg)
+            .into_iter()
+            .find(|(_, b, _)| b.key.to_string() == "failing_wasm:loop_block")
+            .expect("loop_block registered");
+        let adapter = make(block);
+        // (the test registry isn't the global one, so the hook is given stone's state; it doesn't read it)
         let stone = &steel_registry::vanilla_blocks::STONE;
-        let hooks = BlockHooks { owner: owner.clone(), used: None, drops: Some(Hook::Wasm(0)) };
-        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(stone)), hooks);
         let fixture = crate::test_support::fresh_test_world("wasm_loop");
         let tool = ItemStack::new(&vanilla_items::IRON_PICKAXE);
         let context = BlockLootContext::new(&fixture.world, steel_utils::BlockPos::new(0, 64, 0)).with_tool(&tool);
@@ -1483,7 +1497,8 @@ mod tests {
         let drops = adapter.get_drops(stone.default_state(), &context);
         let took = started.elapsed();
         // Stopped at tick_limit_ms (1 s by default), not after: the block falls back to its own drops.
-        assert!(took >= Duration::from_millis(900) && took < Duration::from_secs(5), "{took:?}");
+        // (the epochs follow the clock, so not much past it: a sleep-counting clock gave ~1.2 s on Windows)
+        assert!(took >= Duration::from_millis(900) && took < Duration::from_millis(1150), "{took:?}");
         assert!(drops.is_some(), "the base drops, as for a mod that is switched off");
         assert!(owner.is_off(), "the mod failed and is switched off");
         assert!(!owner.has_instance(), "its instance is dropped");

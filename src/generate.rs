@@ -178,9 +178,11 @@ pub fn __weld_async<R, F: ::core::future::Future<Output = R>>(f: F) -> F {
 }
 "#;
     if mods.iter().any(|m| m.config_file().is_some()) {
-        s += &r#"
+        s += &r##"
 /// Reads a mod's settings from `<WELD_CONFIG_DIR or config/weld>/<id>.toml`, writing the mod's
-/// defaults there first if the file is missing. A broken file is reported and the defaults used.
+/// defaults there first if the file is missing, and adding settings the file doesn't have yet (a newer
+/// version of the mod) with their comments, so admins see them. A broken file is reported and the
+/// defaults used.
 pub fn __weld_load_config<T: ::serde::de::DeserializeOwned>(id: &str, defaults: &str) -> T {
     let dir = ::std::env::var_os("WELD_CONFIG_DIR")
         .map_or_else(|| ::std::path::PathBuf::from("config/weld"), ::std::path::PathBuf::from);
@@ -194,6 +196,17 @@ pub fn __weld_load_config<T: ::serde::de::DeserializeOwned>(id: &str, defaults: 
             defaults.to_string()
         }
     };
+    let text = match __weld_missing_settings(&text, defaults) {
+        Some(added) => {
+            let text = format!("{}\n{added}", text.trim_end());
+            match ::std::fs::write(&path, &text) {
+                Ok(()) => LOG::info!("Weld: added new settings to {} (at their defaults)", path.display()),
+                Err(e) => LOG::warn!("Weld: couldn't add new settings to {}: {e}", path.display()),
+            }
+            text
+        }
+        None => text,
+    };
     match ::toml::from_str(&text) {
         Ok(config) => config,
         Err(e) => {
@@ -202,7 +215,51 @@ pub fn __weld_load_config<T: ::serde::de::DeserializeOwned>(id: &str, defaults: 
         }
     }
 }
-"#
+
+/// The settings in `defaults` that `text` lacks, each with the comment lines above it, to append; `None`
+/// when it has them all (or doesn't parse: that's reported as it is). Top-level settings only: a new
+/// `[table]` is left to the mod's defaults.
+fn __weld_missing_settings(text: &str, defaults: &str) -> Option<String> {
+    let have: ::toml::Table = ::toml::from_str(text).ok()?;
+    let mut added = String::new();
+    let mut comment = String::new();
+    for line in defaults.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('[') {
+            break;
+        }
+        if trimmed.starts_with('#') {
+            comment.push_str(line);
+            comment.push('\n');
+            continue;
+        }
+        let key = trimmed.split('=').next().map(str::trim).filter(|k| !k.is_empty() && trimmed.contains('='));
+        if let Some(key) = key.map(|k| k.trim_matches('"')) {
+            if !have.contains_key(key) {
+                added.push('\n');
+                added.push_str(&comment);
+                added.push_str(line);
+                added.push('\n');
+            }
+        }
+        comment.clear();
+    }
+    (!added.is_empty()).then(|| format!("# Added by Weld: settings this file didn't have yet, at their defaults.\n{added}"))
+}
+
+#[cfg(test)]
+mod weld_config_tests {
+    #[test]
+    fn missing_settings_are_added_with_their_comments() {
+        let defaults = "# Refuse players.\nrequire = true\n\n# What happens.\n# Two lines.\non_failure = \"stop\"\nlimit = 20\n[table]\nx = 1\n";
+        let added = super::__weld_missing_settings("require = false\nlimit = 5\n", defaults).unwrap();
+        assert_eq!(added, "# Added by Weld: settings this file didn't have yet, at their defaults.\n\n# What happens.\n# Two lines.\non_failure = \"stop\"\n");
+        assert!(::toml::from_str::<::toml::Table>(&format!("require = false\nlimit = 5\n\n{added}")).is_ok());
+        assert_eq!(super::__weld_missing_settings("require = false\non_failure = \"x\"\nlimit = 1\n", defaults), None);
+        assert_eq!(super::__weld_missing_settings("not toml [", defaults), None);
+    }
+}
+"##
         .replace("LOG", log);
     }
     Ok(s)
@@ -230,7 +287,13 @@ pub mod weld_mod {
     pub mod prelude {
         pub use super::hooks::{Drops, Used};
         pub use super::loot::{Loot, Tier, Tool};
+        pub use super::state::ModState;
         pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};
+    }
+
+    /// A mod's own state (`weld_api::state`).
+    pub mod state {
+        pub use super::super::weld_api::state::ModState;
     }
 
     /// Messages to the server log.

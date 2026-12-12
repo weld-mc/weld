@@ -17,25 +17,28 @@
 //!
 //! Hooks run one at a time per mod (the mod's lock, `hooks::ModRef::call`), so a hook sees no other hook's
 //! half-done change. The value's own lock only makes the `static` allowed; it's never waited on.
+//!
+//! The same file is compiled into `weld-mod` (WebAssembly mods), so it uses only `std`. There the mod's whole
+//! memory is its state, and a failure drops it with the instance (the mod is off until the server restarts).
 
-use steel_utils::locks::SyncMutex;
+use std::sync::{Mutex, TryLockError};
 
 /// One value for the whole mod (see the module's docs).
 pub struct ModState<T> {
-    value: SyncMutex<Option<T>>,
+    value: Mutex<Option<T>>,
     init: Option<fn() -> T>,
 }
 
 impl<T> ModState<T> {
     /// Starts with `value`.
     pub const fn new(value: T) -> Self {
-        Self { value: SyncMutex::new(Some(value)), init: None }
+        Self { value: Mutex::new(Some(value)), init: None }
     }
 
     /// Starts with `init()`, made the first time it's used: for values that can't be made in a `static`
     /// (a `HashMap`, say).
     pub const fn lazy(init: fn() -> T) -> Self {
-        Self { value: SyncMutex::new(None), init: Some(init) }
+        Self { value: Mutex::new(None), init: Some(init) }
     }
 
     /// Reads or changes the value.
@@ -43,7 +46,12 @@ impl<T> ModState<T> {
     /// # Panics
     /// If used again inside its own `with` (in a hook, that's the hook failing).
     pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
-        let mut slot = self.value.try_lock().expect("a ModState was used inside its own `with`");
+        let mut slot = match self.value.try_lock() {
+            Ok(slot) => slot,
+            // A hook that panicked inside `with` failed, and that's handled; the value stays usable.
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => panic!("a ModState was used inside its own `with`"),
+        };
         let init = self.init;
         let value = slot.get_or_insert_with(|| init.expect("a ModState made by `new` always has its value")());
         f(value)
