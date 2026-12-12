@@ -1034,6 +1034,14 @@ impl weld::api::hooks::HostDropsContext for State {
     }
 }
 
+impl Live {
+    /// The next call is stopped (a trap) after `left`: what's left of the mod's limit in this tick (`hooks`).
+    pub(crate) fn set_deadline(&mut self, left: std::time::Duration) {
+        // The epoch advances every millisecond (`start_ticker`); at least one, so a call can start.
+        self.store.set_epoch_deadline(u64::try_from(left.as_millis()).unwrap_or(u64::MAX).max(1));
+    }
+}
+
 /// Calls a package's `call-used`/`call-drops` export with a lent context: sets the call's deadline, runs
 /// it, takes the context back. `Err` is a failure (`hooks::ModRef::enter` switches the mod off).
 fn call_hook<C: Send + 'static, W: wasmtime::component::ComponentType + wasmtime::component::Lift + Send + Sync + 'static>(
@@ -1049,8 +1057,6 @@ fn call_hook<C: Send + 'static, W: wasmtime::component::ComponentType + wasmtime
         .map_err(|e| format!("it registered a hook but its code has no `{export}` ({e:#})"))?;
     let lent = live.store.data_mut().lend(ctx);
     let borrowed = Resource::new_borrow(lent.rep());
-    let limit = super::hooks::Limits::from_settings().limit;
-    live.store.set_epoch_deadline(u64::try_from(limit.as_millis()).unwrap_or(u64::MAX).max(1));
     let state = live.store.data();
     state.stdout.start_call();
     state.stderr.start_call();
@@ -1447,6 +1453,40 @@ mod tests {
         // Drops::Default: the declared drops (glowstone itself has none declared here)
         assert_eq!(drops_with(&ItemStack::new(&vanilla_items::IRON_PICKAXE)), []);
         assert!(!ModRef::of("hello_wasm").is_off());
+    }
+
+    #[test]
+    fn a_hook_that_never_returns_is_stopped_at_the_limit() {
+        use steel_registry::item_stack::ItemStack;
+        use steel_registry::vanilla_items;
+
+        use crate::behavior::{BlockLootContext, DefaultBlockBehavior};
+        use crate::mods::weld_api::adapter::ModBlockBehavior;
+        use crate::mods::weld_api::hooks::{BlockHooks, Hook, ModRef};
+
+        let Some(bytes) = test_package("failing_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("failing_wasm.weld", &bytes).unwrap()], &[]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let owner = ModRef::of("failing_wasm");
+        assert!(owner.has_instance());
+        // loop_block's on_drops (its hook number 0) loops forever
+        let stone = &steel_registry::vanilla_blocks::STONE;
+        let hooks = BlockHooks { owner: owner.clone(), used: None, drops: Some(Hook::Wasm(0)) };
+        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(stone)), hooks);
+        let fixture = crate::test_support::fresh_test_world("wasm_loop");
+        let tool = ItemStack::new(&vanilla_items::IRON_PICKAXE);
+        let context = BlockLootContext::new(&fixture.world, steel_utils::BlockPos::new(0, 64, 0)).with_tool(&tool);
+        let started = std::time::Instant::now();
+        let drops = adapter.get_drops(stone.default_state(), &context);
+        let took = started.elapsed();
+        // Stopped at tick_limit_ms (1 s by default), not after: the block falls back to its own drops.
+        assert!(took >= Duration::from_millis(900) && took < Duration::from_secs(5), "{took:?}");
+        assert!(drops.is_some(), "the base drops, as for a mod that is switched off");
+        assert!(owner.is_off(), "the mod failed and is switched off");
+        assert!(!owner.has_instance(), "its instance is dropped");
     }
 
     #[test]

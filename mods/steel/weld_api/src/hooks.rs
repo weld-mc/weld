@@ -444,6 +444,12 @@ impl Limits {
 }
 
 impl Spent {
+    /// What's left of the limit in this tick: a WebAssembly call's deadline, so a stuck mod is stopped where it
+    /// is (a native one can only be judged after it returns).
+    fn left(&self, tick: u64, limits: Limits) -> Duration {
+        if self.tick == tick { limits.limit.saturating_sub(self.time) } else { limits.limit }
+    }
+
     /// Adds a call's time; `Some(why)` when that makes it a failure.
     fn add(&mut self, id: &str, tick: u64, took: Duration, limits: Limits) -> Option<String> {
         if self.tick != tick {
@@ -587,16 +593,27 @@ impl ModRef {
             return None;
         }
         // Timed after the lock: waiting for another call into the mod isn't the mod's time.
+        let tick = TICK.load(Ordering::Relaxed);
+        let left = guarded.spent.left(tick, limits);
+        if let Some(live) = guarded.wasm.as_mut() {
+            live.set_deadline(left);
+        }
         let start = Instant::now();
         let result = {
             let _inside = Inside::enter();
             let wasm = guarded.wasm.as_mut();
             catch_unwind(AssertUnwindSafe(|| f(wasm)))
         };
-        let over = guarded.spent.add(self.id(), TICK.load(Ordering::Relaxed), start.elapsed(), limits);
+        let over = guarded.spent.add(self.id(), tick, start.elapsed(), limits);
+        if over.is_some() || !matches!(result, Ok(Ok(_))) {
+            // It failed and is switched off: its instance (if any) goes, with its memory. A trapped instance can't
+            // be called again anyway.
+            guarded.wasm = None;
+        }
         drop(guarded);
         match (result, over) {
-            // A native hook can't be stopped midway: it finishes, and then the mod has failed.
+            // A native hook can't be stopped midway: it finishes, and then the mod has failed. A WebAssembly one
+            // is stopped at the limit (its trap); the limit's message says why.
             (Ok(_), Some(why)) => {
                 self.fail(hook, &why);
                 None

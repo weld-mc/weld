@@ -1,0 +1,5 @@
+# A test package for step 6d: it registers fine, then its hooks fail (on_mod_failure, the time limits).
+id = "failing_wasm"
+version = "0.1.0"
+mode = "api"
+weld_api = "0.1"

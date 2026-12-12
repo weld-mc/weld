@@ -781,6 +781,12 @@ The test for the whole step: `example_gems` rewritten on `weld-mod` only.
   and the server's) skip type imports: a world whose exports use `use-context` imports its name, which reaches
   nothing. Tested: `hello_wasm`'s `on_drops` runs in its instance through the adapter (shears: 9 glowstone dust;
   otherwise the declared drops).
+  **Part 4 built (2026-12-12):** a WebAssembly call's epoch deadline is what's left of the mod's `tick_limit_ms` in
+  this tick (`Spent::left`), set by `ModRef::enter` under the mod's lock, so a stuck hook is stopped where it is
+  (a native one can only be judged after it returns); the limit's message names the cause. Any failure drops the
+  instance with its memory (a trapped one can't be called again). Test package `failing_wasm`: `loop_block`'s
+  `on_drops` never returns, `panic_block`'s `on_used` panics; tested: the loop is stopped after ~1 s, the block
+  falls back to its own drops, the mod is switched off and its instance is gone.
 - **6e The ruby mod** on `weld-mod`, both forms (no drop code left: declared `Loot`), a small
   test mod with a `drops` hook and a `used` hook, Flint parity, in-game check with Weld Client.
 
