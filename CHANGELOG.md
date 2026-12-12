@@ -3,6 +3,17 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.3 (2026-12-12): Phase 2 step 6e, the ruby mod in both forms
+
+- **`mode = "api"` for woven mods:** a mod written against `weld_mod` only is marked so in its `mod.toml`; the same
+  folder is woven or built as a package (`weld mod build`). Weld refuses the mode for a mod with `init`,
+  injections, inserts or crates.
+- **`example_gems` (the ruby mod) on `weld_mod`**, one source for both forms.
+- **Parity tests in `weld steel test`:** api-mode mods are built as packages too; a test checks the package
+  registers the same content list and migrations as the woven form, and the mod's Flint tests run a second time
+  with the package loaded instead (`WELD_PACKAGE_INSTEAD`, a test setting). Checked in game with the package form.
+- **Roadmap:** a weld-dev build setting, mod bridges (low priority) and worldgen datapacks (later.md).
+
 ## 0.2.2 (2026-12-12): Phase 2 step 6d, WebAssembly mods at parity
 
 - **WIT `weld:api@0.1.1`:** `mined-with`, `vanilla-behavior` and `drops(Loot)` for WebAssembly mods; packages built

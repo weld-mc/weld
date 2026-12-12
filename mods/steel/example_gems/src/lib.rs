@@ -1,11 +1,10 @@
-//! Example Gems: a ruby ore, a ruby and a ruby lamp, added through `weld_api`'s `Registrar`.
-//! With Weld Client players see them as they are (textures in `assets/`); without it, the server
-//! requires Weld Client by default.
+//! Example Gems: a ruby ore, a ruby and a ruby lamp. Written against `weld_mod` only (`mode = "api"`), so
+//! the same source is woven into the server or built as a WebAssembly package (`weld mod build`); Weld's tests
+//! check the two give the same content and pass the same Flint test. With Weld Client players see them as they
+//! are (textures in `assets/`); without it, the server requires Weld Client by default.
 
-use super::weld_api::Registrar;
-use super::weld_api::hooks::{Hand, Used};
-use super::weld_api::state::ModState;
-use super::weld_api::loot::{Loot, Tier, Tool};
+use weld_mod::hooks::Hand;
+use weld_mod::prelude::*;
 
 pub fn register(reg: &mut Registrar) {
     // Diamond ore's settings and behaviour (its experience), mined like it, dropping a ruby: itself with
@@ -56,6 +55,8 @@ pub fn register(reg: &mut Registrar) {
     reg.migrate_rename("old_ruby_lamp", lamp);
     reg.migrate_property(lamp, "lit", "false");
 }
+
+weld_mod::export!(register);
 
 #[cfg(test)]
 mod tests {

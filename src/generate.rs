@@ -19,6 +19,27 @@ pub fn mod_files(server: &Server, mods: &[Mod]) -> Result<BTreeMap<PathBuf, Stri
     {
         anyhow::bail!("mod `{}` has `register = true`, which needs the `weld_api` mod", m.id());
     }
+    // A mode = "api" mod must build as a package too: it can only register content through `weld_mod`.
+    for m in mods.iter().filter(|m| m.manifest.mode.is_some()) {
+        let man = &m.manifest;
+        if !m.is_api() {
+            anyhow::bail!("mod `{}`: mode is {:?}; the only mode is \"api\"", m.id(), man.mode.as_deref().unwrap_or(""));
+        }
+        let changes_code = !(man.inject.is_empty()
+            && man.field.is_empty()
+            && man.widen.is_empty()
+            && man.derive.is_empty()
+            && man.insert.is_empty()
+            && man.delegate.is_empty()
+            && man.dependencies.is_empty());
+        if changes_code || man.init || !man.register || man.weld_api.is_none() {
+            anyhow::bail!(
+                "mod `{}`: mode = \"api\" means it only registers through weld_mod (it's built as a package too): \
+                 it needs `register = true` and `weld_api`, and no `init`, injections, inserts or crates",
+                m.id()
+            );
+        }
+    }
     let mods_dir = server.mods_dir();
     for m in mods {
         let dir = mods_dir.join(m.id());

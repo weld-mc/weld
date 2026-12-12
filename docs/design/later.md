@@ -101,6 +101,29 @@ part for it. An author who wants all of Java on the client can still ship a Fabr
   caches, the WASM mode (API-only mods need no rebuild), and ready-made builds where the licences allow it
   (cross-cutting §10).
 
+- **A weld-dev build setting** (Sjims, 2026-12-12): for working on woven mods, build time matters and server
+  speed doesn't; when the mod is done it's the other way round. A `weld-dev` profile (many code units, no LTO,
+  incremental, still optimised enough to play) should bring a woven rebuild from ~10 min to a minute or two.
+  Measure it; a small step after 6e. Hot-patching a running server (Dioxus "subsecond") is a research item.
+
+## Mod bridges (idea, 2026-12-12, low priority)
+
+For the gaps `weld_mod` leaves: a mod that needs an entry point Weld doesn't offer yet keeps its woven half to a
+thin layer of entry points and puts its logic in a package (the woven half declares a small WIT interface: "at this
+injection, call my package's `on-x` with these values"). Not a way to skip builds (weld-dev covers that) and not
+for engine rewrites (tight loops over engine data, a poor fit for copied calls of a few microseconds each). An
+entry point many mods need belongs in `weld_mod` as an event (step 7) instead. Sjims: keep it, low priority.
+
+## World generation (idea, 2026-12-12)
+
+- From `weld_mod`: registering a dimension is plain registration; generation calls must be chunk-sized ("make this
+  chunk's terrain"), never one per noise sample.
+- Worldgen datapacks (Terralith, Tectonic: JSON noise settings and density functions, no code). Checked 2026-12-12:
+  SteelMC turns vanilla's worldgen JSON into Rust at build time (`steel-worldgen`) and has no datapack loader;
+  Pumpkin loads datapacks and dimension files can pick a built-in preset, but its noise settings are built in too.
+  So neither runs such a pack today. Weld controls SteelMC's build, so it could feed a pack's worldgen JSON into
+  that build step: native speed, no port of the pack, one rebuild. A runtime loader is a bigger, later job.
+
 ## `weld_api`: what Fabric modders expect (added 2026-12-11)
 
 Built when a real mod (or the WASM API) needs it, not before. Found in step 5e: `weld_api` can add blocks and items

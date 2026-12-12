@@ -1,7 +1,10 @@
-# An example of adding blocks and items through weld_api's Registrar (design, phase 2 §1).
+# An example of adding blocks and items, written against weld_mod only (mode = "api"): woven into the
+# server, or built as a WebAssembly package with `weld mod build` (design, wasm.md §8).
 id = "example_gems"
 name = "Example Gems"
 version = "0.1.0"
 license = "MIT OR Apache-2.0"
 register = true
 requires = ["weld_api"]
+mode = "api"
+weld_api = "0.1"

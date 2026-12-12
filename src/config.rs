@@ -73,6 +73,11 @@ pub struct Manifest {
     pub version: Option<String>,
     /// The mod's licence as an SPDX expression (e.g. "MIT OR Apache-2.0"); shown when the server starts.
     pub license: Option<String>,
+    /// `"api"`: written against `weld_mod` only, so it can also be built as a WebAssembly package (`weld mod
+    /// build`). Such a mod registers content and changes no server code (no injections, inserts or crates).
+    pub mode: Option<String>,
+    /// For `mode = "api"`: the `weld_api` version its package is built against ("0.1").
+    pub weld_api: Option<String>,
     #[serde(default = "yes")]
     pub enabled: bool,
     /// When true, the mod's `init()` runs as the server starts.
@@ -284,6 +289,11 @@ pub struct Mod {
 impl Mod {
     pub fn id(&self) -> &str {
         &self.manifest.id
+    }
+
+    /// `mode = "api"`: written against `weld_mod` only (it can also be built as a package).
+    pub fn is_api(&self) -> bool {
+        self.manifest.mode.as_deref() == Some("api")
     }
 
     pub fn display_name(&self) -> String {

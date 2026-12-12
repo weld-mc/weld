@@ -843,7 +843,13 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 /// publishes what was registered.
 fn register_all(registry: &mut Registry) {
     let mut reg = Registrar::new(registry);
+    let instead = package::package_instead(&mut reg);
+    let replaced = instead.as_ref().map(|p| p.id().to_owned());
     for &(id, register) in super::REGISTER {
+        if replaced.as_deref() == Some(id) {
+            log::warn!("[Weld API] mod `{id}`: its package is loaded instead of its woven code (WELD_PACKAGE_INSTEAD, a test setting)");
+            continue;
+        }
         reg.owner = id;
         reg.out.mods.push(id);
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| register(&mut reg))) {
@@ -851,8 +857,8 @@ fn register_all(registry: &mut Registry) {
             reg.error(format_args!("`register` panicked: {message}"));
         }
     }
-    let woven: Vec<&str> = super::VERSIONS.iter().map(|(id, _)| *id).collect();
-    package::load_dir(&mut reg, std::path::Path::new(package::MODS_DIR), &woven);
+    let woven: Vec<&str> = super::VERSIONS.iter().map(|(id, _)| *id).filter(|id| replaced.as_deref() != Some(*id)).collect();
+    package::load_dir(&mut reg, std::path::Path::new(package::MODS_DIR), &woven, instead);
     loot::check_declared(&mut reg);
     if !reg.errors.is_empty() {
         let list = reg.errors.iter().map(|e| format!("\n  - {e}")).collect::<String>();

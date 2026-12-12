@@ -21,3 +21,6 @@ __pycache__/
 /crates/*/Cargo.lock
 /tests/packages/*/target
 /tests/packages/*/Cargo.lock
+# mode = "api" mods built as packages in place
+/mods/*/*/target
+/mods/*/*/Cargo.lock

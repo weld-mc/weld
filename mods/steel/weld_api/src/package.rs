@@ -104,11 +104,14 @@ struct Manifest {
     #[serde(default)]
     requires: Vec<String>,
     license: Option<String>,
+    /// For the woven form of a `mode = "api"` mod (the same `mod.toml`); a package always registers.
+    #[serde(default, rename = "register")]
+    _register: bool,
 }
 
 /// A package read from its zip and checked, before its code runs.
 #[derive(Debug)]
-struct Package {
+pub(crate) struct Package {
     file: String,
     manifest: Manifest,
     wasm: Vec<u8>,
@@ -1243,16 +1246,39 @@ fn load_one(reg: &mut Registrar<'_>, package: Package) {
     }
 }
 
+/// `WELD_PACKAGE_INSTEAD`, a test setting (`weld steel test` sets it): the path of a `mode = "api"` mod's
+/// package, loaded instead of the woven code with its id, so the same tests run against both forms.
+pub(crate) fn package_instead(reg: &mut Registrar<'_>) -> Option<Package> {
+    let path = std::path::PathBuf::from(std::env::var_os("WELD_PACKAGE_INSTEAD")?);
+    let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| read_package(&file, &bytes)) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            reg.errors.push(format!("WELD_PACKAGE_INSTEAD {}: {e}", path.display()));
+            None
+        }
+    }
+}
+
+impl Package {
+    pub(crate) fn id(&self) -> &str {
+        &self.manifest.id
+    }
+}
+
 /// Loads every package in `dir`, after the woven mods (`woven`: their ids). Errors go into `reg`.
-pub(crate) fn load_dir(reg: &mut Registrar<'_>, dir: &Path, woven: &[&str]) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+pub(crate) fn load_dir(reg: &mut Registrar<'_>, dir: &Path, woven: &[&str], instead: Option<Package>) {
+    let mut packages: Vec<Package> = instead.into_iter().collect();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        load_packages(reg, packages, woven);
+        return;
+    };
     let mut files: Vec<_> = entries
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "weld"))
         .collect();
     files.sort();
-    let mut packages = Vec::new();
     for path in files {
         let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let read = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| read_package(&file, &bytes));
@@ -1342,6 +1368,7 @@ mod tests {
             weld_api: "0.1".into(),
             requires: requires.iter().map(|s| (*s).to_owned()).collect(),
             license: None,
+            _register: false,
         };
         Package { file: format!("{id}.weld"), manifest, wasm: Vec::new(), assets: Vec::new() }
     }
@@ -1502,6 +1529,29 @@ mod tests {
         assert!(drops.is_some(), "the base drops, as for a mod that is switched off");
         assert!(owner.is_off(), "the mod failed and is switched off");
         assert!(!owner.has_instance(), "its instance is dropped");
+    }
+
+    /// Parity (6e): a `mode = "api"` mod built as a package registers exactly what its woven form did: the same
+    /// blocks and items, in the same order, with the same names, looks and block settings (so the same bundle).
+    #[test]
+    fn the_ruby_mod_registers_the_same_content_in_both_forms() {
+        let Some(bytes) = test_package("example_gems.weld") else { return };
+        crate::bootstrap::init_globals();
+        let woven: Vec<_> = crate::mods::weld_api::registered()
+            .expect("woven registration ran")
+            .client
+            .iter()
+            .filter(|e| e.id.namespace == "example_gems")
+            .cloned()
+            .collect();
+        assert!(woven.len() >= 5, "the woven ruby mod registered its content: {woven:?}");
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("example_gems.weld", &bytes).unwrap()], &["weld_api"]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        assert_eq!(reg.out.client, woven, "the package's content list is the woven one's");
+        assert_eq!(reg.out.migrations.renames.len(), 1, "the rename replayed");
+        assert_eq!(reg.out.migrations.defaults.len(), 1, "the new property's default replayed");
     }
 
     #[test]

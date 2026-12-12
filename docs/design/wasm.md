@@ -794,8 +794,14 @@ The test for the whole step: `example_gems` rewritten on `weld-mod` only.
   with one. **6d done (v0.2.2)**, tested in game: hooks, `ModState`, `"stop"` (reason in the disconnect screen) and
   `"disable"` (ops told), a looping hook stopped at the limit. Also from the round: bundle format 2 (ghost blocks),
   Weld Client 0.1.1, names by translation key, new settings added to old config files.
-- **6e The ruby mod** on `weld-mod`, both forms (no drop code left: declared `Loot`), a small
+- ✅ **6e The ruby mod** (v0.2.3) on `weld-mod`, both forms (no drop code left: declared `Loot`), a small
   test mod with a `drops` hook and a `used` hook, Flint parity, in-game check with Weld Client.
+  How it was built: `example_gems` is written against `weld_mod` only and marked `mode = "api"` in its one
+  `mod.toml` (Weld refuses that mode for a mod with `init`, injections, inserts or crates). `weld steel test`
+  builds it as a package too, checks the package registers the same content list (ids, order, names, settings)
+  and both migrations, and runs its Flint test a second time with `WELD_PACKAGE_INSTEAD=<package>`, a test
+  setting that loads the package instead of the woven code with its id. `hello_wasm` is the small test mod with
+  both hooks.
 
 ## Open questions
 

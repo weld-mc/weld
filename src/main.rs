@@ -217,6 +217,12 @@ fn test(server: &Server, upstream: &Path, work: &Path, mods: &[Mod]) -> Result<(
             let built = package::build(dir)?;
             fs::copy(&built, packages_dir.join(built.file_name().unwrap()))?;
         }
+        // mode = "api" mods are built as packages too: the parity tests load them instead of their woven code.
+        for m in mods.iter().filter(|m| m.is_api()) {
+            println!("weld: building {} as a package too (mode = \"api\")", m.id());
+            let built = package::build(&m.dir)?;
+            fs::copy(&built, packages_dir.join(built.file_name().unwrap()))?;
+        }
         // Packages built for older weld_api versions, kept to test that they still load.
         for old in fs::read_dir(sources.join("old")).map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default() {
             if old.extension().is_some_and(|e| e == "weld") {
@@ -252,11 +258,29 @@ fn test(server: &Server, upstream: &Path, work: &Path, mods: &[Mod]) -> Result<(
         fs::copy(spec, dest.join(spec.file_name().unwrap()))?;
     }
     println!("weld: {} Flint test(s) of the mods (cargo {})", specs.len(), flint.join(" "));
-    exit_with(
-        cargo(work)
+    let status = cargo(work)
+        .args(flint)
+        .env("TEST_PATH", &dir)
+        .env("FLINT_IMPLEMENTED_ONLY", "false")
+        .env("WELD_CONFIG_DIR", &config_dir)
+        .status()?;
+    if !status.success() {
+        bail!("the mods' Flint tests failed");
+    }
+    // Parity: a mode = "api" mod's Flint tests again, with its package loaded instead of its woven code.
+    for m in mods.iter().filter(|m| m.is_api() && !m.flint_tests().is_empty()) {
+        let package = packages_dir.join(format!("{}.weld", m.id()));
+        println!("weld: {}'s Flint test(s) again, as a package (WELD_PACKAGE_INSTEAD)", m.id());
+        let status = cargo(work)
             .args(flint)
-            .env("TEST_PATH", &dir)
+            .env("TEST_PATH", dir.join(m.id()))
             .env("FLINT_IMPLEMENTED_ONLY", "false")
-            .env("WELD_CONFIG_DIR", &config_dir),
-    )
+            .env("WELD_CONFIG_DIR", &config_dir)
+            .env("WELD_PACKAGE_INSTEAD", &package)
+            .status()?;
+        if !status.success() {
+            bail!("{}'s Flint tests failed with its package instead of its woven code", m.id());
+        }
+    }
+    Ok(())
 }
