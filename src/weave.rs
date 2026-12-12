@@ -283,6 +283,9 @@ pub fn weave(upstream: &Path, server: &Server, mods: &[Mod]) -> Result<Woven> {
         files.insert(Path::new(&server.core_crate).join("Cargo.toml"), toml);
         notes.push(format!("crates added to {}: {}", server.core_crate, added.join(", ")));
     }
+    if let Some(toml) = crate::generate::workspace_cargo_toml(upstream)? {
+        files.insert(PathBuf::from("Cargo.toml"), toml);
+    }
     Ok(Woven { files, notes })
 }
 

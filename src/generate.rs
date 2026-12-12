@@ -342,6 +342,29 @@ pub mod weld_mod {
 }
 "#;
 
+/// The `weld-dev` build profile: for working on mods, where build time matters more than server speed (a
+/// woven rebuild in about 40 s instead of 12 min, measured 2026-12-12; it plays fine for testing). Use it with
+/// `weld <server> cargo build --profile weld-dev`; the program lands in `target/weld-dev/`.
+const WELD_DEV_PROFILE: &str = "
+# Added by Weld: for working on mods (build time over server speed). `cargo build --profile weld-dev`.
+[profile.weld-dev]
+inherits = \"release\"
+lto = false
+codegen-units = 256
+incremental = true
+opt-level = 1
+";
+
+/// The workspace `Cargo.toml` with the `weld-dev` profile, or `None` if upstream already has one.
+pub fn workspace_cargo_toml(upstream: &Path) -> Result<Option<String>> {
+    let text = fs::read_to_string(upstream.join("Cargo.toml"))?;
+    let doc: toml_edit::DocumentMut = text.parse().context("reading the workspace Cargo.toml")?;
+    if doc.get("profile").and_then(|p| p.get("weld-dev")).is_some() {
+        return Ok(None);
+    }
+    Ok(Some(format!("{}\n{}", text.trim_end(), WELD_DEV_PROFILE)))
+}
+
 /// The core crate's `Cargo.toml` with the crates the mods need, or `None` if nothing changes.
 /// Crates the core already has are left as they are.
 pub fn core_cargo_toml(upstream: &Path, server: &Server, mods: &[Mod]) -> Result<Option<(String, Vec<String>)>> {
@@ -450,5 +473,21 @@ mod tests {
         assert!(err.contains("must be under `assets/rubies/`"), "{err}");
         let _ = fs::remove_dir_all(&m.dir);
         let _ = fs::remove_dir_all(&bad.dir);
+    }
+
+    #[test]
+    fn the_weld_dev_profile_is_added_once() {
+        let dir = std::env::temp_dir().join(format!("weld-dev-profile-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Cargo.toml"), "[workspace]\nmembers = []\n\n[profile.release]\nlto = \"thin\"\n").unwrap();
+        let out = workspace_cargo_toml(&dir).unwrap().expect("the profile is added");
+        let doc: toml::Table = toml::from_str(&out).unwrap();
+        let dev = &doc["profile"]["weld-dev"];
+        assert_eq!(dev["inherits"].as_str(), Some("release"));
+        assert_eq!(dev["lto"].as_bool(), Some(false));
+        assert_eq!(doc["profile"]["release"]["lto"].as_str(), Some("thin"), "the rest is kept");
+        fs::write(dir.join("Cargo.toml"), &out).unwrap();
+        assert!(workspace_cargo_toml(&dir).unwrap().is_none(), "not added twice");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

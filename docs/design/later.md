@@ -101,7 +101,7 @@ part for it. An author who wants all of Java on the client can still ship a Fabr
   caches, the WASM mode (API-only mods need no rebuild), and ready-made builds where the licences allow it
   (cross-cutting §10).
 
-- **A weld-dev build setting** (Sjims, 2026-12-12): for working on woven mods, build time matters and server
+- ✅ **A weld-dev build setting** (Sjims, 2026-12-12; v0.2.4: 40 s rebuilds, measured): for working on woven mods, build time matters and server
   speed doesn't; when the mod is done it's the other way round. A `weld-dev` profile (many code units, no LTO,
   incremental, still optimised enough to play) should bring a woven rebuild from ~10 min to a minute or two.
   Measure it; a small step after 6e. Hot-patching a running server (Dioxus "subsecond") is a research item.

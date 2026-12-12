@@ -37,7 +37,8 @@ const USAGE: &str = "usage: weld <server> [patch [--full] | cargo <args> | test 
 
   patch        weave the mods into the work copy (the default)
   --full       compare every file again instead of trusting the last run
-  cargo <args> weave, then run cargo in the work copy (e.g. `cargo build --release`)
+  cargo <args> weave, then run cargo in the work copy (e.g. `cargo build --release`); while working
+               on mods, `cargo build --profile weld-dev` rebuilds in under a minute (target/weld-dev/)
   test         weave, then run the mods' unit tests and their Flint tests
   check        the server's own tests and benches, woven with the mods vs plain upstream, in a copy
                of its own (development can go on meanwhile; see check/<server>/harness.toml).

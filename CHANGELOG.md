@@ -3,6 +3,13 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.4 (2026-12-12): the weld-dev build profile
+
+- **`weld-dev`:** Weld adds a `[profile.weld-dev]` to the work copy's workspace `Cargo.toml` (release without LTO,
+  256 code units, incremental, `opt-level = 1`). `weld <server> cargo build --profile weld-dev` rebuilds SteelMC
+  after a woven mod change in about 40 s instead of 12 min (first build 7.5 min); the server lands in
+  `target/weld-dev/` and plays fine for testing. Release builds stay for finished mods.
+
 ## 0.2.3 (2026-12-12): Phase 2 step 6e, the ruby mod in both forms
 
 - **`mode = "api"` for woven mods:** a mod written against `weld_mod` only is marked so in its `mod.toml`; the same
