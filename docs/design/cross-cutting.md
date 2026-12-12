@@ -161,8 +161,8 @@ part, so getting onto the safe path needs a hook where `load_chunk` handles the 
      chunk is untested until there's a real client.
    - **The way out:** a chunk left unloaded needs a fix an operator can make. `weld steel world discard-chunk
      <world> <x> <z>` (backup first) deletes it so it's generated again, and `world check` lists every chunk that
-     wouldn't load. Built in 3c (`weld_api::world`); `remove-mod` (rewriting a mod's content out of a save) is
-     still to come.
+     wouldn't load. Built in 3c (`weld_api::world`); removing a mod's content from a save is the startup question
+     below (7f).
 5. **Silent drops become recorded errors** (built in 3b: block entities, entities and ticks are caught by the name
    check before the decode, so only items need hooks; a damaged *vanilla* state, a property list that doesn't
    match, stays SteelMC's call; a scheduled tick for a renamed block is still dropped by SteelMC, which loses one
@@ -199,12 +199,8 @@ error is a value returned from the rayon decode task and turned into `Err` in `l
 panic, no lock held); player data loads in a `tokio::spawn` task (`player_admission.rs:221`) and the refusal happens
 in `process_player_joins` on the main tick.
 
-The message for a removed mod:
-
-```
-Weld: mod `ruby` was removed, but this world was played with it.
-  Re-add it, or run `weld steel world remove-mod ruby` to replace its blocks with their look-alikes (backup first).
-```
+The message for a removed mod: the startup question below (7f) replaced the planned
+`weld steel world remove-mod` command.
 
 **Tools**, built as subcommands of the woven server itself (round 2), since region files are SteelMC's own format
 (zstd + wincode, `region_manager.rs:533-536`) and items live in block-entity, entity and player data; reusing
@@ -212,21 +208,103 @@ SteelMC's code means no second implementation of its format:
 
 - `weld steel world check`: a dry run listing every unknown name across region and player files. Useful before any
   update, and it exercises the conversion code.
-- `weld steel world remove-mod <id>`: replaces the mod's blocks, items and block entities with their look-alikes
-  **from the stored content list** (the removed mod's own tables are gone), everywhere they're saved. Backup first.
+- ~~`weld steel world remove-mod <id>`~~: replaced by the startup question below (Sjims, 2026-12-12): admins remove
+  a mod by taking it out of the folder.
+
+### Removing content: the startup question (build step 7f; Sjims, 2026-12-12)
+
+Admins remove a mod the way they always have: take it out of the folder and start the server. Weld turns the start
+check's hard stop into a question, and does the removal properly when the answer is yes. This replaces the planned
+`remove-mod` command.
+
+**Why not just leave the blocks unregistered?** SteelMC treats a block name it doesn't know as a broken chunk: the
+chunk refuses to load (`chunk_saver/storage/chunk.rs:714-721`), and unknown item ids are errors
+(`steel-registry/src/item_stack.rs:906,932`). Weld's load path keeps such a chunk on disk instead of letting it be
+generated over (step 3). So removal needs an explicit conversion.
+
+**What the start does** (before any world loads, where the start check runs today):
+
+1. The start check finds content the save has and this server doesn't: a missing mod's blocks and items, a block
+   or item a present mod no longer registers, and generated items whose sources are all gone (below). It used to
+   stop on any of these; now it asks, grouped by mod:
+
+   ```
+   Weld: this world has content this server doesn't have any more:
+     - tin_mod 1.2.0 (missing): 2 blocks, 3 items, and ore_pieces:tin_piece (made from them)
+   Remove it from this world? Blocks become air, items disappear. A backup is made first. [y/N]
+   ```
+
+2. **The answer** comes through SteelMC's own console (round 3 of step 7's review: its reader is already running,
+   `steel/src/logger/mod.rs:96`): a `head` hook on `dispatch_command` (`steel/src/logger/input.rs:421`) takes the
+   next line while the question is open. `n`, Enter, or no console (stdin closed): the start stops, nothing
+   touched, and the message names the setting. **`missing_mods`** in Weld API's config answers ahead of time:
+   `"ask"` (default), `"stop"`, `"remove"`. Whether the start check can wait on the console from where it runs (a
+   tokio worker during `Server::new_with_commands`) is checked first in 7f.
+
+3. **On yes, in order:**
+   1. **Scan**: Weld's `world check` code (`weld_api/src/world.rs:123-146`, reading saves with SteelMC's own
+      format) lists every region chunk and player file that holds removed content.
+   2. **Backup**: exactly those files and the content list are copied to `backups/weld-removed-<mods>-<date>/` with
+      their paths, plus a note on restoring. Only the latest removal's backup is kept (the previous one is
+      deleted when a new one is made); the host deletes it when happy. Only the touched files, so even a big world's
+      backup is small.
+   3. **Mark**: `weld-removal.toml` at the save root lists what is being removed, so a crash mid-way resumes on the
+      next start (converting is repeatable: air stays air).
+   4. **Convert** each listed chunk and player file once, through SteelMC's code: removed blocks become air
+      (Sjims: not their look-alike), removed items disappear, inside containers, entities and inventories
+      included. Only files holding removed content are rewritten. Progress is shown.
+   5. **Finish**: the content list drops the removed entries, then `weld-removal.toml` is deleted, then the start
+      goes on.
+
+4. **Re-adding the mod later** is a fresh install: its content is gone everywhere, so nothing comes back in
+   unvisited places (why the conversion is done all at once, not chunk by chunk as they load).
+
+**Generated content records its sources.** An item a mod makes in `each` from other mods' blocks
+(`ore_pieces:tin_piece` from `tin_mod:tin_ore`) is saved in the content list with a `from` set (several ores can
+share one piece). It is listed and removed with its sources when they are all gone, not as a problem of the mod
+that made it; while any source remains it stays. The content list keeps namespaces as today (`content.rs:66-91`);
+`ItemContent` gains `from`.
+
+**Still to design before 7f is built** (review 4, verified in code; a design pass and a review round of its own):
+
+- **Atomic writes**: each converted file is written to a temporary file and renamed (a crash mid-write would leave a
+  damaged chunk, which SteelMC deletes and regenerates, `region_manager.rs:505-522`).
+- **The mark names its backup**, and a resumed removal reuses it, never making a new one (a new backup would hold
+  already-converted files and delete the good one).
+- **The scan covers player files** (`check_saves` walks only region files, `weld_api/src/world.rs:123-146`), and
+  ender chests, item entities, item frames, mob and armour-stand equipment, villager trades, and item components
+  naming blocks (`block_state`, `can_place_on`, `can_break`).
+- **Converting edits the saved data directly** (`PersistentChunk`, `chunk_saver/format.rs:366-396`, and NBT), not
+  through SteelMC's decode, which refuses exactly these names; and only the removed stacks go, never a shulker box
+  with its vanilla contents. Editing at that level also keeps entities SteelMC doesn't support.
+- **Chunk data**: block ticks naming removed blocks are dropped (the name check would keep the chunk unloaded); light
+  and heightmaps are marked for recalculation; structures, POIs and biomes are checked to be vanilla-only today.
+- **Block entities**: a removed block's vanilla block entity (a modded chest) goes with it, and the question says
+  its contents go too; modded block-entity types become removable (today they stop the start) and enter the content
+  list, which has no block-entity types yet (`content.rs:26-55`).
+- **No console**: the answer is read on the main thread before `SERVER` is set (safe, `steel/src/main.rs:188,292,358`),
+  but closed stdin fires no line (`steel/src/logger/input.rs:53`): check `is_terminal()` first and stop with the
+  `missing_mods` message; wait together with the cancel token so Ctrl-C works.
+- `from` is rebuilt at every start (`union`, `content.rs:101-102`), so "all sources gone" reads the saved list.
+
+**While the server runs**, nothing is ever removed: a failing mod is stopped or switched off by `on_mod_failure`
+(`"stop"` by default), and everything is saved.
 
 ### Data-lifecycle scenarios (each is a test)
 
 | Change | Expected |
 |---|---|
 | add a mod | content list grows; nothing else |
-| remove a mod with content | start stops with the message; `remove-mod` converts |
+| remove a mod with content | start asks (or `missing_mods` answers); yes backs up and converts every file holding its content, no stops |
+| re-add a removed mod | a fresh install: nothing of the old content anywhere |
+| crash during a removal | the next start resumes it from `weld-removal.toml` |
+| a generated item's sources all removed | listed and removed with them |
 | add a block to a mod | fine |
-| remove a block from a mod | start stops |
+| remove a block from a mod | start asks; yes converts |
 | rename a block | start stops (it's a remove plus an add); a `[[migrate]]` rename entry covers it |
 | add a property | start stops unless a `[[migrate]]` gives the default; with it, old states load |
 | remove a property or a value | start stops |
-| remove an item | start stops; `remove-mod`-style conversion per item |
+| remove an item | start asks; yes converts |
 | a modded item inside a shulker box inside a chest | survives every case above, or the chunk stays unloaded (never dropped) |
 | a modded block entity's type removed | start stops |
 | a gap the start check missed | the chunk stays unloaded, the disk is unchanged, the server keeps running |

@@ -1066,17 +1066,22 @@ on. Steps 1–3 don't change; they're server-side and needed either way.
    (replacing the SteelMC types `block_behavior` and `configure` hand out today) and the WASM mode itself.
 7. Events (step 2), with "before" and "after" kinds; also the reacting block hooks and world writes moved here from
    step 6, a "loot generated" event for every loot table, changing other blocks' drops, and the `ore_pieces`
-   example mod (wasm.md §4a).
+   example mod (wasm.md §4a). Designed in [events.md](events.md) (7a-7e).
 8. **Client-side mod code**, a design round of its own: how a mod's client part (screens, HUDs, models, client
    physics) is written. First data-driven (the server describes blocks, models and screens; the companion draws
    them), then the goal: **Rust compiled to WebAssembly, run inside the companion** (one language for both sides,
    sandboxed on the client).
 9. ~~Optional, for servers that allow plain clients: translation stage 1~~ moved out of Phase 2 (2026-12-11, Sjims's
    re-plan) to the later "developer and player experience" phase, still optional: translation stage 1 (section 2)
-   with the canary mod and the debug decoder, Polymer-style block textures, and vanilla GUI and HUD tricks. Phase 2
-   ends after step 8.
+   with the canary mod and the debug decoder, Polymer-style block textures, and vanilla GUI and HUD tricks.
+9. **The full API: every kind of mod possible** (Sjims, 2026-12-12; replaces "when a mod needs it"): all the hooks,
+   events, registries and data that mods use. Finish line: Weld's API covers what the server side of the top
+   Fabric mods uses, checked against a list of those mods and their needs (made at the start of the step); each
+   piece is added when the list reaches it. After step 8, since entities, block entities, creative tabs and
+   particles need the client to know them. Pieces that need SteelMC first (a datapack loader, entities SteelMC
+   doesn't have yet) are listed as blocked upstream, not worked around. Phase 2 ends after step 9.
 
-Also planned, outside the numbered steps: dimensions and biomes through `Registrar` (they're synced to clients at
+Also planned, outside the numbered steps (now in step 9): dimensions and biomes through `Registrar` (they're synced to clients at
 join, so they need no client code); a movement-settings check in `Registrar` (friction, speed and jump factors and
 collision that differ from the look-alike make plain clients rubber-band; companion clients know the real block);
 singleplayer through the launcher (later.md).

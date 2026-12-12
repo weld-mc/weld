@@ -125,6 +125,9 @@ pub fn edits(text: &str, ast: &syn::File, h: &Hook) -> Result<Vec<Edit>> {
             bail!("`async = true` needs an async target, and `{}` isn't async", h.inj.target);
         }
     }
+    if (h.inj.fn_args || h.inj.call_args) && !matches!(h.inj.at, At::Before | At::After) {
+        bail!("`fn_args` and `call_args` are for `before` and `after` hooks");
+    }
     let lines = LineIndex::new(text);
     let by_value_self = f.sig.receiver().is_some_and(|r| r.reference.is_none());
     let has_self = f.sig.receiver().is_some();
@@ -244,7 +247,9 @@ enum Want<'a> {
 }
 
 enum SiteKind {
-    Call { args: Vec<(usize, usize)> },
+    /// `receiver_calls`: the method call's receiver contains a call (or `await`), so its arguments can't be
+    /// moved before it.
+    Call { args: Vec<(usize, usize)>, receiver_calls: bool },
     Read,
     Write { compound: bool, lhs: (usize, usize), rhs: (usize, usize) },
     Const,
@@ -356,14 +361,15 @@ impl<'ast> Visit<'ast> for Finder<'_> {
             Expr::Call(c) => {
                 if self.is_call(e) {
                     let args = c.args.iter().map(|a| self.lines.range(a)).collect();
-                    self.push(self.lines.range(e), SiteKind::Call { args });
+                    self.push(self.lines.range(e), SiteKind::Call { args, receiver_calls: false });
                 }
                 visit::visit_expr_call(self, c);
             }
             Expr::MethodCall(m) => {
                 if self.is_call(e) {
                     let args = m.args.iter().map(|a| self.lines.range(a)).collect();
-                    self.push(self.lines.range(e), SiteKind::Call { args });
+                    let receiver_calls = has_call(&m.receiver);
+                    self.push(self.lines.range(e), SiteKind::Call { args, receiver_calls });
                 }
                 self.visit_place(&m.receiver);
                 m.args.iter().for_each(|a| self.visit_expr(a));
@@ -422,6 +428,36 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     fn visit_macro(&mut self, _: &'ast syn::Macro) {}
 }
 
+/// Whether an expression contains a call, a method call or an `await`.
+fn has_call(e: &Expr) -> bool {
+    struct Calls(bool);
+    impl<'ast> Visit<'ast> for Calls {
+        fn visit_expr(&mut self, e: &'ast Expr) {
+            if matches!(e, Expr::Call(_) | Expr::MethodCall(_) | Expr::Await(_) | Expr::Macro(_)) {
+                self.0 = true;
+            }
+            visit::visit_expr(self, e);
+        }
+    }
+    let mut c = Calls(false);
+    c.visit_expr(e);
+    c.0
+}
+
+/// `&name` for each of the function's arguments (`fn_args`), after `self`.
+fn fn_arg_refs(f: &FnRef, target: &str) -> Result<String> {
+    let mut out = String::new();
+    for input in &f.sig.inputs {
+        if let syn::FnArg::Typed(pt) = input {
+            let syn::Pat::Ident(pi) = &*pt.pat else {
+                bail!("`fn_args` needs plain parameter names, and `{target}` has a pattern");
+            };
+            out.push_str(&format!("&{}, ", pi.ident));
+        }
+    }
+    Ok(out)
+}
+
 fn landmark_edits(text: &str, lines: &LineIndex, f: &FnRef, h: &Hook, has_self: bool) -> Result<Vec<Edit>> {
     let inj = h.inj;
     let (want, what) = if let Some(call) = &inj.call {
@@ -467,28 +503,52 @@ fn landmark_edits(text: &str, lines: &LineIndex, f: &FnRef, h: &Hook, has_self: 
     }
 
     let hook = &h.path;
+    if inj.call_args && inj.call.is_none() {
+        bail!("`call_args` needs a `call`");
+    }
+    let fn_refs = if inj.fn_args { fn_arg_refs(f, &inj.target)? } else { String::new() };
     let (self_only, self_first) = if has_self { ("self", "self, ") } else { ("", "") };
     let mut edits = Vec::new();
-    let mut around = |start, end, open: &str, close: &str| {
-        edits.extend(Edit::around(start, end, open, close, h.rank, &h.owner));
-    };
     for s in sites {
         let end = s.await_end.unwrap_or(s.end);
+        // The call's arguments as locals (`call_args`): `let`s opened before the call, each argument replaced
+        // by its local, and the hook given `&` to each.
+        let (mut lets, mut call_refs) = (String::new(), String::new());
+        if inj.call_args {
+            let SiteKind::Call { args, receiver_calls } = &s.kind else { unreachable!("call_args needs a call") };
+            if *receiver_calls {
+                bail!(
+                    "`call_args`: the receiver of this {what} in `{}` contains a call, so its arguments can't be moved before it",
+                    inj.target
+                );
+            }
+            for (i, &(a, b)) in args.iter().enumerate() {
+                lets.push_str(&format!("let __weld_a{i} = {}; ", &text[a..b]));
+                call_refs.push_str(&format!("&__weld_a{i}, "));
+                edits.push(Edit::replace(a, b, format!("__weld_a{i}"), h.rank, &h.owner));
+            }
+        }
+        let extra = format!("{fn_refs}{call_refs}");
+        let mut around = |start, end, open: &str, close: &str| {
+            edits.extend(Edit::around(start, end, open, close, h.rank, &h.owner));
+        };
         match (inj.at, &s.kind) {
             (At::Before, _) => {
                 if s.in_closure {
                     bail!("this {what} is inside a closure or async block, so `before` can't return from `{}`; use `wrap`", inj.target);
                 }
                 let awaited = if inj.is_async { ".await" } else { "" };
-                let open = format!("{{ if let Some(__weld_ret) = {hook}({self_only}){awaited} {{ return __weld_ret; }} ");
+                let args = format!("{self_first}{extra}");
+                let args = if args.is_empty() { self_only.to_owned() } else { args.trim_end_matches(", ").to_owned() };
+                let open = format!("{{ {lets}if let Some(__weld_ret) = {hook}({args}){awaited} {{ return __weld_ret; }} ");
                 around(s.start, end, &open, " }");
             }
             (At::After, _) => {
-                let close = format!("; {hook}({self_first}&mut __weld_v); __weld_v }}");
-                around(s.start, end, "{ let mut __weld_v = ", &close);
+                let close = format!("; {hook}({self_first}{extra}&mut __weld_v); __weld_v }}");
+                around(s.start, end, &format!("{{ {lets}let mut __weld_v = "), &close);
             }
             (At::Wrap, _) => around(s.start, s.end, &format!("{hook}(|| "), ")"),
-            (At::Arg, SiteKind::Call { args }) => {
+            (At::Arg, SiteKind::Call { args, .. }) => {
                 let i = inj.arg.unwrap_or_default();
                 let Some(&(a, b)) = args.get(i) else {
                     bail!("`arg = {i}`, but a {what} in `{}` has only {} argument(s)", inj.target, args.len());
@@ -538,6 +598,7 @@ impl Food {
 
 trait Tick { fn tick(&mut self, amount: f32) -> i32; }
 impl Tick for Food { fn tick(&mut self, amount: f32) -> i32 { 0 } }
+impl Id { fn chain(&self) -> u32 { self.raw().max(1) } }
 "#;
 
     fn weave(toml: &str) -> Result<String> {
@@ -551,6 +612,33 @@ impl Tick for Food { fn tick(&mut self, amount: f32) -> i32 { 0 } }
 
     fn base(at: &str, extra: &str) -> String {
         format!("file = \"f.rs\"\ntarget = \"Food::tick\"\nat = \"{at}\"\nhook = \"hook\"\n{extra}")
+    }
+
+    #[test]
+    fn before_and_after_can_get_the_function_and_call_arguments() {
+        // `helper(self.level, 2.5)`: its arguments become locals, evaluated once, that the call and the hook share.
+        let out = weave(&base("before", "call = \"helper\"\ncall_args = true")).unwrap();
+        assert!(
+            out.contains("{ let __weld_a0 = self.level; let __weld_a1 = 2.5; if let Some(__weld_ret) = m::hook(self, &__weld_a0, &__weld_a1) { return __weld_ret; } helper(__weld_a0, __weld_a1) }"),
+            "{out}"
+        );
+        let out = weave(&base("after", "call = \"helper\"\nfn_args = true\ncall_args = true")).unwrap();
+        assert!(
+            out.contains("{ let __weld_a0 = self.level; let __weld_a1 = 2.5; let mut __weld_v = helper(__weld_a0, __weld_a1); m::hook(self, &amount, &__weld_a0, &__weld_a1, &mut __weld_v); __weld_v }"),
+            "{out}"
+        );
+        let out = weave(&base("before", "call = \"helper\"\nfn_args = true")).unwrap();
+        assert!(out.contains("if let Some(__weld_ret) = m::hook(self, &amount) { return __weld_ret; } helper(self.level, 2.5)"), "{out}");
+        // A method call's arguments: `self.other(x)` (the receiver has no call, so they can move before it).
+        let out = weave(&base("before", "call = \"other\"\nordinal = 0\ncall_args = true")).unwrap();
+        assert!(out.contains("let __weld_a0 = x; if let Some(__weld_ret) = m::hook(self, &__weld_a0) { return __weld_ret; } self.other(__weld_a0)"), "{out}");
+        // Only for before/after, call_args only with a call, and not when the receiver calls something.
+        let err = weave(&base("head", "fn_args = true")).unwrap_err().to_string();
+        assert!(err.contains("are for `before` and `after`"), "{err}");
+        let err = weave(&base("after", "field = \"timer\"\ncall_args = true")).unwrap_err().to_string();
+        assert!(err.contains("needs a `call`"), "{err}");
+        let err = weave(&base("before", "call = \"max\"\ncall_args = true").replace("Food::tick", "Id::chain")).unwrap_err().to_string();
+        assert!(err.contains("receiver of this call `max`"), "{err}");
     }
 
     #[test]

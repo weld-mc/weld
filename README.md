@@ -84,6 +84,12 @@ picks one (0 = first). `count = n` makes the weave fail when the server's code n
 matches, so changes upstream are noticed instead of silently missed. Calls inside macros (`format!`, `vec!`)
 can't be matched, and `const fn`s can't call hooks.
 
+`fn_args = true` on a `before` or `after` injection also hands the hook `&` to each of the function's arguments
+as they are at that call (an argument moved earlier in the body is a build error there). `call_args = true` hands it
+`&` to each of the call's own arguments: they're evaluated once into locals that the hook and then the call use
+(refused when the call's receiver contains a call, since the arguments would then run first). The hook gets
+`self`, then the function's arguments, then the call's, and for `after` `&mut` the result last.
+
 `async = true` on a `head` or `before` injection into an async function makes the hook an `async fn`, awaited
 there (to send packets or wait on I/O before deciding). The weave refuses it on other kinds and on functions that
 aren't async.

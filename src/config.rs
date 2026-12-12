@@ -141,6 +141,15 @@ pub struct Injection {
     /// For `head` and `before` in an async function: the hook is async too, and is awaited.
     #[serde(default, rename = "async")]
     pub is_async: bool,
+    /// For `before` and `after`: the hook also gets `&` to each of the enclosing function's arguments, as they
+    /// are at the call (an argument moved earlier in the body is a build error there).
+    #[serde(default)]
+    pub fn_args: bool,
+    /// For `before` and `after` on a call: the hook also gets `&` to each of the call's arguments. They are
+    /// evaluated once, before the call's receiver, into locals the call then uses, so the receiver may not
+    /// contain a call itself (its evaluation order would change).
+    #[serde(default)]
+    pub call_args: bool,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
