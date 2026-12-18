@@ -125,6 +125,9 @@ pub struct ClientEntry {
     pub block_item: bool,
     /// For a block: the settings the client predicts with, which may differ from `copy_of`'s.
     pub block: Option<ClientBlock>,
+    /// For an item: the model it's drawn with, if the mod named one (`ItemBuilder::model`); the bundle then
+    /// writes its item definition.
+    pub model: Option<Identifier>,
 }
 
 /// A block's settings the client predicts with: how long breaking takes and how players slide on it.
@@ -244,6 +247,8 @@ pub struct Registrar<'a> {
     /// `blocks().each` handlers and drops changes, for the late pass (`changes`).
     late: Vec<changes::Late>,
     changes: Vec<changes::Change>,
+    /// The mods that change drops or go through blocks, in load order (`changes::Registrar::note_order`).
+    change_order: Vec<&'static str>,
     /// Each package's block and item handles (`package::replay`).
     package_handles: std::collections::HashMap<&'static str, package::Handles>,
 }
@@ -267,6 +272,7 @@ impl<'a> Registrar<'a> {
             events: events::Events::default(),
             late: Vec::new(),
             changes: Vec::new(),
+            change_order: Vec::new(),
             package_handles: std::collections::HashMap::new(),
         }
     }
@@ -381,7 +387,7 @@ impl<'a> Registrar<'a> {
 
     /// Starts a new item, `<mod id>:<name>`. Needs `copy_of`; finish with `register()`.
     pub fn item(&mut self, name: &str) -> ItemBuilder<'_, 'a> {
-        ItemBuilder { reg: self, name: name.to_owned(), display: None, copy_of: None, looks_like: None }
+        ItemBuilder { reg: self, name: name.to_owned(), display: None, copy_of: None, looks_like: None, model: None }
     }
 
     /// Adds the item form of a block (what's held and placed). It copies the item of the block's
@@ -414,6 +420,7 @@ impl<'a> Registrar<'a> {
             name,
             block_item: true,
             block: None,
+            model: None,
         });
         ModItem(Some(item))
     }
@@ -749,6 +756,7 @@ impl BlockBuilder<'_, '_> {
             looks_like: looks_like.key.clone(),
             name: display.clone(),
             block_item: false,
+            model: None,
             block: Some(ClientBlock {
                 destroy_time: block.config.destroy_time,
                 explosion_resistance: block.config.explosion_resistance,
@@ -770,6 +778,7 @@ pub struct ItemBuilder<'r, 'a> {
     display: Option<String>,
     copy_of: Option<String>,
     looks_like: Option<String>,
+    model: Option<String>,
 }
 
 impl ItemBuilder<'_, '_> {
@@ -790,6 +799,15 @@ impl ItemBuilder<'_, '_> {
     /// in vanilla); this is the text where no translation exists.
     pub fn name(mut self, display: &str) -> Self {
         self.display = Some(display.to_owned());
+        self
+    }
+
+    /// The model players with Weld Client see it as (`"ore_pieces:item/piece"`, or a vanilla one like
+    /// `"minecraft:item/iron_nugget"`). The bundle writes the item's definition for it, unless the mod ships
+    /// `assets/<mod>/items/<name>.json` itself. Defaults to that file alone, as for any item. Lets items share
+    /// a model, and gives items made in a loop (`blocks().each`) a look without a file per item.
+    pub fn model(mut self, key: &str) -> Self {
+        self.model = Some(key.to_owned());
         self
     }
 
@@ -815,6 +833,14 @@ impl ItemBuilder<'_, '_> {
             reg.error(format_args!("item \"{key}\" is registered twice"));
             return ModItem(None);
         }
+        let model = match self.model.map(|m| m.parse::<Identifier>().map_err(|_| m)) {
+            None => None,
+            Some(Ok(m)) => Some(m),
+            Some(Err(m)) => {
+                reg.error(format_args!("item \"{key}\": model \"{m}\" isn't a model key like \"{}:item/{}\"", key.namespace, key.path));
+                return ModItem(None);
+            }
+        };
         let display = self.display.unwrap_or_else(|| title_case(&self.name));
         let mut item = Item::new(key.clone(), translated_name("item", &key, &display), source.craft_remainder.clone());
         Registrar::copy_components(&mut item, source, shown);
@@ -830,6 +856,7 @@ impl ItemBuilder<'_, '_> {
             name: display,
             block_item: false,
             block: None,
+            model,
         });
         ModItem(Some(item))
     }

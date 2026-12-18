@@ -54,7 +54,7 @@ use weld::api::log::Level;
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 5;
+pub const API_PATCH: u32 = 6;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -366,6 +366,7 @@ pub struct ItemSpec {
     copy_of: Option<String>,
     looks_like: Option<String>,
     display: Option<String>,
+    model: Option<String>,
 }
 
 /// A package's store data.
@@ -545,6 +546,11 @@ impl weld::api::registrar::HostItemBuilder for State {
     fn name(&mut self, r: Resource<ItemSpec>, display: String) {
         if let Some(s) = self.item_spec(&r) {
             s.display = Some(display);
+        }
+    }
+    fn model(&mut self, r: Resource<ItemSpec>, key: String) {
+        if let Some(s) = self.item_spec(&r) {
+            s.model = Some(key);
         }
     }
     fn register(&mut self, r: Resource<ItemSpec>) -> u32 {
@@ -1756,6 +1762,9 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 if let Some(d) = &spec.display {
                     b = b.name(d);
                 }
+                if let Some(m) = &spec.model {
+                    b = b.model(m);
+                }
                 items.push(b.register());
             }
             Op::BlockItem(h) => {
@@ -1794,6 +1803,7 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             Op::ChangeDrops(block, loot) => reg.change_drops(block, loot),
             Op::Each(tag, n) => {
                 let owner = reg.owner;
+                reg.note_order();
                 reg.late.push(super::changes::Late { owner, tag, run: super::changes::LateRun::Wasm(n) });
             }
         }
@@ -2092,7 +2102,7 @@ mod tests {
         assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.5"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.6"));
         // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
         let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
         assert_eq!(reg.out.drops[0].loot, glow);
@@ -2359,6 +2369,31 @@ mod tests {
         assert_eq!(reg.out.client, woven, "the package's content list is the woven one's");
         assert_eq!(reg.out.migrations.renames.len(), 1, "the rename replayed");
         assert_eq!(reg.out.migrations.defaults.len(), 1, "the new property's default replayed");
+    }
+
+    /// Ore Pieces as packages (with Example Gems, whose ruby ore it gives a piece too): the same pieces, models
+    /// and changed ores as woven.
+    #[test]
+    fn ore_pieces_does_the_same_in_both_forms() {
+        let _serial = one_at_a_time();
+        let (Some(gems), Some(pieces)) = (test_package("example_gems.weld"), test_package("ore_pieces.weld")) else { return };
+        crate::bootstrap::init_globals();
+        let woven = crate::mods::weld_api::registered().expect("woven registration ran");
+        let ours = |client: &[super::super::ClientEntry]| client.iter().filter(|e| e.id.namespace == "ore_pieces").cloned().collect::<Vec<_>>();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        let packages = vec![read_package("example_gems.weld", &gems).unwrap(), read_package("ore_pieces.weld", &pieces).unwrap()];
+        load_packages(&mut reg, packages, &["weld_api"]);
+        super::super::changes::run_late(&mut reg);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        assert_eq!(ours(&reg.out.client), ours(&woven.client), "the same pieces, in the same order, with the same models");
+        let changed = |m: &std::collections::HashMap<usize, super::super::loot::Declared>| {
+            let mut ids: Vec<usize> = m.keys().copied().collect();
+            ids.sort_unstable();
+            ids
+        };
+        // the woven registration also has Weld's own test changes (two deepslate ores, both ores here too)
+        assert_eq!(changed(&reg.out.changed), changed(&woven.changed), "the same vanilla ores changed");
     }
 
     #[test]

@@ -3,6 +3,22 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.9 (2026-12-18): Phase 2 step 7e, Ore Pieces
+
+- **The `ore_pieces` example mod** (`mode = "api"`, both forms): an ore mined with a pickaxe one tier too low
+  drops a piece of its metal instead of nothing (gold ore with a stone pickaxe, a gold piece); right tier: as
+  vanilla. Every ore tagged `c:ores`, vanilla's and any mod's; pieces are per metal (deepslate and plain ores
+  share one). Coal and nether gold and quartz ores get none (nothing below wood). Placeholder textures.
+- **`ItemBuilder::model(key)`**, both forms: the model an item is drawn with; the bundle writes its item
+  definition unless the mod ships one. Items made in a loop get a look without a file each.
+- **Changes to drops apply in the mods' load order** also when one mod's come from a late `each` and another's
+  straight from `register` (before, the late ones always came last).
+- A changed vanilla block keeps its behaviour's type name, so Flint's list of what SteelMC implements doesn't
+  grow with every changed ore.
+- Example Gems tags its ruby ore `c:ores`, so Ore Pieces gives it a ruby piece; its gold-nugget demo from 0.2.8
+  is gone (Ore Pieces shows the same).
+- WIT `weld:api@0.1.6`: `item-builder.model`.
+
 ## 0.2.8 (2026-12-18): Phase 2 step 7d, changing other blocks' drops
 
 - **`reg.change_drops(block, loot)`**, both forms: changes the drops of a block the mod doesn't own (vanilla's or

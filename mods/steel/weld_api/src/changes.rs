@@ -80,6 +80,7 @@ impl Blocks<'_, '_> {
     /// registrar open: it may register items and change drops, not register blocks.
     pub fn each(self, f: impl Fn(&mut Registrar<'_>, &OtherBlock) + Send + Sync + 'static) {
         let owner = self.reg.owner;
+        self.reg.note_order();
         self.reg.late.push(Late { owner, tag: self.tag, run: LateRun::Native(Box::new(f)) });
     }
 }
@@ -116,7 +117,17 @@ impl<'a> Registrar<'a> {
     /// its drops as they stand. Applied once every mod has registered, in load order.
     pub fn change_drops(&mut self, block: impl BlockName, loot: Loot) {
         let owner = self.owner;
+        self.note_order();
         self.changes.push(Change { owner, block: block.block_key(), loot });
+    }
+
+    /// Records the current mod's place in load order the first time it changes drops or goes through blocks
+    /// (both happen in `register`, in load order), so changes apply in that order even when one mod's come
+    /// from the late pass and another's straight from `register`.
+    pub(crate) fn note_order(&mut self) {
+        if !self.change_order.contains(&self.owner) {
+            self.change_order.push(self.owner);
+        }
     }
 
     /// The blocks an `each` goes through, in id order.
@@ -188,7 +199,10 @@ pub(crate) fn run_late(reg: &mut Registrar<'_>) {
 fn apply_changes(reg: &mut Registrar<'_>) {
     // Who replaced each block's drops without `current()`, to name both when a second mod does too.
     let mut replaced: HashMap<usize, &'static str> = HashMap::new();
-    for change in std::mem::take(&mut reg.changes) {
+    let mut changes = std::mem::take(&mut reg.changes);
+    let rank = |owner| reg.change_order.iter().position(|o| *o == owner).unwrap_or(usize::MAX);
+    changes.sort_by_key(|c| rank(c.owner)); // stable: one mod's changes keep their order
+    for change in changes {
         reg.owner = change.owner;
         let block = change.block.parse::<Identifier>().ok().and_then(|id| reg.registry.blocks.by_key(&id));
         let Some(block) = block else {
@@ -231,7 +245,7 @@ pub fn wrap_changed_behavior(_registry: &mut BlockBehaviorRegistry, block: &mut 
     let owner = r.changed.get(&block.id())?.owner;
     let inner = std::mem::replace(behavior, Box::new(DefaultBlockBehavior::new(block)));
     let hooks = hooks::BlockHooks { owner: hooks::ModRef::of(owner), on: hooks::HookSet::default() };
-    *behavior = Box::new(super::adapter::ModBlockBehavior::new(inner, hooks));
+    *behavior = Box::new(super::adapter::ModBlockBehavior::around_vanilla(inner, hooks));
     None
 }
 
@@ -330,7 +344,10 @@ mod tests {
         assert!(saw.contains(&("deepslate_gold_ore".to_owned(), Some(Tier::Iron))));
         assert!(saw.contains(&("coal_ore".to_owned(), Some(Tier::Wood))));
         assert!(saw.contains(&("ancient_debris".to_owned(), Some(Tier::Diamond))));
-        let ids: Vec<usize> = saw.iter().map(|(n, _)| REGISTRY.blocks.by_key(&steel_utils::Identifier::vanilla(n.clone())).unwrap().id()).collect();
+        // vanilla's, then mods' (Example Gems' ruby ore): ids follow
+        let id = |n: &str| ["minecraft", "example_gems"].iter().find_map(|ns| REGISTRY.blocks.by_key(&steel_utils::Identifier::new((*ns).to_owned(), n.to_owned()))).unwrap().id();
+        let ids: Vec<usize> = saw.iter().map(|(n, _)| id(n)).collect();
+        assert!(saw.iter().any(|(n, t)| n == "ruby_ore" && *t == Some(Tier::Iron)), "a mod's ore tagged c:ores");
         assert!(ids.is_sorted(), "id order");
         assert!(registered().unwrap().changed.contains_key(&vanilla_blocks::DEEPSLATE_GOLD_ORE.id()));
     }

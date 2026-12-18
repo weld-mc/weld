@@ -4,7 +4,6 @@
 //! are (textures in `assets/`); without it, the server requires Weld Client by default.
 
 use weld_mod::hooks::Hand;
-use weld_mod::loot::{all, correct_tool, tool_tag, tool_tier};
 use weld_mod::prelude::*;
 
 pub fn register(reg: &mut Registrar) {
@@ -20,6 +19,8 @@ pub fn register(reg: &mut Registrar) {
         .drops(Loot::ore("example_gems:ruby"))
         .register();
     reg.block_item(ore);
+    // An ore like any other: mods that work on ores (Ore Pieces) find it by this tag.
+    reg.block_tag("c:ores", ore);
     reg.item("ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").register();
 
     // A migration example: say an earlier version had `old_ruby_lamp`, a copy of glowstone (no properties).
@@ -55,15 +56,6 @@ pub fn register(reg: &mut Registrar) {
     reg.block_item(lamp);
     reg.migrate_rename("old_ruby_lamp", lamp);
     reg.migrate_property(lamp, "lit", "false");
-
-    // Changing a vanilla block's drops (step 7d): gold ore mined one tier too low (a stone pickaxe) drops a
-    // gold nugget instead of nothing; with the right tier it drops as vanilla (`Loot::current()`).
-    reg.change_drops(
-        "minecraft:gold_ore",
-        Loot::new()
-            .when(correct_tool(), |l| l.preset(Loot::current()))
-            .when(all([tool_tag("minecraft:pickaxes"), tool_tier(Tier::Stone)]), |l| l.item("minecraft:gold_nugget")),
-    );
 
     // The loot event (step 7c): dungeon chests sometimes hold one to three rubies.
     reg.on_loot(|ev| {

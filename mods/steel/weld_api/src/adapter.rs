@@ -29,11 +29,26 @@ use crate::world::World;
 pub struct ModBlockBehavior {
     pub(crate) base: Box<dyn BlockBehavior>,
     hooks: BlockHooks,
+    /// Around a vanilla block whose drops a mod changed: it reports its base's type name, so Flint's list of
+    /// the blocks SteelMC implements stays as it is. Only read with SteelMC's `test-framework` feature.
+    #[cfg_attr(not(feature = "test-framework"), expect(dead_code, reason = "read by `type_name`, a test-framework method"))]
+    changed_vanilla: bool,
 }
 
 impl ModBlockBehavior {
     pub(crate) fn new(base: Box<dyn BlockBehavior>, hooks: BlockHooks) -> Self {
-        Self { base, hooks }
+        Self { base, hooks, changed_vanilla: false }
+    }
+
+    /// Around a vanilla block whose drops a mod changed.
+    pub(crate) fn around_vanilla(base: Box<dyn BlockBehavior>, hooks: BlockHooks) -> Self {
+        Self { base, hooks, changed_vanilla: true }
+    }
+
+    /// Weld's adapter, or for a changed vanilla block the base's name (see `changed_vanilla`).
+    #[cfg(feature = "test-framework")]
+    pub fn type_name(&self) -> &'static str {
+        if self.changed_vanilla { self.base.type_name() } else { std::any::type_name::<Self>() }
     }
 
     /// `on_drops`, or the declared drops (nothing if none were declared).

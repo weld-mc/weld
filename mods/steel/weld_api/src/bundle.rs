@@ -13,6 +13,7 @@ use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 use sha2::{Digest as _, Sha256};
+use steel_utils::Identifier;
 use steel_utils::version::RESOURCE_PACK_VERSION;
 
 use crate::mods::ASSETS;
@@ -68,6 +69,12 @@ pub fn build(registered: &Registered, assets: &[(&str, &[u8])]) -> Bundle {
     }
     files.insert("pack.mcmeta".into(), pack_mcmeta().into_bytes());
     files.insert("weld/content.json".into(), content_json(registered).into_bytes());
+    // Item definitions for items that name their model, where the mod ships none.
+    for e in registered.client.iter().filter(|e| e.kind == Kind::Item) {
+        let Some(model) = &e.model else { continue };
+        let path = format!("assets/{}/items/{}.json", e.id.namespace, e.id.path);
+        files.entry(path).or_insert_with(|| item_definition(model).into_bytes());
+    }
     // Names a mod doesn't translate itself: from what it registered.
     for (namespace, lang) in missing_names(registered, &files) {
         files.insert(format!("assets/{namespace}/lang/en_us.json"), lang.into_bytes());
@@ -75,6 +82,11 @@ pub fn build(registered: &Registered, assets: &[(&str, &[u8])]) -> Bundle {
     let bytes = zip_stored(&files);
     let sha256 = Sha256::digest(&bytes).into();
     Bundle { bytes, sha256 }
+}
+
+/// An item definition drawing the item with one model, as vanilla's own simple items do.
+fn item_definition(model: &Identifier) -> String {
+    format!("{{\n  \"model\": {{\n    \"type\": \"minecraft:model\",\n    \"model\": {}\n  }}\n}}\n", json_text(&model.to_string()))
 }
 
 fn pack_mcmeta() -> String {
@@ -251,7 +263,6 @@ fn zip_stored(files: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::mods::weld_api::ClientEntry;
-    use steel_utils::Identifier;
 
     fn registered() -> Registered {
         let entry = |kind, path: &'static str, block_item, name: &str| ClientEntry {
@@ -261,6 +272,7 @@ mod tests {
             looks_like: Identifier::vanilla_static("stone"),
             name: name.into(),
             block_item,
+            model: None,
             block: (kind == Kind::Block).then_some(crate::mods::weld_api::ClientBlock {
                 destroy_time: 1.0,
                 explosion_resistance: 6.5,
@@ -311,6 +323,20 @@ mod tests {
         let mut other = registered();
         other.client.swap(1, 2);
         assert_ne!(a.sha256, build(&other, assets).sha256, "the registration order is part of the identity");
+    }
+
+    /// `ItemBuilder::model`: the bundle writes the item's definition, unless the mod ships its own.
+    #[test]
+    fn an_item_naming_its_model_gets_a_definition_unless_the_mod_has_one() {
+        let mut r = registered();
+        let model = Some(Identifier::new_static("gems", "item/shard"));
+        r.client.iter_mut().filter(|e| e.kind == Kind::Item && !e.block_item).for_each(|e| e.model.clone_from(&model));
+        let files = read_zip(&build(&r, &[]).bytes);
+        let def: serde_json::Value = serde_json::from_slice(&files["assets/gems/items/ruby.json"]).unwrap();
+        assert_eq!(def["model"]["type"], "minecraft:model");
+        assert_eq!(def["model"]["model"], "gems:item/shard");
+        let own: &[(&str, &[u8])] = &[("assets/gems/items/ruby.json", b"{\"mine\": 1}")];
+        assert_eq!(read_zip(&build(&r, own).bytes)["assets/gems/items/ruby.json"], b"{\"mine\": 1}", "the mod's own file wins");
     }
 
     #[test]

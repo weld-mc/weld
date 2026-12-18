@@ -1,0 +1,12 @@
+# Ore Pieces: an ore mined one tier too low with a pickaxe drops a piece of its metal instead of nothing
+# (gold ore with a stone pickaxe, a gold piece). Works on every ore tagged `c:ores`, vanilla's and any mod's,
+# however the mods are ordered. Written against weld_mod only (mode = "api"): woven into the server, or built
+# as a WebAssembly package with `weld mod build`.
+id = "ore_pieces"
+name = "Ore Pieces"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+register = true
+requires = ["weld_api"]
+mode = "api"
+weld_api = "0.1"

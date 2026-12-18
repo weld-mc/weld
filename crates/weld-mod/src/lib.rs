@@ -1169,6 +1169,12 @@ impl ItemBuilder {
         self.inner.name(display);
         self
     }
+    /// The model players with Weld Client see it as (`"ore_pieces:item/piece"`, or a vanilla one); the
+    /// bundle writes the item's definition unless the mod ships `assets/<mod>/items/<name>.json`.
+    pub fn model(self, key: &str) -> Self {
+        self.inner.model(key);
+        self
+    }
     /// Adds the item.
     pub fn register(self) -> ModItem {
         ModItem(self.inner.register())

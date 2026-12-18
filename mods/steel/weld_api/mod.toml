@@ -84,8 +84,7 @@ file = "steel-core/src/behavior/block/mod.rs"
 trait = "BlockBehavior"
 for = "adapter::ModBlockBehavior"
 field = "base"
-own = ["get_drops", "spawn_after_break", "use_item_on", "on_place", "handle_neighbor_changed", "tick", "random_tick"]
-skip = ["type_name"]
+own = ["get_drops", "spawn_after_break", "use_item_on", "on_place", "handle_neighbor_changed", "tick", "random_tick", "type_name"]
 
 # World writes from hooks (src/writes.rs, design events.md part A): a write applied inside a `set_block` (from a
 # `placed` hook) carries that call's remaining update limit on, so nesting through mods counts against vanilla's

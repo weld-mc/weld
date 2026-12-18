@@ -559,6 +559,20 @@ it was made from (D2), so removing a tin mod removes `tin_piece` with it (7f). `
 with an iron pickaxe, raw gold; with a wooden one, nothing. Coal gets no piece (nothing below wood); ancient
 debris gets one (iron is one below diamond).
 
+**As built (7e)**, `mods/steel/ore_pieces`: as above, with these differences.
+- **No Flint test:** Flint (v1.2.2) has no action that breaks a block (place, fill, remove, summon, assert,
+  tp, interact, set_slot, select_hotbar), so the drops are unit tests in the woven form, plus a test that the
+  package form registers the same pieces, models and changed ores. Revisit when Flint can break blocks.
+- **Pieces need a look without a file each**, so items got `model(key)` (WIT 0.1.6): the bundle writes the item
+  definition. The eight vanilla metals have their own placeholder texture; another mod's metal (Example Gems'
+  ruby) gets a plain grey piece.
+- **Load order of changes:** a late `each`'s changes were applied after every change made straight in
+  `register`, whatever the mods' order. They are now sorted by the mods' load order (the order they first change
+  drops or call `each`, which is `register` order).
+- **`type_name`**: a changed vanilla block reports its base's name (Weld's adapter for a mod's own block).
+- **The ores' drops:** every vanilla ore with a tier below its own is a loot table, so `current()` works for
+  each (tested: every changed ore still drops with a diamond pickaxe).
+
 ---
 
 ## Build order
