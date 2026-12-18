@@ -3,7 +3,7 @@
 // Versions (wasm.md §1): additions go in a patch version while on 0.1 (a mod built for 0.1.0 runs on a
 // 0.1.1 server); the server reads a mod's version from its imports. Builders and contexts are resources,
 // not records, so they can grow without breaking older mods.
-package weld:api@0.1.4;
+package weld:api@0.1.5;
 
 /// Declared drops (`loot_model.rs`): a mod's `Loot` as a flat list of nodes. Children come before their
 /// parent, the root is last, and a node only points back (the server refuses a list that doesn't). Added in
@@ -296,6 +296,19 @@ interface registrar {
     on-player-left: func(hook: u32);
     /// The loot event (0.1.4).
     on-loot: func(hook: u32);
+    /// Changing other blocks' drops (0.1.5): `change-drops` on a block the mod doesn't own, where the nodes
+    /// at `current` (empty `pick`s) stand for `Loot::current()` (a new `loot-node` case would change the
+    /// variant's type for every older package); `blocks-each`
+    /// stores handler `hook`, which the server runs through `call-each` for every block (with the tag, if
+    /// any) after every mod's `register`, with this registrar still open.
+    change-drops: func(block: string, loot: list<loot-node>, current: list<u32>);
+    blocks-each: func(tag: option<string>, hook: u32);
+    /// A block of any mod or vanilla, as `blocks-each` hands it over.
+    record other-block {
+        key: string,
+        /// The tool tier it needs (none: any tool, or a hand).
+        tier: option<tier>,
+    }
     /// This mod's id.
     owner: func() -> string;
 }
@@ -312,6 +325,7 @@ world weld-mod {
     import hooks;
     use hooks.{use-context, drops-context, placed-context, neighbor-context, tick-context, used, drops};
     use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event};
+    use registrar.{other-block};
 
     /// Runs once, in the registration window.
     export register: func();
@@ -336,4 +350,6 @@ world weld-mod {
     export call-player-left: func(hook: u32, ev: borrow<left-event>);
     /// The loot event's handlers (0.1.4), by number.
     export call-loot: func(hook: u32, ev: borrow<loot-event>);
+    /// A `blocks-each` handler (0.1.5), in the late registration pass.
+    export call-each: func(hook: u32, block: other-block);
 }

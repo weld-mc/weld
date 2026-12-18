@@ -94,6 +94,7 @@ impl Loot {
                     blocks.push(b.clone());
                     *itself = true;
                 }
+                Rule::Current => {}
             }
         }
     }
@@ -276,6 +277,8 @@ impl Loot {
                     }
                 }
                 Rule::Nested(l) => l.run(ctx, env, itself, proof, out)?,
+                // Replaced when a change applies; left only in a mod's own `.drops(..)` (an error at startup).
+                Rule::Current => {}
             }
         }
         Ok(())
@@ -314,6 +317,12 @@ impl Declared {
         Self { declared: loot.is_some(), loot: loot.unwrap_or_default(), owner, table }
     }
 
+    /// Another mod's change (`change_drops`): `Loot::current()` in it is the drops so far.
+    pub(crate) fn change(&mut self, loot: Loot) {
+        self.loot = loot.with_current(std::mem::take(&mut self.loot));
+        self.declared = true;
+    }
+
     /// The declared drops (`Loot::nothing()` when none were declared).
     #[must_use]
     pub const fn loot(&self) -> &Loot {
@@ -326,40 +335,54 @@ impl Declared {
 pub(crate) fn check_declared(reg: &mut Registrar<'_>) {
     let mut errors = Vec::new();
     for (block, declared) in reg.out.blocks.iter().zip(&reg.out.drops) {
-        let owner = declared.owner;
         if !declared.declared {
-            log::warn!("[Weld API] mod `{owner}`: block \"{}\" drops nothing (it has no `.drops(...)`)", block.key);
+            log::warn!("[Weld API] mod `{}`: block \"{}\" drops nothing (it has no `.drops(...)`)", declared.owner, block.key);
             continue;
         }
-        let (mut items, mut blocks, mut itself) = (Vec::new(), Vec::new(), false);
-        declared.loot.names(&mut items, &mut blocks, &mut itself);
-        for item in items {
-            if item.parse::<Identifier>().ok().and_then(|id| reg.registry.items.by_key(&id)).is_none() {
-                errors.push(format!("mod `{owner}`: block \"{}\" drops \"{item}\", which is not an item", block.key));
-            }
-        }
-        for like in blocks {
-            let vanilla = like.parse::<Identifier>().ok().and_then(|id| reg.registry.blocks.by_key(&id));
-            if !vanilla.is_some_and(|b| b.id() < reg.out.vanilla_blocks) {
-                errors.push(format!("mod `{owner}`: block \"{}\": Loot::like \"{like}\" is not a vanilla block", block.key));
-            }
-        }
-        if itself && reg.registry.items.by_block(block).key == vanilla_items::AIR.key {
-            errors.push(format!(
-                "mod `{owner}`: block \"{}\" drops itself but has no item (add `reg.block_item(..)`)",
-                block.key
-            ));
+        check_one(reg, block, declared, &mut errors);
+    }
+    for (&id, declared) in &reg.out.changed {
+        if let Some(block) = reg.registry.blocks.by_id(id) {
+            check_one(reg, block, declared, &mut errors);
         }
     }
     reg.errors.extend(errors);
+}
+
+fn check_one(reg: &Registrar<'_>, block: BlockRef, declared: &Declared, errors: &mut Vec<String>) {
+    let owner = declared.owner;
+    if declared.loot.uses_current() {
+        errors.push(format!(
+            "mod `{owner}`: block \"{}\": `Loot::current()` is for changing another block's drops (`change_drops`), not a block's own",
+            block.key
+        ));
+    }
+    let (mut items, mut blocks, mut itself) = (Vec::new(), Vec::new(), false);
+    declared.loot.names(&mut items, &mut blocks, &mut itself);
+    for item in items {
+        if item.parse::<Identifier>().ok().and_then(|id| reg.registry.items.by_key(&id)).is_none() {
+            errors.push(format!("mod `{owner}`: block \"{}\" drops \"{item}\", which is not an item", block.key));
+        }
+    }
+    for like in blocks {
+        let vanilla = like.parse::<Identifier>().ok().and_then(|id| reg.registry.blocks.by_key(&id));
+        if !vanilla.is_some_and(|b| b.id() < reg.out.vanilla_blocks) {
+            errors.push(format!("mod `{owner}`: block \"{}\": Loot::like \"{like}\" is not a vanilla block", block.key));
+        }
+    }
+    // A vanilla block's own `Like` (its drops as they were) needs no item of its own.
+    if itself && block.id() >= reg.out.vanilla_blocks && reg.registry.items.by_block(block).key == vanilla_items::AIR.key {
+        errors.push(format!("mod `{owner}`: block \"{}\" drops itself but has no item (add `reg.block_item(..)`)", block.key));
+    }
 }
 
 thread_local! {
     /// Set while SteelMC drops the loot of a modded block a player mined, so `correct_tool()` applies:
     /// other drops (explosions, pistons, commands) have no such rule, as in vanilla.
     static PLAYER_MINED: Cell<bool> = const { Cell::new(false) };
-    /// Set while a player breaks a modded block with the wrong tool: its drops still run (they decide),
-    /// but as in vanilla it gives no experience (`spawn_after_break`, right after the drops, clears it).
+    /// Set while a player breaks a block with declared drops with the wrong tool (`tool_judged`): its drops
+    /// still run (they decide), but as in vanilla it gives no experience, no mined stat, no hunger, and its
+    /// `player_destroy` doesn't run. Cleared when `destroy_block` returns (`destroy_block_ended`).
     static WRONG_TOOL: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -373,7 +396,10 @@ pub(crate) fn hook_drops_event(block: BlockRef, world: &crate::world::World, ite
 
 fn declared(block: BlockRef) -> Option<&'static Declared> {
     let r = super::registered()?;
-    r.drops.get(block.id().checked_sub(r.vanilla_blocks)?)
+    match block.id().checked_sub(r.vanilla_blocks) {
+        Some(i) => r.drops.get(i),
+        None => r.changed.get(&block.id()),
+    }
 }
 
 /// Hook (`replace` on `requires_correct_tool` in `player/game_mode/block_breaking.rs`): SteelMC skips the
@@ -385,9 +411,8 @@ pub fn requires_correct_tool(state: BlockStateId) -> bool {
     declared(block).is_none() && block.config.requires_correct_tool_for_drops
 }
 
-/// Hook (`head` on `drop_block_loot`, the same file): marks the drops of a modded block a player mined,
-/// and whether the tool was wrong. The drops and `spawn_after_break` follow right after, on this thread,
-/// and clear the marks.
+/// Hook (`head` on `drop_block_loot`, the same file): marks the drops of a block with declared drops a
+/// player mined. The drops follow right after, on this thread, and clear the mark.
 pub fn drop_block_loot(
     _player: &mut &Player,
     _world: &mut &Arc<World>,
@@ -399,10 +424,15 @@ pub fn drop_block_loot(
     let block = state.get_block();
     if declared(block).is_some() {
         PLAYER_MINED.with(|m| m.set(true));
-        let correct = tool.is_correct_tool_for_drops(*state) || !block.config.requires_correct_tool_for_drops;
-        WRONG_TOOL.with(|w| w.set(!correct));
     }
+    let _ = tool;
     None
+}
+
+/// Marks the next drops as mined by a player, as `drop_block_loot` does (tests).
+#[cfg(test)]
+pub(crate) fn mark_player_mined() {
+    PLAYER_MINED.with(|m| m.set(true));
 }
 
 /// Whether a player mined the block being broken (clears the mark; `drops` does this itself).
@@ -410,9 +440,31 @@ pub(crate) fn take_player_mined() -> bool {
     PLAYER_MINED.with(|m| m.replace(false))
 }
 
-/// Whether the block being broken was mined with the wrong tool (clears the mark).
-pub(crate) fn take_wrong_tool() -> bool {
-    WRONG_TOOL.with(|w| w.replace(false))
+/// Whether the block being broken was mined with the wrong tool (read, not cleared: `player_destroy` comes
+/// after the experience).
+pub(crate) fn wrong_tool() -> bool {
+    WRONG_TOOL.with(Cell::get)
+}
+
+/// Hook (`after` the `is_correct_tool_for_drops` call in `destroy_block`, `call_args`): right after the
+/// block is removed, decides whether a block with declared drops was mined with the wrong tool, with the
+/// block's own tool rule (vanilla's: `requires_correct_tool` answers false for these blocks). Always writes
+/// the flag. The player's inventory is locked here: it isn't touched.
+pub fn tool_judged<T>(_tool: &T, state: &BlockStateId, correct: &mut bool) {
+    let block = state.get_block();
+    let wrong = declared(block).is_some() && !(*correct || !block.config.requires_correct_tool_for_drops);
+    WRONG_TOOL.with(|w| w.set(wrong));
+}
+
+/// Hook (`wrap` on `award_stat`, `cause_food_exhaustion` and `player_destroy` in `destroy_block`): skipped
+/// after a wrong-tool break of a block with declared drops, as vanilla skips them.
+pub fn unless_wrong_tool<R: Default>(f: impl FnOnce() -> R) -> R {
+    if wrong_tool() { R::default() } else { f() }
+}
+
+/// Hook (`tail` on `destroy_block`): clears the flag on every return (a cancel, a creative break).
+pub fn destroy_block_ended<M, R>(_manager: &M, _result: &mut R) {
+    WRONG_TOOL.with(|w| w.set(false));
 }
 
 /// A modded block's drops, from its declared `Loot` (`None` for other blocks). Called by its behaviour's

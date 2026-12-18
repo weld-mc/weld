@@ -124,6 +124,14 @@ call = "broadcast_changed_chunks"
 fn_args = true
 hook = "flush_random_ticks"
 
+# Clears the wrong-tool flag (below) on every return of `destroy_block`. It wraps the whole body, so it comes
+# before the other injections there (an earlier injection sits outside a later one).
+[[inject]]
+file = "steel-core/src/player/game_mode/block_breaking.rs"
+target = "BlockBreakingManager::destroy_block"
+at = "tail"
+hook = "destroy_block_ended"
+
 # Game events (events.md part C, `events.rs`). Before break: right after SteelMC's own refusals.
 [[inject]]
 file = "steel-core/src/player/game_mode/block_breaking.rs"
@@ -134,6 +142,55 @@ count = 1
 fn_args = true
 call_args = true
 hook = "block_break"
+
+# The wrong-tool gap (events.md E): with declared drops the loot always runs, so a wrong tool is judged right
+# after the block is removed, and the mined stat, hunger and `player_destroy` are skipped then.
+[[inject]]
+file = "steel-core/src/player/game_mode/block_breaking.rs"
+target = "BlockBreakingManager::destroy_block"
+at = "after"
+call = "is_correct_tool_for_drops"
+count = 1
+call_args = true
+hook = "tool_judged"
+
+[[inject]]
+file = "steel-core/src/player/game_mode/block_breaking.rs"
+target = "BlockBreakingManager::destroy_block"
+at = "wrap"
+call = "award_stat"
+count = 1
+hook = "unless_wrong_tool"
+
+[[inject]]
+file = "steel-core/src/player/game_mode/block_breaking.rs"
+target = "BlockBreakingManager::destroy_block"
+at = "wrap"
+call = "cause_food_exhaustion"
+count = 1
+hook = "unless_wrong_tool"
+
+[[inject]]
+file = "steel-core/src/player/game_mode/block_breaking.rs"
+target = "BlockBreakingManager::destroy_block"
+at = "wrap"
+call = "player_destroy"
+count = 1
+hook = "unless_wrong_tool"
+
+# Changed vanilla blocks get Weld's adapter (`changes.rs`): each incoming behaviour is wrapped, and the defaults
+# are set again once the registry exists so they are wrapped too.
+[[inject]]
+file = "steel-core/src/behavior/block/registry.rs"
+target = "BlockBehaviorRegistry::set_behavior"
+at = "head"
+hook = "wrap_changed_behavior"
+
+[[inject]]
+file = "steel-core/src/behavior/block/registry.rs"
+target = "BlockBehaviorRegistry::new"
+at = "tail"
+hook = "changed_defaults"
 
 # A cancelled break's block entity (a sign's text) is sent again after the client's acknowledgement.
 [[inject]]

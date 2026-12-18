@@ -111,7 +111,7 @@ impl ModBlockBehavior {
     /// The base's, but without experience when a player used the wrong tool: the declared drops decide
     /// what drops then, and vanilla gives no experience for it.
     pub fn spawn_after_break(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos, tool: &ItemStack, drop_experience: bool) {
-        let drop_experience = drop_experience && !super::loot::take_wrong_tool();
+        let drop_experience = drop_experience && !super::loot::wrong_tool();
         self.base.spawn_after_break(state, world, pos, tool, drop_experience);
     }
 }

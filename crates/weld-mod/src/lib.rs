@@ -335,7 +335,7 @@ pub mod prelude {
     pub use super::hooks::{Drops, Pos, State, Used};
     pub use super::loot::{Loot, Tier, Tool};
     pub use super::state::ModState;
-    pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};
+    pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, OtherBlock, Registrar};
 }
 
 /// A mod's own state: `static COUNT: ModState<u32> = ModState::new(0);` (the same file as woven mods').
@@ -835,6 +835,25 @@ impl Registrar {
         host::on_loot(events::add_loot(Box::new(handler)));
     }
 
+    /// Goes through blocks (vanilla and every mod's) at the end of registration: `.with_tag(..).each(..)`.
+    pub fn blocks(&mut self) -> Blocks<'_> {
+        Blocks { _reg: self, tag: None }
+    }
+
+    /// Changes the drops of a block this mod doesn't own (vanilla's or another mod's); `Loot::current()` is
+    /// its drops as they stand. Applied once every mod has registered, in load order.
+    pub fn change_drops(&mut self, block: impl BlockName, loot: loot::Loot) {
+        let nodes = loot.to_nodes();
+        let current: Vec<u32> = nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| matches!(n, loot::Node::Current))
+            .map(|(i, _)| u32::try_from(i).expect("fewer than 4 billion loot nodes"))
+            .collect();
+        let nodes: Vec<_> = nodes.into_iter().map(wire_node).collect();
+        host::change_drops(&block.block_key(), &nodes, &current);
+    }
+
     /// Starts a new block, `<mod id>:<name>`. Needs `copy_of`; finish with `register()`.
     pub fn block(&mut self, name: &str) -> BlockBuilder {
         BlockBuilder { inner: host::BlockBuilder::new(name) }
@@ -959,8 +978,12 @@ impl BlockBuilder {
         self.inner.on_random_tick(hooks::add_tick(true, Box::new(hook)));
         self
     }
-    /// What it drops (see `loot`).
+    /// What it drops (see `loot`). `Loot::current()` is only for `change_drops`.
+    ///
+    /// # Panics
+    /// With `Loot::current()` in it (registration then fails with that message, as a woven mod's does).
     pub fn drops(self, loot: loot::Loot) -> Self {
+        assert!(!loot.uses_current(), "`Loot::current()` is for changing another block's drops (`change_drops`), not a block's own");
         let nodes: Vec<_> = loot.to_nodes().into_iter().map(wire_node).collect();
         self.inner.drops(&nodes);
         self
@@ -1025,7 +1048,103 @@ fn wire_node(n: loot::Node) -> wire::LootNode {
         Node::All(list) => W::All(list),
         Node::Any(list) => W::Any(list),
         Node::Not(c) => W::Not(c),
+        // Sent as an empty `pick` at a position listed apart (`change_drops`).
+        Node::Current => W::Pick(Vec::new()),
     }
+}
+
+const fn model_tier(t: wire::Tier) -> loot::Tier {
+    match t {
+        wire::Tier::Wood => loot::Tier::Wood,
+        wire::Tier::Stone => loot::Tier::Stone,
+        wire::Tier::Iron => loot::Tier::Iron,
+        wire::Tier::Diamond => loot::Tier::Diamond,
+        wire::Tier::Netherite => loot::Tier::Netherite,
+    }
+}
+
+/// A block of any mod or of vanilla, as `blocks().each` hands it over.
+#[derive(Debug, Clone)]
+pub struct OtherBlock {
+    key: String,
+    tier: Option<loot::Tier>,
+}
+
+impl OtherBlock {
+    /// Its id, as "minecraft:gold_ore".
+    #[must_use]
+    pub fn key(&self) -> String {
+        self.key.clone()
+    }
+    /// Its name without the mod id, as "gold_ore".
+    #[must_use]
+    pub fn name(&self) -> String {
+        self.key.split_once(':').map_or(self.key.as_str(), |(_, n)| n).to_owned()
+    }
+    /// The tool tier it needs to drop anything (`None` for a block any tool, or a hand, mines).
+    #[must_use]
+    pub const fn tier(&self) -> Option<loot::Tier> {
+        self.tier
+    }
+}
+
+/// What `change_drops` takes: an `OtherBlock` or a block id.
+pub trait BlockName {
+    fn block_key(&self) -> String;
+}
+impl BlockName for &OtherBlock {
+    fn block_key(&self) -> String {
+        self.key()
+    }
+}
+impl BlockName for &str {
+    fn block_key(&self) -> String {
+        (*self).to_owned()
+    }
+}
+impl BlockName for String {
+    fn block_key(&self) -> String {
+        self.clone()
+    }
+}
+
+type EachFn = std::sync::Arc<dyn Fn(&mut Registrar, &OtherBlock) + Send + Sync>;
+
+thread_local! {
+    /// The mod's `blocks().each` handlers, by number.
+    static EACH: std::cell::RefCell<Vec<EachFn>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `reg.blocks()`: which blocks an `each` goes through.
+pub struct Blocks<'r> {
+    _reg: &'r mut Registrar,
+    tag: Option<String>,
+}
+
+impl Blocks<'_> {
+    /// Only blocks with this tag, as "c:ores".
+    #[must_use]
+    pub fn with_tag(mut self, tag: &str) -> Self {
+        self.tag = Some(tag.to_owned());
+        self
+    }
+    /// Runs `f` for each block, at the end of registration (after every mod's `register`), with the
+    /// registrar open: it may register items and change drops, not register blocks.
+    pub fn each(self, f: impl Fn(&mut Registrar, &OtherBlock) + Send + Sync + 'static) {
+        let n = EACH.with_borrow_mut(|v| {
+            v.push(std::sync::Arc::new(f));
+            u32::try_from(v.len() - 1).expect("fewer than 4 billion handlers")
+        });
+        host::blocks_each(self.tag.as_deref(), n);
+    }
+}
+
+#[doc(hidden)]
+pub fn __call_each(n: u32, block: host::OtherBlock) {
+    let f = EACH.with_borrow(|v| v.get(n as usize).cloned());
+    let f = f.unwrap_or_else(|| panic!("the server asked for `each` handler {n}, which this mod never registered"));
+    let block = OtherBlock { key: block.key, tier: block.tier.map(model_tier) };
+    f(&mut Registrar::__new(), &block);
 }
 
 /// An item being built; see `Registrar::item`.
@@ -1121,6 +1240,9 @@ macro_rules! export {
             }
             fn call_loot(hook: u32, ev: &$crate::bindings::weld::api::hooks::LootEvent) {
                 $crate::events::__call_loot(hook, ev)
+            }
+            fn call_each(hook: u32, block: $crate::bindings::weld::api::registrar::OtherBlock) {
+                $crate::__call_each(hook, block)
             }
         }
         $crate::bindings::__export_world!(__WeldMod with_types_in $crate::bindings);

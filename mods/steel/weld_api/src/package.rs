@@ -54,7 +54,7 @@ use weld::api::log::Level;
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 4;
+pub const API_PATCH: u32 = 5;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -310,6 +310,10 @@ enum Op {
     MigrateRename(String, u32),
     /// A game event handler (0.1.3): which event, and the mod's handler number.
     Event(EventKind, u32),
+    /// Changing another block's drops (0.1.5).
+    ChangeDrops(String, super::loot::Loot),
+    /// A `blocks-each` handler (0.1.5): the tag, if any, and the handler number.
+    Each(Option<String>, u32),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -594,6 +598,25 @@ impl weld::api::registrar::Host for State {
     fn on_loot(&mut self, hook: u32) {
         self.ops.push(Op::Event(EventKind::Loot, hook));
     }
+    fn change_drops(&mut self, block: String, loot: Vec<weld::api::loot::LootNode>, current: Vec<u32>) {
+        let mut nodes: Vec<_> = loot.into_iter().map(wire::node).collect();
+        for i in current {
+            match nodes.get_mut(i as usize) {
+                Some(n @ super::loot::Node::Pick(_)) => *n = super::loot::Node::Current,
+                _ => {
+                    self.misuse.push(format!("`change_drops(\"{block}\")`: loot node {i} isn't a `Loot::current()` place"));
+                    return;
+                }
+            }
+        }
+        match super::loot::Loot::from_nodes(&nodes) {
+            Ok(loot) => self.ops.push(Op::ChangeDrops(block, loot)),
+            Err(e) => self.misuse.push(format!("`change_drops(\"{block}\")`: {e}")),
+        }
+    }
+    fn blocks_each(&mut self, tag: Option<String>, hook: u32) {
+        self.ops.push(Op::Each(tag, hook));
+    }
 }
 
 impl weld::api::loot::Host for State {}
@@ -603,6 +626,15 @@ mod wire {
     use super::super::loot::{Count, Node, NodeBonus, Tier, Tool};
     use super::weld::api::loot as w;
 
+    pub(super) const fn tier_out(t: Tier) -> w::Tier {
+        match t {
+            Tier::Wood => w::Tier::Wood,
+            Tier::Stone => w::Tier::Stone,
+            Tier::Iron => w::Tier::Iron,
+            Tier::Diamond => w::Tier::Diamond,
+            Tier::Netherite => w::Tier::Netherite,
+        }
+    }
     pub(super) const fn tier(t: w::Tier) -> Tier {
         match t {
             w::Tier::Wood => Tier::Wood,
@@ -1653,9 +1685,16 @@ pub(crate) fn call_loot(live: Option<&mut Live>, n: u32, ev: &mut super::loot_ev
 }
 
 /// Replays a package's registration into the `Registrar`, as if a woven mod had made the same calls.
+/// A package's block and item handles, by number: kept from `register` to the late pass, where its `each`
+/// handlers go on numbering.
+#[derive(Default)]
+pub(crate) struct Handles {
+    blocks: Vec<ModBlock>,
+    items: Vec<ModItem>,
+}
+
 fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
-    let mut blocks: Vec<ModBlock> = Vec::new();
-    let mut items: Vec<ModItem> = Vec::new();
+    let Handles { mut blocks, mut items } = reg.package_handles.remove(reg.owner).unwrap_or_default();
     let block = |reg: &mut Registrar<'_>, blocks: &[ModBlock], h: u32| -> ModBlock {
         blocks.get(h as usize).copied().unwrap_or_else(|| {
             reg.error(format_args!("used block handle {h}, which it never registered"));
@@ -1752,7 +1791,44 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                     EventKind::Loot => e.loot.push((owner, Hook::Wasm(n))),
                 }
             }
+            Op::ChangeDrops(block, loot) => reg.change_drops(block, loot),
+            Op::Each(tag, n) => {
+                let owner = reg.owner;
+                reg.late.push(super::changes::Late { owner, tag, run: super::changes::LateRun::Wasm(n) });
+            }
         }
+    }
+    let owner = reg.owner;
+    reg.package_handles.insert(owner, Handles { blocks, items });
+}
+
+/// Runs a package's `blocks-each` handler number `n` on one block, in the late pass (`changes.rs`), and
+/// replays what it registered.
+pub(crate) fn run_each(reg: &mut Registrar<'_>, n: u32, block: &super::changes::OtherBlock) {
+    let owner = super::hooks::ModRef::of(reg.owner);
+    let record = weld::api::registrar::OtherBlock { key: block.key(), tier: block.tier().map(wire::tier_out) };
+    let ops = owner.enter("blocks().each", super::hooks::Limits::from_settings(), |live| {
+        let live = live.ok_or("it has no instance")?;
+        let func = live
+            .instance
+            .get_typed_func::<(u32, weld::api::registrar::OtherBlock), ()>(&mut live.store, "call-each")
+            .map_err(|e| format!("it registered `blocks().each` but its code has no `call-each` ({e:#})"))?;
+        let state = live.store.data();
+        state.stdout.start_call();
+        state.stderr.start_call();
+        let called = func.call(&mut live.store, (n, record));
+        let state = live.store.data_mut();
+        state.stdout.end_call();
+        state.stderr.end_call();
+        called.map_err(|e| failure(&e, &state.stderr.recent()))?;
+        if let Some(m) = state.misuse.first() {
+            return Err(format!("used the interface wrongly: {m}"));
+        }
+        Ok(std::mem::take(&mut state.ops))
+    });
+    match ops {
+        Some(ops) => replay(reg, ops),
+        None => reg.error(format_args!("`blocks().each` failed on \"{}\" (the reason is logged above)", block.key())),
     }
 }
 
@@ -1987,6 +2063,14 @@ mod tests {
     }
 
     /// The test packages `weld steel test` builds (`tests/packages/`), when it set `WELD_TEST_PACKAGES`.
+    /// The tests that load packages run one at a time: a mod's running instance is kept per mod id for the
+    /// process, and the old `hello_wasm` builds (0.1.0, 0.1.2) share the id, so a hook called while another test
+    /// loads one would land in the wrong instance (and switch the mod off for every later test).
+    fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn test_package(name: &str) -> Option<Vec<u8>> {
         let Some(dir) = std::env::var_os("WELD_TEST_PACKAGES") else {
             eprintln!("WELD_TEST_PACKAGES isn't set (run through `weld steel test`): skipping");
@@ -1997,6 +2081,7 @@ mod tests {
 
     #[test]
     fn a_built_package_registers_its_blocks_and_items() {
+        let _serial = one_at_a_time();
         let Some(bytes) = test_package("hello_wasm.weld") else { return };
         let package = read_package("hello_wasm.weld", &bytes).expect("the test package reads");
         let mut registry = Registry::new_vanilla();
@@ -2007,7 +2092,7 @@ mod tests {
         assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.4"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.5"));
         // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
         let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
         assert_eq!(reg.out.drops[0].loot, glow);
@@ -2024,6 +2109,7 @@ mod tests {
         use crate::mods::weld_api::adapter::ModBlockBehavior;
         use crate::mods::weld_api::hooks::{BlockHooks, Hook, HookSet, ModRef};
 
+        let _serial = one_at_a_time();
         let Some(bytes) = test_package("hello_wasm.weld") else { return };
         crate::bootstrap::init_globals();
         let mut registry = Registry::new_vanilla();
@@ -2059,6 +2145,7 @@ mod tests {
         use crate::mods::weld_api::hooks::{BlockHooks, Hook, HookSet, ModRef};
         use crate::world::LevelReader as _;
 
+        let _serial = one_at_a_time();
         let Some(bytes) = test_package("hello_wasm.weld") else { return };
         crate::bootstrap::init_globals();
         let mut registry = Registry::new_vanilla();
@@ -2114,6 +2201,7 @@ mod tests {
         use crate::mods::weld_api::adapter::ModBlockBehavior;
         use crate::mods::weld_api::hooks::{BlockHooks, Hook, HookSet, ModRef, run_random_ticks};
 
+        let _serial = one_at_a_time();
         let Some(bytes) = test_package("hello_wasm.weld") else { return };
         crate::bootstrap::init_globals();
         let mut registry = Registry::new_vanilla();
@@ -2163,6 +2251,7 @@ mod tests {
         use crate::mods::weld_api::adapter::ModBlockBehavior;
         use crate::mods::weld_api::hooks::{BlockHooks, Hook, HookSet, ModRef};
 
+        let _serial = one_at_a_time();
         let Some(bytes) = test_package("hello_wasm.weld") else { return };
         crate::bootstrap::init_globals();
         let mut registry = Registry::new_vanilla();
@@ -2217,6 +2306,7 @@ mod tests {
         use crate::behavior::BlockLootContext;
         use crate::mods::weld_api::hooks::ModRef;
 
+        let _serial = one_at_a_time();
         let Some(bytes) = test_package("failing_wasm.weld") else { return };
         crate::bootstrap::init_globals();
         let mut registry = Registry::new_vanilla();
@@ -2251,6 +2341,7 @@ mod tests {
     /// blocks and items, in the same order, with the same names, looks and block settings (so the same bundle).
     #[test]
     fn the_ruby_mod_registers_the_same_content_in_both_forms() {
+        let _serial = one_at_a_time();
         let Some(bytes) = test_package("example_gems.weld") else { return };
         crate::bootstrap::init_globals();
         let woven: Vec<_> = crate::mods::weld_api::registered()
@@ -2273,6 +2364,7 @@ mod tests {
     #[test]
     fn a_package_built_for_0_1_0_still_loads() {
         // tests/packages/old: hello_wasm as it was built at v0.2.1, against weld_api 0.1.0
+        let _serial = one_at_a_time();
         let Some(bytes) = test_package("hello_wasm_0.1.0.weld") else { return };
         let package = read_package("hello_wasm_0.1.0.weld", &bytes).expect("the old package reads");
         let mut registry = Registry::new_vanilla();
@@ -2295,6 +2387,7 @@ mod tests {
         use crate::mods::weld_api::hooks::{Hook, ModRef};
         use crate::test_support::TestPlayerBuilder;
 
+        let _serial = one_at_a_time();
         let Some(bytes) = test_package("hello_wasm.weld") else { return };
         crate::bootstrap::init_globals();
         let mut registry = Registry::new_vanilla();
@@ -2341,6 +2434,7 @@ mod tests {
         use crate::loot::LootContext;
         use crate::mods::weld_api::hooks::{Hook, ModRef};
 
+        let _serial = one_at_a_time();
         let Some(bytes) = test_package("hello_wasm.weld") else { return };
         crate::bootstrap::init_globals();
         let mut registry = Registry::new_vanilla();
@@ -2361,6 +2455,33 @@ mod tests {
         assert!(!ModRef::of("hello_wasm").is_off());
     }
 
+    /// hello_wasm's `blocks().each` (step 7d): in the late pass it registers an item (numbered after its
+    /// `register` items), tags it, and changes emerald ore's drops to keep them and add the item.
+    #[test]
+    fn a_packages_each_changes_another_blocks_drops() {
+        use steel_registry::RegistryEntry as _;
+        use steel_registry::vanilla_blocks::EMERALD_ORE;
+
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        let items_before = reg.out.items.len();
+        super::super::changes::run_late(&mut reg);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        assert_eq!(reg.out.items.len(), items_before + 1, "the shard");
+        assert_eq!(reg.out.items.last().unwrap().key.to_string(), "hello_wasm:emerald_shard");
+        let changed = reg.out.changed.get(&EMERALD_ORE.id()).expect("emerald ore's drops changed");
+        assert!(!changed.loot().uses_current(), "current() was replaced by the drops so far");
+        let (mut items, mut blocks, mut itself) = (Vec::new(), Vec::new(), false);
+        changed.loot().names(&mut items, &mut blocks, &mut itself);
+        assert_eq!(items, ["hello_wasm:emerald_shard"]);
+        assert_eq!(blocks, ["minecraft:emerald_ore"], "vanilla's own drops, kept");
+        assert!(!crate::mods::weld_api::hooks::ModRef::of("hello_wasm").is_off());
+    }
+
     #[test]
     fn a_package_built_for_0_1_2_runs_its_random_ticks_one_by_one() {
         // tests/packages/old: hello_wasm as it was built at v0.2.5, against weld_api 0.1.2: no `call-random-ticks`,
@@ -2375,6 +2496,7 @@ mod tests {
         use crate::mods::weld_api::adapter::ModBlockBehavior;
         use crate::mods::weld_api::hooks::{BlockHooks, Hook, HookSet, ModRef, run_random_ticks};
 
+        let _serial = one_at_a_time();
         let Some(bytes) = test_package("hello_wasm_0.1.2.weld") else { return };
         crate::bootstrap::init_globals();
         let mut registry = Registry::new_vanilla();
@@ -2401,6 +2523,7 @@ mod tests {
 
     #[test]
     fn a_package_that_panics_or_waits_is_handled() {
+        let _serial = one_at_a_time();
         let Some(bytes) = test_package("bad_wasm.weld") else { return };
         let package = read_package("bad_wasm.weld", &bytes).expect("the test package reads");
         let mut registry = Registry::new_vanilla();

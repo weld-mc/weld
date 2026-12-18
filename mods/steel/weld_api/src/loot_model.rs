@@ -28,6 +28,8 @@ pub(super) enum Rule {
     /// A vanilla block's own loot table, with that block's item swapped for this one.
     Like(String),
     Nested(Loot),
+    /// `Loot::current()`: the changed block's drops as they stood; replaced by them when the change applies.
+    Current,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -292,6 +294,52 @@ impl Loot {
         Self::new().when(correct_tool(), move |_| inner)
     }
 
+    /// The block's drops as they stand, for `change_drops` on a block the mod doesn't own: vanilla's own
+    /// (with vanilla's tool rule), or what its mod declared. `Loot::current()` keeps them; inside `when` it keeps
+    /// them only then.
+    pub fn current() -> Self {
+        let mut l = Self::new();
+        l.rules.push(Rule::Current);
+        l
+    }
+
+    /// Whether `Loot::current()` is anywhere in it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn uses_current(&self) -> bool {
+        self.rules.iter().any(|r| match r {
+            Rule::Current => true,
+            Rule::Branches { arms, otherwise } => arms.iter().any(|(_, l)| l.uses_current()) || otherwise.as_ref().is_some_and(Self::uses_current),
+            Rule::Chance(_, l) | Rule::ChanceByLevel(_, _, l) | Rule::Nested(l) => l.uses_current(),
+            Rule::Item(_) | Rule::Pick(_) | Rule::Like(_) => false,
+        })
+    }
+
+    /// This `Loot` with every `Loot::current()` replaced by `current`.
+    #[doc(hidden)]
+    pub fn with_current(mut self, current: Self) -> Self {
+        self.put_current(&current);
+        self
+    }
+
+    fn put_current(&mut self, current: &Self) {
+        for r in &mut self.rules {
+            match r {
+                Rule::Current => *r = Rule::Nested(current.clone()),
+                Rule::Branches { arms, otherwise } => {
+                    for (_, l) in arms {
+                        l.put_current(current);
+                    }
+                    if let Some(l) = otherwise {
+                        l.put_current(current);
+                    }
+                }
+                Rule::Chance(_, l) | Rule::ChanceByLevel(_, _, l) | Rule::Nested(l) => l.put_current(current),
+                Rule::Item(_) | Rule::Pick(_) | Rule::Like(_) => {}
+            }
+        }
+    }
+
     /// Adds the block's own item (in a spelled-out `Loot`; the preset is `Loot::itself()`).
     pub fn this_block(mut self) -> Self {
         self.rules.push(Rule::Item(ItemDrop { what: What::Itself, count: Count::Fixed(1), bonus: None }));
@@ -398,6 +446,7 @@ pub enum Node {
     Pick(Vec<(String, u32)>),
     Like(String),
     Nested(u32),
+    Current,
     CorrectTool,
     SilkTouch,
     Shears,
@@ -456,6 +505,7 @@ impl Loot {
                 Rule::Pick(list) => Node::Pick(list.clone()),
                 Rule::Like(b) => Node::Like(b.clone()),
                 Rule::Nested(l) => Node::Nested(l.push_nodes(out)),
+                Rule::Current => Node::Current,
             };
             rules.push(push(out, node));
         }
@@ -537,6 +587,7 @@ impl Reader<'_> {
                 Node::Pick(list) => Rule::Pick(list),
                 Node::Like(b) => Rule::Like(b),
                 Node::Nested(l) => Rule::Nested(self.loot(l, r)?),
+                Node::Current => Rule::Current,
                 _ => return Err(format!("loot node {r} should be a rule, but is a condition or a loot")),
             };
             out.rules.push(rule);

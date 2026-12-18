@@ -110,6 +110,16 @@ pub fn register(reg: &mut Registrar) {
         ev.tell_player(&format!("Welcome, {}! hello_wasm gives you a loaf of bread.", ev.player_name()));
         ev.give("minecraft:bread", 1);
     });
+    // Changing other blocks' drops (step 7d), in the late pass: emerald ore also drops an emerald shard, an
+    // item registered right there (its handle is numbered after the ones from `register`).
+    reg.blocks().with_tag("c:ores").each(|reg, ore| {
+        if ore.name() == "emerald_ore" {
+            let shard = reg.item("emerald_shard").copy_of("minecraft:emerald").looks_like("minecraft:emerald").name("Emerald Shard").register();
+            reg.item_tag("c:gems", shard);
+            // `current()` keeps vanilla's drops with vanilla's tool rule; the added shard needs it too.
+            reg.change_drops(ore, Loot::current().when(correct_tool(), |l| l.item("hello_wasm:emerald_shard")));
+        }
+    });
     // The loot event: gravel always drops a glowstone dust too.
     reg.on_loot(|ev| {
         if ev.table() == "minecraft:blocks/gravel" {

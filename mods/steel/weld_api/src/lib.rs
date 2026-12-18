@@ -50,6 +50,7 @@ pub mod bundle;
 pub mod companion;
 pub mod adapter;
 pub mod content;
+pub mod changes;
 pub mod events;
 pub mod loot_event;
 pub mod hooks;
@@ -68,8 +69,9 @@ pub use world::run_tool;
 /// The join reminder about switched-off mods (see `hooks`).
 pub use hooks::{next_tick, player_joined};
 /// The drops' hooks (see `loot`).
-pub use loot::{drop_block_loot, requires_correct_tool};
+pub use loot::{destroy_block_ended, drop_block_loot, requires_correct_tool, tool_judged, unless_wrong_tool};
 pub use hooks::flush_random_ticks;
+pub use changes::{changed_defaults, wrap_changed_behavior};
 pub use loot_event::loot_generated;
 pub use events::{block_break, block_broken, block_placed, player_joined_event, player_left_event, resend_kept_block_entities};
 pub use writes::{set_block_ended, set_block_if_unchanged_started, set_block_started};
@@ -194,6 +196,8 @@ pub struct Registered {
     pub migrations: migrate::Migrations,
     /// The WebAssembly mods loaded from `mods/` (after the woven mods), in load order.
     pub packages: Vec<package::PackageInfo>,
+    /// The vanilla blocks whose drops a mod changed, by block id (`changes`).
+    pub changed: std::collections::HashMap<usize, loot::Declared>,
 }
 
 impl Registered {
@@ -237,6 +241,11 @@ pub struct Registrar<'a> {
     item_behaviors: Vec<(&'static str, ItemRef, MakeItemBehavior)>,
     /// The game events' handlers, in load order (`events`).
     events: events::Events,
+    /// `blocks().each` handlers and drops changes, for the late pass (`changes`).
+    late: Vec<changes::Late>,
+    changes: Vec<changes::Change>,
+    /// Each package's block and item handles (`package::replay`).
+    package_handles: std::collections::HashMap<&'static str, package::Handles>,
 }
 
 impl<'a> Registrar<'a> {
@@ -256,6 +265,9 @@ impl<'a> Registrar<'a> {
             block_behaviors: Vec::new(),
             item_behaviors: Vec::new(),
             events: events::Events::default(),
+            late: Vec::new(),
+            changes: Vec::new(),
+            package_handles: std::collections::HashMap::new(),
         }
     }
 
@@ -924,8 +936,11 @@ fn register_all(registry: &mut Registry) {
     }
     #[cfg(test)]
     writes::register_test_blocks(&mut reg);
+    #[cfg(test)]
+    changes::register_test_changes(&mut reg);
     let woven: Vec<&str> = super::VERSIONS.iter().map(|(id, _)| *id).filter(|id| replaced.as_deref() != Some(*id)).collect();
     package::load_dir(&mut reg, std::path::Path::new(package::MODS_DIR), &woven, instead);
+    changes::run_late(&mut reg);
     loot::check_declared(&mut reg);
     if !reg.errors.is_empty() {
         let list = reg.errors.iter().map(|e| format!("\n  - {e}")).collect::<String>();

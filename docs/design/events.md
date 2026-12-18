@@ -481,6 +481,16 @@ reg.on_player_joined(|ev| ...)   reg.on_player_left(|ev| ...)
      is listed in the content list as made from it, and removed with that mod (the startup prompt, 7f,
      cross-cutting §3).
    - Two mods that both replace a block's drops without `Loot::current()`: registration fails, naming both.
+   - **As built (7d)**, `weld_api/src/changes.rs`: the API is `reg.change_drops(block, loot)` (a block id or
+     the `OtherBlock` from `each`), not `reg.block(ore).drops(..)`, since `reg.block(name)` starts a new block.
+     `Loot::current()` is replaced by the drops so far when the change applies (in load order); on an unchanged
+     vanilla block it is `Loot::like(itself)`, which carries vanilla's tool rule and rolls on the roll's own random
+     source. Packages: `current` can't be a new `loot-node` case (a new case changes the variant's type, so every
+     older package would fail to link), so `change-drops` takes the positions of empty `pick` nodes standing for
+     it. A package's block and item handles are kept from `register` to the late pass. Not done yet: the adapter
+     doesn't pass `type_name` on (only Flint's behaviour counts need it; 7e, the first mod changing vanilla
+     blocks in Flint), "generated content records its source" (7f), and the list of vanilla blocks whose drops
+     are code, not a table (7e: `ore_pieces` touches only ores, which are tables).
 3. **The correct-tool rule for changed blocks**: a changed vanilla ore is a declared-loot block, so
    `requires_correct_tool` answers false and the loot always runs (the 6c rule); the `Loot`'s `correct_tool()`
    condition decides. That is what `ore_pieces` needs.

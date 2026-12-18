@@ -3,6 +3,23 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.8 (2026-12-18): Phase 2 step 7d, changing other blocks' drops
+
+- **`reg.change_drops(block, loot)`**, both forms: changes the drops of a block the mod doesn't own (vanilla's or
+  another mod's). `Loot::current()` is its drops as they stand (vanilla's keep vanilla's tool rule). Changes
+  apply in load order; two mods replacing a block's drops without `current()` stop the server, naming both.
+- **`reg.blocks().with_tag(..).each(|reg, block| ..)`**, both forms: runs over every block (vanilla and every
+  mod's) after all mods have registered, so mods loaded later get the rule too; it may register items and
+  change drops. `OtherBlock` gives `key`, `name` and `tier`.
+- **Changed vanilla blocks get Weld's adapter**: their declared drops decide, everything else is their own.
+- **The wrong-tool gap closed**: a block with declared drops mined with the wrong tool gives no mined stat, no
+  hunger and no experience, and its `player_destroy` doesn't run, as vanilla.
+- WIT `weld:api@0.1.5`: `change-drops`, `blocks-each`, `other-block`, `call-each`.
+- Tests that load packages run one at a time (old builds of `hello_wasm` share its id, so parallel tests could
+  call into the wrong instance and switch the mod off).
+- Test mods: gold ore drops a gold nugget with a stone pickaxe (example_gems); emerald ore also drops an
+  emerald shard (hello_wasm, registered in its `each`).
+
 ## 0.2.7 (2026-12-18): Phase 2 step 7c, the loot generated event
 
 - **`on_loot`**, both forms: every loot roll (block drops, chests, mobs, fishing, brushing...) and every mod's
