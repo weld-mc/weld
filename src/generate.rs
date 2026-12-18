@@ -310,6 +310,7 @@ pub mod weld_mod {
     /// the others).
     pub mod events {
         pub use super::super::weld_api::events::{BreakEvent, BrokenEvent, JoinedEvent, LeftEvent, PlacedEvent, Verdict};
+        pub use super::super::weld_api::loot_event::{LootEvent, LootItem};
     }
 
     /// The names a mod uses.

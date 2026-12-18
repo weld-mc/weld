@@ -278,6 +278,7 @@ pub(crate) struct Events {
     pub(crate) block_placed: Vec<(ModRef, Hook<PlacedHandler>)>,
     pub(crate) player_joined: Vec<(ModRef, Hook<JoinedHandler>)>,
     pub(crate) player_left: Vec<(ModRef, Hook<LeftHandler>)>,
+    pub(crate) loot: Vec<(ModRef, Hook<super::loot_event::LootHandler>)>,
 }
 
 /// The run's handlers, fixed when registration ends (`freeze`).
@@ -290,6 +291,41 @@ pub(crate) fn freeze(events: Events) {
 
 fn events() -> Option<&'static Events> {
     EVENTS.get()
+}
+
+/// The `on_loot` handlers (none before registration ends).
+pub(crate) fn loot_handlers() -> Option<&'static [(ModRef, Hook<super::loot_event::LootHandler>)]> {
+    #[cfg(test)]
+    if let Some(test) = TEST_LOOT.with(std::cell::Cell::get) {
+        return Some(test);
+    }
+    EVENTS.get().map(|e| e.loot.as_slice())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own `on_loot` handlers, on its thread (the run's list is fixed once).
+    static TEST_LOOT: std::cell::Cell<Option<&'static [(ModRef, Hook<super::loot_event::LootHandler>)]>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Sets this thread's `on_loot` handlers for a test, until the guard is dropped (the test threads are reused).
+/// Leaked: tests only.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn set_test_loot(handlers: Vec<(ModRef, Hook<super::loot_event::LootHandler>)>) -> TestLoot {
+    TEST_LOOT.with(|t| t.set(Some(Vec::leak(handlers))));
+    TestLoot
+}
+
+#[cfg(test)]
+pub(crate) struct TestLoot;
+
+#[cfg(test)]
+impl Drop for TestLoot {
+    fn drop(&mut self) {
+        TEST_LOOT.with(|t| t.set(None));
+    }
 }
 
 impl Events {

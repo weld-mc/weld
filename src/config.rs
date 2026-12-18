@@ -145,6 +145,10 @@ pub struct Injection {
     /// are at the call (an argument moved earlier in the body is a build error there).
     #[serde(default)]
     pub fn_args: bool,
+    /// With `fn_args`: `&mut` instead of `&` (the parameters are made `mut`), for a hook that must change an
+    /// argument, such as a loot roll's random source.
+    #[serde(default)]
+    pub fn_args_mut: bool,
     /// For `before` and `after` on a call: the hook also gets `&` to each of the call's arguments. They are
     /// evaluated once, before the call's receiver, into locals the call then uses, so the receiver may not
     /// contain a call itself (its evaluation order would change).

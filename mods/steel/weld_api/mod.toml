@@ -165,6 +165,20 @@ count = 1
 call_args = true
 hook = "block_placed"
 
+# The loot event (`loot_event.rs`): every vanilla table's roll, before its final `Ok(items)` (the first `Ok` is
+# the `emit_raw` closure's `Ok(())`).
+[[inject]]
+file = "steel-core/src/loot/table.rs"
+target = "LootTable::get_random_items"
+at = "before"
+call = "Ok"
+count = 2
+ordinal = 1
+fn_args = true
+fn_args_mut = true
+call_args = true
+hook = "loot_generated"
+
 # Join: the player is in the world and their inventory sent (the join message comes before that).
 [[inject]]
 file = "steel-core/src/server/player_admission.rs"

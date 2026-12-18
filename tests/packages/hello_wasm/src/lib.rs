@@ -110,6 +110,12 @@ pub fn register(reg: &mut Registrar) {
         ev.tell_player(&format!("Welcome, {}! hello_wasm gives you a loaf of bread.", ev.player_name()));
         ev.give("minecraft:bread", 1);
     });
+    // The loot event: gravel always drops a glowstone dust too.
+    reg.on_loot(|ev| {
+        if ev.table() == "minecraft:blocks/gravel" {
+            ev.add("minecraft:glowstone_dust", 1);
+        }
+    });
     reg.on_player_left(|ev| {
         ev.world().drop_items(ev.pos(), [("minecraft:glowstone_dust", 1)]);
     });

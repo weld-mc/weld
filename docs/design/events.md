@@ -437,6 +437,13 @@ reg.on_player_joined(|ev| ...)   reg.on_player_left(|ev| ...)
      with a warning naming both (review 3); only both without it is an error.
    - Fabric's `LootTableEvents.MODIFY` changes tables at load time; SteelMC compiles them into Rust, so changing the
      output is the equivalent. A nested table's part can't be targeted by its own id (documented).
+   - **As built (7c)**, `weld_api/src/loot_event.rs`: the spike confirmed every caller goes through
+     `get_random_items` and nested tables don't (once per roll). Woven handlers draw from the roll's own
+     `RandomSource` through `fn_args_mut`; a package's handler gets a `RandomSource` seeded by one number drawn
+     from the roll's (a resource can't hold a borrow). Packages edit the stacks by item name through the
+     `loot-event` resource, which keeps them on the host, so no item-stack resource was needed: an untouched
+     stack is never copied out. Both forms offer the same methods (`table`, `kind`, `items`, `has`, `add`,
+     `remove`, `set_count`, `clear`, `chance`, `between`, `fortune`), so `mode = "api"` mods build both ways.
 2. **Changing other blocks' drops** (7d), as designed in `wasm.md` §4a: `reg.blocks().with_tag("c:ores").each(..)`
    runs at the end of registration over every block; `reg.block(ore).drops(Loot ...)` on a block the mod doesn't own
    wraps its drops, `Loot::current()` being the drops as they stand.

@@ -51,6 +51,7 @@ pub mod companion;
 pub mod adapter;
 pub mod content;
 pub mod events;
+pub mod loot_event;
 pub mod hooks;
 pub mod state;
 pub mod load;
@@ -69,6 +70,7 @@ pub use hooks::{next_tick, player_joined};
 /// The drops' hooks (see `loot`).
 pub use loot::{drop_block_loot, requires_correct_tool};
 pub use hooks::flush_random_ticks;
+pub use loot_event::loot_generated;
 pub use events::{block_break, block_broken, block_placed, player_joined_event, player_left_event, resend_kept_block_entities};
 pub use writes::{set_block_ended, set_block_if_unchanged_started, set_block_started};
 
@@ -286,6 +288,12 @@ impl<'a> Registrar<'a> {
     /// Runs as a player leaves (their data is already saved; world changes count).
     pub fn on_player_left(&mut self, handler: impl Fn(&events::LeftEvent<'_>) + Send + Sync + 'static) {
         self.events.player_left.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+
+    /// Runs on every loot roll (block drops, chests, mobs, fishing...), and may change its items
+    /// (`loot_event`). It can't change the world, and should be short.
+    pub fn on_loot(&mut self, handler: impl Fn(&mut loot_event::LootEvent<'_, '_>) + Send + Sync + 'static) {
+        self.events.loot.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
     }
 
     fn error(&mut self, message: impl std::fmt::Display) {

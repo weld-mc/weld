@@ -41,6 +41,7 @@ wasmtime::component::bindgen!({
         "weld:api/hooks.placed-event": PlacedEventCall,
         "weld:api/hooks.joined-event": JoinedCall,
         "weld:api/hooks.left-event": LeftCall,
+        "weld:api/hooks.loot-event": LootCall,
     },
 });
 
@@ -53,7 +54,7 @@ use weld::api::log::Level;
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 3;
+pub const API_PATCH: u32 = 4;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -318,6 +319,7 @@ enum EventKind {
     BlockPlaced,
     PlayerJoined,
     PlayerLeft,
+    Loot,
 }
 
 /// A block being built by a package (the `block-builder` resource).
@@ -588,6 +590,9 @@ impl weld::api::registrar::Host for State {
     }
     fn on_player_left(&mut self, hook: u32) {
         self.ops.push(Op::Event(EventKind::PlayerLeft, hook));
+    }
+    fn on_loot(&mut self, hook: u32) {
+        self.ops.push(Op::Event(EventKind::Loot, hook));
     }
 }
 
@@ -1570,6 +1575,83 @@ pub(crate) fn call_player_left(live: Option<&mut Live>, n: u32, ev: &super::even
     Ok(())
 }
 
+/// What a WebAssembly `on_loot` handler is lent: a copy of the roll's items (written back after the call), and
+/// a random source seeded from the roll's (a resource can't hold the roll's own).
+pub struct LootCall {
+    table: String,
+    owner: &'static str,
+    items: Vec<steel_registry::item_stack::ItemStack>,
+    rng: steel_utils::random::RandomSource,
+    fortune: i32,
+}
+
+impl weld::api::hooks::HostLootEvent for State {
+    fn table(&mut self, r: Resource<LootCall>) -> String {
+        self.lent(&r).map(|c| c.table.clone()).unwrap_or_default()
+    }
+    fn items(&mut self, r: Resource<LootCall>) -> Vec<(String, i32)> {
+        self.lent(&r)
+            .map(|c| c.items.iter().filter(|s| !s.is_empty()).map(|s| (s.item.key.to_string(), s.count())).collect())
+            .unwrap_or_default()
+    }
+    fn add(&mut self, r: Resource<LootCall>, item: String, count: i32) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            let owner = c.owner;
+            c.items.extend(super::hooks::stacks(owner, vec![(item, count)]));
+        }
+    }
+    fn remove(&mut self, r: Resource<LootCall>, item: String) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.items.retain(|s| s.is_empty() || s.item.key.to_string() != item);
+        }
+    }
+    fn set_count(&mut self, r: Resource<LootCall>, item: String, count: i32) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            for s in c.items.iter_mut().filter(|s| s.item.key.to_string() == item) {
+                s.set_count(count.max(0));
+            }
+            c.items.retain(|s| s.count() > 0 || s.is_empty());
+        }
+    }
+    fn clear(&mut self, r: Resource<LootCall>) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.items.clear();
+        }
+    }
+    fn chance(&mut self, r: Resource<LootCall>, p: f32) -> bool {
+        use steel_utils::random::Random as _;
+        self.table.get_mut(&r).is_ok_and(|c| c.rng.next_f32() < p)
+    }
+    fn between(&mut self, r: Resource<LootCall>, min: i32, max: i32) -> i32 {
+        use steel_utils::random::Random as _;
+        match self.table.get_mut(&r) {
+            Ok(c) if max > min => c.rng.next_i32_between(min, max),
+            _ => min,
+        }
+    }
+    fn fortune(&mut self, r: Resource<LootCall>) -> i32 {
+        self.lent(&r).map_or(0, |c| c.fortune)
+    }
+    fn drop(&mut self, _r: Resource<LootCall>) -> wasmtime::Result<()> {
+        // Lent for the call; Weld deletes it after (`call_hook`).
+        Ok(())
+    }
+}
+
+/// A WebAssembly mod's `on_loot` handler number `n`: the items come back changed.
+pub(crate) fn call_loot(live: Option<&mut Live>, n: u32, ev: &mut super::loot_event::LootEvent<'_, '_>) -> Result<(), String> {
+    let call = LootCall {
+        table: ev.table(),
+        owner: ev.owner(),
+        items: ev.stacks().clone(),
+        rng: steel_utils::random::RandomSource::Legacy(steel_utils::random::legacy_random::LegacyRandom::from_seed(ev.seed())),
+        fortune: ev.fortune(),
+    };
+    let ((), call): ((), LootCall) = call_hook(live, "call-loot", call, |c| (n, c))?;
+    *ev.stacks() = call.items;
+    Ok(())
+}
+
 /// Replays a package's registration into the `Registrar`, as if a woven mod had made the same calls.
 fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
     let mut blocks: Vec<ModBlock> = Vec::new();
@@ -1667,6 +1749,7 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                     EventKind::BlockPlaced => e.block_placed.push((owner, Hook::Wasm(n))),
                     EventKind::PlayerJoined => e.player_joined.push((owner, Hook::Wasm(n))),
                     EventKind::PlayerLeft => e.player_left.push((owner, Hook::Wasm(n))),
+                    EventKind::Loot => e.loot.push((owner, Hook::Wasm(n))),
                 }
             }
         }
@@ -1924,7 +2007,7 @@ mod tests {
         assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.3"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.4"));
         // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
         let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
         assert_eq!(reg.out.drops[0].loot, glow);
@@ -2226,6 +2309,7 @@ mod tests {
             block_placed: vec![(owner, Hook::Wasm(0))],
             player_joined: vec![(owner, Hook::Wasm(0))],
             player_left: vec![(owner, Hook::Wasm(0))],
+            loot: vec![],
         };
         let fixture = crate::test_support::fresh_test_world("wasm_events");
         let world = &fixture.world;
@@ -2242,6 +2326,39 @@ mod tests {
         assert_eq!(bread, 1, "joining gives a loaf");
         events.player_left(&player, world);
         assert!(!owner.is_off());
+    }
+
+    /// hello_wasm's `on_loot` (its loot handler 0): gravel also drops a glowstone dust; stacks it doesn't touch
+    /// come back as they were.
+    #[test]
+    fn a_packages_loot_handler_changes_the_roll() {
+        use steel_registry::item_stack::ItemStack;
+        use steel_registry::vanilla_items;
+        use steel_utils::Identifier;
+        use steel_utils::random::RandomSource;
+        use steel_utils::random::legacy_random::LegacyRandom;
+
+        use crate::loot::LootContext;
+        use crate::mods::weld_api::hooks::{Hook, ModRef};
+
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        assert_eq!(reg.events.loot.len(), 1);
+        let _handlers = crate::mods::weld_api::events::set_test_loot(vec![(ModRef::of("hello_wasm"), Hook::Wasm(0))]);
+        let mut sword = ItemStack::new(&vanilla_items::DIAMOND_SWORD);
+        sword.set_enchantments(&[(Identifier::vanilla("sharpness".to_owned()), 3)], false);
+        let mut items = vec![sword.clone()];
+        let mut rng = RandomSource::Legacy(LegacyRandom::from_seed(1));
+        let mut ctx = LootContext::new(&mut rng);
+        crate::mods::weld_api::loot_event::fire(&Identifier::vanilla("blocks/gravel".to_owned()), &mut items, &mut ctx);
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!(items[0], sword, "the untouched sword keeps its enchantment");
+        assert_eq!(items[1].item.key.to_string(), "minecraft:glowstone_dust");
+        assert!(!ModRef::of("hello_wasm").is_off());
     }
 
     #[test]

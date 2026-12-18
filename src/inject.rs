@@ -125,6 +125,9 @@ pub fn edits(text: &str, ast: &syn::File, h: &Hook) -> Result<Vec<Edit>> {
             bail!("`async = true` needs an async target, and `{}` isn't async", h.inj.target);
         }
     }
+    if h.inj.fn_args_mut && !h.inj.fn_args {
+        bail!("`fn_args_mut` goes with `fn_args = true`");
+    }
     if (h.inj.fn_args || h.inj.call_args) && !matches!(h.inj.at, At::Before | At::After) {
         bail!("`fn_args` and `call_args` are for `before` and `after` hooks");
     }
@@ -456,17 +459,25 @@ fn is_plain(e: &Expr) -> bool {
     }
 }
 
-fn fn_arg_refs(f: &FnRef, target: &str) -> Result<String> {
-    let mut out = String::new();
+/// With `fn_args_mut`, `&mut name` instead, and the edits making each parameter `mut`.
+fn fn_arg_refs(f: &FnRef, h: &Hook, lines: &LineIndex) -> Result<(String, Vec<Edit>)> {
+    let (mut out, mut edits) = (String::new(), Vec::new());
     for input in &f.sig.inputs {
         if let syn::FnArg::Typed(pt) = input {
             let syn::Pat::Ident(pi) = &*pt.pat else {
-                bail!("`fn_args` needs plain parameter names, and `{target}` has a pattern");
+                bail!("`fn_args` needs plain parameter names, and `{}` has a pattern", h.inj.target);
             };
-            out.push_str(&format!("&{}, ", pi.ident));
+            if h.inj.fn_args_mut {
+                if pi.mutability.is_none() && pi.by_ref.is_none() {
+                    edits.push(Edit::open(lines.offset(pi.ident.span().start()), "mut ", h.rank, &h.owner));
+                }
+                out.push_str(&format!("&mut {}, ", pi.ident));
+            } else {
+                out.push_str(&format!("&{}, ", pi.ident));
+            }
         }
     }
-    Ok(out)
+    Ok((out, edits))
 }
 
 fn landmark_edits(text: &str, lines: &LineIndex, f: &FnRef, h: &Hook, has_self: bool) -> Result<Vec<Edit>> {
@@ -517,9 +528,8 @@ fn landmark_edits(text: &str, lines: &LineIndex, f: &FnRef, h: &Hook, has_self: 
     if inj.call_args && inj.call.is_none() {
         bail!("`call_args` needs a `call`");
     }
-    let fn_refs = if inj.fn_args { fn_arg_refs(f, &inj.target)? } else { String::new() };
+    let (fn_refs, mut edits) = if inj.fn_args { fn_arg_refs(f, h, lines)? } else { (String::new(), Vec::new()) };
     let (self_only, self_first) = if has_self { ("self", "self, ") } else { ("", "") };
-    let mut edits = Vec::new();
     for s in sites {
         let end = s.await_end.unwrap_or(s.end);
         // The call's arguments as locals (`call_args`): `let`s opened before the call, each argument replaced
@@ -652,6 +662,12 @@ impl Id { fn shared(self: &Arc<Self>, n: i32) -> bool { n > 0 } }
         let out = weave(&base("before", "call = \"other\"\nordinal = 0\ncall_args = true")).unwrap();
         assert!(out.contains("{ if let Some(__weld_ret) = m::hook(self, &x) { return __weld_ret; } self.other(x) }"), "{out}");
         // Only for before/after, call_args only with a call, and not when the receiver calls something.
+        // `fn_args_mut`: `&mut` to each argument, the parameter made `mut`.
+        let out = weave(&base("before", "call = \"helper\"\nfn_args = true\nfn_args_mut = true")).unwrap();
+        assert!(out.contains("fn tick(&mut self, mut amount: f32)"), "{out}");
+        assert!(out.contains("m::hook(self, &mut amount)"), "{out}");
+        let err = weave(&base("before", "call = \"helper\"\nfn_args_mut = true")).unwrap_err().to_string();
+        assert!(err.contains("goes with"), "{err}");
         let err = weave(&base("head", "fn_args = true")).unwrap_err().to_string();
         assert!(err.contains("are for `before` and `after`"), "{err}");
         let err = weave(&base("after", "field = \"timer\"\ncall_args = true")).unwrap_err().to_string();

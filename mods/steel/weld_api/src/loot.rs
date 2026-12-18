@@ -282,7 +282,7 @@ impl Loot {
     }
 }
 
-fn ctx_fortune(ctx: &LootContext<'_>) -> i32 {
+pub(crate) fn ctx_fortune(ctx: &LootContext<'_>) -> i32 {
     ctx.tool.map_or(0, |t| t.get_enchantment_level(&Identifier::vanilla_static("fortune")))
 }
 
@@ -363,6 +363,14 @@ thread_local! {
     static WRONG_TOOL: Cell<bool> = const { Cell::new(false) };
 }
 
+/// An `on_drops` hook's result, through the loot event (under the block's table id).
+pub(crate) fn hook_drops_event(block: BlockRef, world: &crate::world::World, items: Vec<ItemStack>) -> Vec<ItemStack> {
+    match declared(block) {
+        Some(d) => super::loot_event::fire_for_block(world, d.table, items),
+        None => items,
+    }
+}
+
 fn declared(block: BlockRef) -> Option<&'static Declared> {
     let r = super::registered()?;
     r.drops.get(block.id().checked_sub(r.vanilla_blocks)?)
@@ -437,7 +445,12 @@ pub fn drops(state: BlockStateId, context: &BlockLootContext<'_>) -> Option<Vec<
         if let Some(radius) = context.explosion_radius() {
             ctx = ctx.with_explosion(radius);
         }
-        declared.loot.evaluate(&mut ctx, &env, itself)
+        let mut items = {
+            let _roll = super::loot_event::DeclaredRoll::start();
+            declared.loot.evaluate(&mut ctx, &env, itself)?
+        };
+        super::loot_event::fire(&declared.table.key, &mut items, &mut ctx);
+        Ok(items)
     });
     Some(result.unwrap_or_else(|error| {
         log::error!("[Weld API] drops of \"{}\" failed: {error}", block.key);

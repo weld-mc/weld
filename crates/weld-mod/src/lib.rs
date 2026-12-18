@@ -170,11 +170,95 @@ pub mod events {
         }
     }
 
+    /// One stack of a roll's items, as a handler sees it.
+    #[derive(Debug, Clone)]
+    pub struct LootItem {
+        item: String,
+        count: i32,
+    }
+    impl LootItem {
+        /// The item's key, as "minecraft:diamond".
+        #[must_use]
+        pub fn item(&self) -> String {
+            self.item.clone()
+        }
+        /// Whether it's this item.
+        #[must_use]
+        pub fn is(&self, item: &str) -> bool {
+            self.item == item
+        }
+        /// How many.
+        #[must_use]
+        pub const fn count(&self) -> i32 {
+            self.count
+        }
+    }
+
+    /// What `on_loot` handlers get: a loot roll's table and its items, which they may change. Stacks they don't
+    /// touch come back exactly as they were (enchantments and all).
+    pub struct LootEvent<'a>(&'a host::LootEvent);
+    impl LootEvent<'_> {
+        /// The table's id, as "minecraft:chests/simple_dungeon".
+        #[must_use]
+        pub fn table(&self) -> String {
+            self.0.table()
+        }
+        /// What the table is for, from its id's folder: "blocks", "chests", "entities", "gameplay"...
+        #[must_use]
+        pub fn kind(&self) -> String {
+            let table = self.0.table();
+            let path = table.split_once(':').map_or(table.as_str(), |(_, p)| p);
+            path.split('/').next().unwrap_or("").to_owned()
+        }
+        /// The items, in order.
+        #[must_use]
+        pub fn items(&self) -> Vec<LootItem> {
+            self.0.items().into_iter().map(|(item, count)| LootItem { item, count }).collect()
+        }
+        /// Whether any stack is this item.
+        #[must_use]
+        pub fn has(&self, item: &str) -> bool {
+            self.0.items().iter().any(|(i, _)| i == item)
+        }
+        /// Adds `count` of an item.
+        pub fn add(&self, item: &str, count: i32) {
+            self.0.add(item, count);
+        }
+        /// Removes every stack of an item.
+        pub fn remove(&self, item: &str) {
+            self.0.remove(item);
+        }
+        /// Sets the count of every stack of an item (0 removes them).
+        pub fn set_count(&self, item: &str, count: i32) {
+            self.0.set_count(item, count);
+        }
+        /// Removes every item.
+        pub fn clear(&self) {
+            self.0.clear();
+        }
+        /// True with probability `p` (0 to 1).
+        #[must_use]
+        pub fn chance(&self, p: f32) -> bool {
+            self.0.chance(p)
+        }
+        /// A whole number from `min` to `max`, both included.
+        #[must_use]
+        pub fn between(&self, min: i32, max: i32) -> i32 {
+            self.0.between(min, max)
+        }
+        /// The tool's fortune level (0 without one).
+        #[must_use]
+        pub fn fortune(&self) -> i32 {
+            self.0.fortune()
+        }
+    }
+
     type BreakHandler = Box<dyn Fn(&BreakEvent<'_>) -> Verdict + Send + Sync>;
     type BrokenHandler = Box<dyn Fn(&BrokenEvent<'_>) + Send + Sync>;
     type PlacedHandler = Box<dyn Fn(&PlacedEvent<'_>) + Send + Sync>;
     type JoinedHandler = Box<dyn Fn(&JoinedEvent<'_>) + Send + Sync>;
     type LeftHandler = Box<dyn Fn(&LeftEvent<'_>) + Send + Sync>;
+    type LootHandler = Box<dyn Fn(&LootEvent<'_>) + Send + Sync>;
 
     thread_local! {
         static BREAK: RefCell<Vec<BreakHandler>> = const { RefCell::new(Vec::new()) };
@@ -182,6 +266,7 @@ pub mod events {
         static PLACED: RefCell<Vec<PlacedHandler>> = const { RefCell::new(Vec::new()) };
         static JOINED: RefCell<Vec<JoinedHandler>> = const { RefCell::new(Vec::new()) };
         static LEFT: RefCell<Vec<LeftHandler>> = const { RefCell::new(Vec::new()) };
+        static LOOT: RefCell<Vec<LootHandler>> = const { RefCell::new(Vec::new()) };
     }
 
     fn add<H>(list: &'static std::thread::LocalKey<RefCell<Vec<H>>>, handler: H) -> u32 {
@@ -211,6 +296,9 @@ pub mod events {
     pub(super) fn add_left(h: LeftHandler) -> u32 {
         add(&LEFT, h)
     }
+    pub(super) fn add_loot(h: LootHandler) -> u32 {
+        add(&LOOT, h)
+    }
 
     #[doc(hidden)]
     pub fn __call_block_break(n: u32, ev: &host::BreakEvent) -> host::Verdict {
@@ -230,6 +318,10 @@ pub mod events {
     #[doc(hidden)]
     pub fn __call_player_joined(n: u32, ev: &host::JoinedEvent) {
         run(&JOINED, n, "player joined", |h| h(&JoinedEvent(ev)));
+    }
+    #[doc(hidden)]
+    pub fn __call_loot(n: u32, ev: &host::LootEvent) {
+        run(&LOOT, n, "loot", |h| h(&LootEvent(ev)));
     }
     #[doc(hidden)]
     pub fn __call_player_left(n: u32, ev: &host::LeftEvent) {
@@ -737,6 +829,12 @@ impl Registrar {
         host::on_player_left(events::add_left(Box::new(handler)));
     }
 
+    /// Runs on every loot roll (block drops, chests, mobs, fishing...), and may change its items. It can't
+    /// change the world, and should be short.
+    pub fn on_loot(&mut self, handler: impl Fn(&events::LootEvent<'_>) + Send + Sync + 'static) {
+        host::on_loot(events::add_loot(Box::new(handler)));
+    }
+
     /// Starts a new block, `<mod id>:<name>`. Needs `copy_of`; finish with `register()`.
     pub fn block(&mut self, name: &str) -> BlockBuilder {
         BlockBuilder { inner: host::BlockBuilder::new(name) }
@@ -1020,6 +1118,9 @@ macro_rules! export {
             }
             fn call_player_left(hook: u32, ev: &$crate::bindings::weld::api::hooks::LeftEvent) {
                 $crate::events::__call_player_left(hook, ev)
+            }
+            fn call_loot(hook: u32, ev: &$crate::bindings::weld::api::hooks::LootEvent) {
+                $crate::events::__call_loot(hook, ev)
             }
         }
         $crate::bindings::__export_world!(__WeldMod with_types_in $crate::bindings);

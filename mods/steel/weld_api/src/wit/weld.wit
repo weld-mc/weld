@@ -3,7 +3,7 @@
 // Versions (wasm.md §1): additions go in a patch version while on 0.1 (a mod built for 0.1.0 runs on a
 // 0.1.1 server); the server reads a mod's version from its imports. Builders and contexts are resources,
 // not records, so they can grow without breaking older mods.
-package weld:api@0.1.3;
+package weld:api@0.1.4;
 
 /// Declared drops (`loot_model.rs`): a mod's `Loot` as a flat list of nodes. Children come before their
 /// parent, the root is last, and a node only points back (the server refuses a list that doesn't). Added in
@@ -196,6 +196,28 @@ interface hooks {
         %world: func() -> %world;
     }
 
+    /// What `on-loot` gets (0.1.4): a loot roll's table and items, which the handler may change. Stacks it
+    /// doesn't touch come back exactly as they were (enchantments and all). Chance comes from a random source
+    /// seeded by the roll.
+    resource loot-event {
+        /// As "minecraft:chests/simple_dungeon".
+        table: func() -> string;
+        /// The items, in order.
+        items: func() -> list<tuple<string, s32>>;
+        add: func(item: string, count: s32);
+        /// Removes every stack of an item.
+        remove: func(item: string);
+        /// Sets the count of every stack of an item (0 removes them).
+        set-count: func(item: string, count: s32);
+        clear: func();
+        /// True with probability `p` (0 to 1).
+        chance: func(p: f32) -> bool;
+        /// From `min` to `max`, both included.
+        between: func(min: s32, max: s32) -> s32;
+        /// The tool's fortune level.
+        fortune: func() -> s32;
+    }
+
     /// What `on-drops` gets: one of the mod's blocks is broken.
     resource drops-context {
         /// An empty hand when no player broke it.
@@ -272,6 +294,8 @@ interface registrar {
     on-block-placed: func(hook: u32);
     on-player-joined: func(hook: u32);
     on-player-left: func(hook: u32);
+    /// The loot event (0.1.4).
+    on-loot: func(hook: u32);
     /// This mod's id.
     owner: func() -> string;
 }
@@ -287,7 +311,7 @@ world weld-mod {
     import log;
     import hooks;
     use hooks.{use-context, drops-context, placed-context, neighbor-context, tick-context, used, drops};
-    use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict};
+    use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event};
 
     /// Runs once, in the registration window.
     export register: func();
@@ -310,4 +334,6 @@ world weld-mod {
     export call-block-placed: func(hook: u32, ev: borrow<placed-event>);
     export call-player-joined: func(hook: u32, ev: borrow<joined-event>);
     export call-player-left: func(hook: u32, ev: borrow<left-event>);
+    /// The loot event's handlers (0.1.4), by number.
+    export call-loot: func(hook: u32, ev: borrow<loot-event>);
 }

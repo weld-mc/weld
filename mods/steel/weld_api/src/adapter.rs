@@ -44,7 +44,8 @@ impl ModBlockBehavior {
             if let Some(Drops::Items(list)) = decided {
                 // The declared drops' marks are for this break: clear them as `drops` would have.
                 let _ = super::loot::take_player_mined();
-                return Some(super::hooks::stacks(self.hooks.owner.id(), list));
+                let items = super::hooks::stacks(self.hooks.owner.id(), list);
+                return Some(super::loot::hook_drops_event(steel_registry::blocks::block_state_ext::BlockStateExt::get_block(&state), context.world(), items));
             }
         }
         Some(super::loot::drops(state, context).unwrap_or_default())

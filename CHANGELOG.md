@@ -3,6 +3,15 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.7 (2026-12-18): Phase 2 step 7c, the loot generated event
+
+- **`on_loot`**, both forms: every loot roll (block drops, chests, mobs, fishing, brushing...) and every mod's
+  declared drops, by table id (`minecraft:chests/simple_dungeon`, `<mod>:blocks/<name>`). Handlers add, remove and
+  recount items; untouched stacks keep their components. Chance comes from the roll's random source (a seed of
+  it for packages). A handler over 1 ms gets a warning.
+- **Injections:** `fn_args_mut = true` lends the function's arguments `&mut`.
+- WIT `weld:api@0.1.4`: `loot-event`, `on-loot` and `call-loot`.
+
 ## 0.2.6 (2026-12-18): Phase 2 step 7b, batched random ticks and game events
 
 - **Game events**, both forms: `on_block_break` (before; `Verdict::Cancel` stops it, later mods aren't asked, and

@@ -54,6 +54,14 @@ pub fn register(reg: &mut Registrar) {
     reg.block_item(lamp);
     reg.migrate_rename("old_ruby_lamp", lamp);
     reg.migrate_property(lamp, "lit", "false");
+
+    // The loot event (step 7c): dungeon chests sometimes hold one to three rubies.
+    reg.on_loot(|ev| {
+        if ev.table() == "minecraft:chests/simple_dungeon" && ev.chance(0.5) {
+            let n = ev.between(1, 3);
+            ev.add("example_gems:ruby", n);
+        }
+    });
 }
 
 weld_mod::export!(register);
