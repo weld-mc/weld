@@ -209,7 +209,7 @@ pub fn weave(upstream: &Path, server: &Server, mods: &[Mod]) -> Result<Woven> {
             let file = norm(&w.file);
             let (text, ast) = sources.get(&file)?;
             let owner = format!("mod `{}` (widen `{}`)", m.id(), w.target);
-            let new = types::widen_edits(text, ast, &w.target, rank, &owner).with_context(|| format!("{owner} in {file}"))?;
+            let new = types::widen_edits(text, ast, &w.target, w.visibility, rank, &owner).with_context(|| format!("{owner} in {file}"))?;
             edits.entry(file).or_default().extend(new);
         }
         for (j, d) in m.manifest.delegate.iter().enumerate() {

@@ -3,6 +3,31 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.10 (2026-12-19): Phase 2 step 7f, removing a mod's content from a world
+
+Design: `docs/design/removal.md`. Before, a world played with a mod that's gone couldn't start; now the start can
+take its content out safely.
+- **At start**, when the save's content list names blocks or items this server doesn't have any more (a mod
+  removed, or one that no longer makes something), Weld scans the world, says what and where, and follows
+  **`missing_mods`** in `config/weld/weld_api.toml`: `"ask"` (the default: asks on the console, `yes` removes,
+  `no` stops with nothing changed), `"remove"`, or `"stop"`. A lost block property still always stops.
+- **The removal**: removed blocks become air (block entities on them go); removed items go wherever they are:
+  chests, shulker boxes and bundles inside them, item frames, item entities, entities' equipment, players'
+  inventories and ender chests (and SteelMC's `.old` copies), stats; pickaxes keep their `can_break` without the
+  removed block. Each affected file is converted beside its original (`.weld-new`), verified from disk (nothing
+  removed left, counts add up, edited items still load, untouched parts byte for byte), backed up to
+  `backups/weld-removed-<date>-<time>/` (hard links where possible) and swapped in.
+- **Crash safe**: a mark (`weld-removal.toml`) lets the next start finish or undo a removal stopped at any step;
+  if the mod was re-added meanwhile it asks first. Free space is checked per drive before anything is written.
+- **A save lock** (`weld.lock`): a second server on the same save, or a `weld steel world` tool while the server
+  runs, is refused.
+- Content only in world folders the server doesn't load stays listed as pending (one log line, no question) and
+  is removed once that folder is configured again.
+- **`weld steel world check`** also lists where content this server no longer has is saved.
+- `[[widen]]` takes `visibility = "crate"` (`pub(crate)` instead of `pub`).
+- New dependency in Weld API: `fs4` (free disk space).
+- Measured: the scan reads about 50,000 chunks a second (16,461 chunks of the test world in 0.33 s).
+
 ## 0.2.9 (2026-12-18): Phase 2 step 7e, Ore Pieces
 
 - **The `ore_pieces` example mod** (`mode = "api"`, both forms): an ore mined with a pickaxe one tier too low

@@ -5,7 +5,7 @@ use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{Fields, Item, Visibility};
 
-use crate::config::Field;
+use crate::config::{Field, WidenTo};
 use crate::edit::{Edit, LineIndex};
 
 /// A field to add, with who adds it.
@@ -165,8 +165,13 @@ impl<'ast> Visit<'ast> for Literals<'_> {
     fn visit_macro(&mut self, _: &'ast syn::Macro) {}
 }
 
-/// Makes `item`, `Type::field` or `Type::method` (or associated const) `pub`.
-pub fn widen_edits(text: &str, ast: &syn::File, target: &str, rank: usize, owner: &str) -> Result<Vec<Edit>> {
+/// Makes `item`, `Type::field` or `Type::method` (or associated const) `pub`, or with `WidenTo::Crate`
+/// `pub(crate)` (an item already `pub` or `pub(crate)` stays as it is).
+pub fn widen_edits(text: &str, ast: &syn::File, target: &str, to: WidenTo, rank: usize, owner: &str) -> Result<Vec<Edit>> {
+    let word = match to {
+        WidenTo::Pub => "pub",
+        WidenTo::Crate => "pub(crate)",
+    };
     let lines = LineIndex::new(text);
     // (visibility, where `pub ` goes when it has none)
     let mut spots: Vec<(&Visibility, usize)> = Vec::new();
@@ -218,14 +223,15 @@ pub fn widen_edits(text: &str, ast: &syn::File, target: &str, rank: usize, owner
     for (vis, start) in spots {
         match vis {
             Visibility::Public(_) => {}
+            Visibility::Restricted(r) if to == WidenTo::Crate && r.in_token.is_none() && r.path.is_ident("crate") => {}
             Visibility::Restricted(r) => {
                 let (a, b) = lines.range(r);
-                edits.push(Edit::replace(a, b, "pub", rank, owner));
+                edits.push(Edit::replace(a, b, word, rank, owner));
             }
             // Trait impls can't have a visibility, and don't need one.
             Visibility::Inherited => {
                 if !in_trait_impl(ast, start, &lines) {
-                    edits.push(Edit::open(start, "pub ", rank, owner));
+                    edits.push(Edit::open(start, format!("{word} "), rank, owner));
                 }
             }
         }
@@ -368,15 +374,17 @@ fn read(f: &Food) -> i32 {
     #[test]
     fn widen_makes_items_public() {
         let ast = syn::parse_file(SOURCE).unwrap();
-        let out = run(widen_edits(SOURCE, &ast, "Food::saturation", 0, "m").unwrap());
+        let out = run(widen_edits(SOURCE, &ast, "Food::saturation", WidenTo::Pub, 0, "m").unwrap());
         assert!(out.contains("pub saturation: f32"));
-        let out = run(widen_edits(SOURCE, &ast, "Food::add", 0, "m").unwrap());
+        let out = run(widen_edits(SOURCE, &ast, "Food::add", WidenTo::Pub, 0, "m").unwrap());
         assert!(out.contains("pub fn add(&mut self)"));
-        let out = run(widen_edits(SOURCE, &ast, "helper", 0, "m").unwrap());
+        let out = run(widen_edits(SOURCE, &ast, "helper", WidenTo::Pub, 0, "m").unwrap());
         assert!(out.contains("pub fn helper()"));
-        let out = run(widen_edits(SOURCE, &ast, "inner", 0, "m").unwrap());
+        let out = run(widen_edits(SOURCE, &ast, "inner", WidenTo::Pub, 0, "m").unwrap());
         assert!(out.contains("pub mod inner"));
-        assert!(widen_edits(SOURCE, &ast, "nothing", 0, "m").is_err());
+        assert!(widen_edits(SOURCE, &ast, "nothing", WidenTo::Pub, 0, "m").is_err());
+        let out = run(widen_edits(SOURCE, &ast, "Food::add", WidenTo::Crate, 0, "m").unwrap());
+        assert!(out.contains("pub(crate) fn add(&mut self)"));
     }
 
     #[test]

@@ -213,6 +213,9 @@ SteelMC's code means no second implementation of its format:
 
 ### Removing content: the startup question (build step 7f; Sjims, 2026-12-12)
 
+**The detailed design, after three review rounds, is [removal.md](removal.md)** (2026-12-18); where the two differ,
+removal.md wins. The text below is the summary as first planned.
+
 Admins remove a mod the way they always have: take it out of the folder and start the server. Weld turns the start
 check's hard stop into a question, and does the removal properly when the answer is yes. This replaces the planned
 `remove-mod` command.

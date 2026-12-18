@@ -47,7 +47,8 @@ const USAGE: &str = "usage: weld <server> [patch [--full] | cargo <args> | test 
     --full     every pass, upstream again too
   fetch        check out the server at the commit weld.toml pins (cloning it if needed)
   world check <saves folder>
-               weave, build the server, and list every saved chunk that wouldn't load
+               weave, build the server, and list every saved chunk that wouldn't load, and where
+               content this server no longer has (a removed mod's) is saved
   world discard-chunk <world folder> <x> <z>
                back up the chunk's region file, then delete the chunk so it's generated again
                (stop the server first)

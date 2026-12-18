@@ -6,7 +6,7 @@
 //! loads, the registry is compared with it, and the start stops cleanly on anything the save could
 //! contain that this server no longer has. The list is written only after the check passes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,6 +38,10 @@ pub struct ModContent {
     pub blocks: BTreeMap<String, BlockContent>,
     #[serde(default)]
     pub items: BTreeMap<String, ItemContent>,
+    /// Folders still holding this mod's removed content that couldn't be converted (a damaged region; removal.md
+    /// §1). Its names stay listed until a removal converts them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<String>,
 }
 
 /// A block: its properties (name → every value) and its look-alike.
@@ -52,6 +56,61 @@ pub struct BlockContent {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemContent {
     pub looks_like: String,
+}
+
+/// What a removal would take out of a world: per mod, the blocks and items this server no longer has.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Removed {
+    pub mods: BTreeMap<String, RemovedMod>,
+}
+
+/// One mod's removed content.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RemovedMod {
+    pub version: String,
+    /// The whole mod is gone (not installed), rather than some of its content.
+    pub missing: bool,
+    pub blocks: BTreeSet<String>,
+    pub items: BTreeSet<String>,
+    /// The content list's pending folders for this mod (removal.md §1).
+    pub pending: Vec<String>,
+}
+
+impl Removed {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.mods.is_empty()
+    }
+
+    /// Every removed block key.
+    pub fn blocks(&self) -> impl Iterator<Item = &str> {
+        self.mods.values().flat_map(|m| m.blocks.iter().map(String::as_str))
+    }
+
+    /// Every removed item key.
+    pub fn items(&self) -> impl Iterator<Item = &str> {
+        self.mods.values().flat_map(|m| m.items.iter().map(String::as_str))
+    }
+
+    /// One line per removed mod or piece of content, as the start check has always said them.
+    #[must_use]
+    pub fn messages(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (id, m) in &self.mods {
+            if m.missing {
+                let version = if m.version.is_empty() { String::new() } else { format!(" {}", m.version) };
+                out.push(format!(
+                    "mod `{id}`{version} was removed, but this world was played with it ({} block(s), {} item(s))",
+                    m.blocks.len(),
+                    m.items.len()
+                ));
+                continue;
+            }
+            out.extend(m.blocks.iter().map(|k| format!("block `{k}` (mod `{id}`) was removed")));
+            out.extend(m.items.iter().map(|k| format!("item `{k}` (mod `{id}`) was removed")));
+        }
+        out
+    }
 }
 
 /// The list's entry for a mod, made with its version if it's new.
@@ -101,29 +160,76 @@ impl ContentList {
             }
             o.blocks.extend(m.blocks.iter().map(|(k, v)| (k.clone(), v.clone())));
             o.items.extend(m.items.iter().map(|(k, v)| (k.clone(), v.clone())));
+            // a pending removal whose names are all registered again is over (removal.md §1)
+            if o.blocks.keys().all(|k| m.blocks.contains_key(k)) && o.items.keys().all(|k| m.items.contains_key(k)) {
+                o.pending.clear();
+            }
         }
         out
+    }
+
+    /// After a removal (removal.md §6.5): its names leave the list, a missing mod's entry with them. When some
+    /// folders still hold them (`pending`), the names stay, with those folders noted.
+    pub fn drop_removed(&mut self, removed: &[super::swap::MarkMod], pending: &[String]) {
+        for m in removed {
+            let Some(entry) = self.mods.get_mut(&m.id) else { continue };
+            if !pending.is_empty() {
+                for folder in pending {
+                    if !entry.pending.contains(folder) {
+                        entry.pending.push(folder.clone());
+                    }
+                }
+                continue;
+            }
+            if m.missing {
+                self.mods.remove(&m.id);
+                continue;
+            }
+            for b in &m.blocks {
+                entry.blocks.remove(b);
+            }
+            for i in &m.items {
+                entry.items.remove(i);
+            }
+            entry.pending.clear();
+        }
     }
 
     /// What the save has (`self`) that this server (`now`) can't load, after `migrations` (renamed
     /// blocks, added properties with a default). Empty means the start may go on.
     #[must_use]
     pub fn problems(&self, now: &Self, migrations: &Migrations) -> Vec<String> {
+        let (removed, mut out) = self.split(now, migrations);
+        out.splice(0..0, removed.messages());
+        out
+    }
+
+    /// The problems, split (design, removal.md §1): what a removal can take out of the world (blocks and items
+    /// this server no longer has), and the rest (lost properties or values, an added property without a
+    /// default), which no removal fixes.
+    #[must_use]
+    pub fn split(&self, now: &Self, migrations: &Migrations) -> (Removed, Vec<String>) {
+        let mut removed = Removed::default();
         let mut out = Vec::new();
         for (id, saved) in &self.mods {
             let Some(current) = now.mods.get(id) else {
-                let version = if saved.version.is_empty() { String::new() } else { format!(" {}", saved.version) };
-                out.push(format!(
-                    "mod `{id}`{version} was removed, but this world was played with it ({} block(s), {} item(s))",
-                    saved.blocks.len(),
-                    saved.items.len()
-                ));
+                removed.mods.insert(
+                    id.clone(),
+                    RemovedMod {
+                        version: saved.version.clone(),
+                        missing: true,
+                        blocks: saved.blocks.keys().cloned().collect(),
+                        items: saved.items.keys().cloned().collect(),
+                        pending: saved.pending.clone(),
+                    },
+                );
                 continue;
             };
+            let mut gone = RemovedMod { version: saved.version.clone(), pending: saved.pending.clone(), ..RemovedMod::default() };
             for (key, block) in &saved.blocks {
                 let now_key = key.parse().map(|k: Identifier| migrations.renamed(&k).to_string()).unwrap_or_else(|_| key.clone());
                 let Some(now_block) = current.blocks.get(&now_key) else {
-                    out.push(format!("block `{key}` (mod `{id}`) was removed"));
+                    gone.blocks.insert(key.clone());
                     continue;
                 };
                 let defaults: Vec<String> = now_key
@@ -150,11 +256,12 @@ impl ContentList {
                     ));
                 }
             }
-            for key in saved.items.keys().filter(|k| !current.items.contains_key(*k)) {
-                out.push(format!("item `{key}` (mod `{id}`) was removed"));
+            gone.items.extend(saved.items.keys().filter(|k| !current.items.contains_key(*k)).cloned());
+            if !gone.blocks.is_empty() || !gone.items.is_empty() {
+                removed.mods.insert(id.clone(), gone);
             }
         }
-        out
+        (removed, out)
     }
 
     /// Reads the list; a missing file is an empty list.
@@ -173,9 +280,25 @@ impl ContentList {
              # you know the world has none of an entry's content left (back the save up first).\n\n{}",
             toml::to_string_pretty(self).map_err(|e| e.to_string())?
         );
-        let tmp = path.with_extension("toml.tmp");
-        fs::write(&tmp, text).and_then(|()| fs::rename(&tmp, path)).map_err(|e| format!("can't write {}: {e}", path.display()))
+        // synced, then renamed (removal.md §6: a crash leaves the old list or the new one)
+        super::swap::write_atomic(path, text.as_bytes()).map_err(|e| format!("can't write {}: {e}", path.display()))
     }
+}
+
+/// The start's message when the world can't be loaded with these mods.
+#[must_use]
+pub fn stop_message(problems: &[String], path: &Path) -> String {
+    let mut message = String::from("Weld: this world can't be loaded with these mods:\n");
+    for p in problems {
+        let _ = writeln!(message, "  - {p}");
+    }
+    let _ = write!(
+        message,
+        "Re-add what's missing. A lost property or value can't be removed from a world; a missing mod's blocks and \
+         items can, at the start (missing_mods in config/weld/weld_api.toml). The list is {}.",
+        path.display()
+    );
+    message
 }
 
 /// Compares the save at `save_root` with this server's content; on success, writes the updated list.
@@ -185,17 +308,7 @@ pub fn check(save_root: &Path, registered: &Registered, versions: &[(&str, &str)
     let now = ContentList::current(registered, versions);
     let problems = saved.problems(&now, &registered.migrations);
     if !problems.is_empty() {
-        let mut message = String::from("Weld: this world can't be loaded with these mods:\n");
-        for p in &problems {
-            let _ = writeln!(message, "  - {p}");
-        }
-        let _ = write!(
-            message,
-            "Re-add what's missing. If the world has none of it left, remove its entry from {} (back the save up \
-             first); a `weld steel world remove-mod` command that converts it safely is planned.",
-            path.display()
-        );
-        return Err(message);
+        return Err(stop_message(&problems, &path));
     }
     let merged = saved.union(&now);
     if merged != saved {
@@ -240,6 +353,28 @@ mod tests {
         assert_eq!(ContentList::read(&path).unwrap(), list);
         assert_eq!(ContentList::read(&dir.join("missing.toml")).unwrap(), ContentList::default());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// removal.md §1: only missing blocks and items can be removed from a world; a lost property can't.
+    #[test]
+    fn the_problems_split_into_removable_and_not() {
+        let saved = gems(&[("lit", &["true", "false"])]);
+        let (removed, other) = saved.split(&ContentList::default(), &Migrations::default());
+        assert!(other.is_empty());
+        let m = &removed.mods["gems"];
+        assert!(m.missing);
+        assert_eq!((removed.blocks().collect::<Vec<_>>(), removed.items().collect::<Vec<_>>()), (vec!["gems:ruby_ore"], vec!["gems:ruby"]));
+
+        let mut no_item = saved.clone();
+        no_item.mods.get_mut("gems").unwrap().items.clear();
+        let (removed, other) = saved.split(&no_item, &Migrations::default());
+        assert!(other.is_empty() && !removed.mods["gems"].missing);
+        assert_eq!(removed.items().collect::<Vec<_>>(), ["gems:ruby"]);
+        assert_eq!(removed.blocks().count(), 0);
+
+        let (removed, other) = saved.split(&gems(&[("lit", &["true"])]), &Migrations::default());
+        assert!(removed.is_empty(), "a lost value isn't a removal");
+        assert_eq!(other.len(), 1);
     }
 
     #[test]

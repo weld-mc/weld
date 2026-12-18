@@ -53,6 +53,9 @@ pub struct Settings {
     /// Over the budget this many ticks in a row: a failure.
     #[serde(default = "default_over_budget_ticks")]
     pub over_budget_ticks: u32,
+    /// What the start does when the world has content this server no longer has (see `question`).
+    #[serde(default)]
+    pub missing_mods: super::question::MissingMods,
 }
 
 const fn default_tick_budget_ms() -> u64 {
@@ -249,7 +252,7 @@ mod tests {
 
     #[test]
     fn the_install_message_names_the_link() {
-        let s = Settings { require_companion: true, install_message: "Get it at {link}".into(), install_link: "https://x".into(), on_mod_failure: super::super::hooks::OnFailure::Stop, tick_budget_ms: 20, tick_limit_ms: 1000, over_budget_ticks: 100 };
+        let s = Settings { missing_mods: super::super::question::MissingMods::Ask, require_companion: true, install_message: "Get it at {link}".into(), install_link: "https://x".into(), on_mod_failure: super::super::hooks::OnFailure::Stop, tick_budget_ms: 20, tick_limit_ms: 1000, over_budget_ticks: 100 };
         assert_eq!(install_message(&s), "Get it at https://x");
     }
 }

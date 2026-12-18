@@ -260,6 +260,19 @@ pub struct Widen {
     pub file: String,
     /// `item`, `Type::field` or `Type::method`.
     pub target: String,
+    /// How far: `pub` (the default) or `crate` (`pub(crate)`: enough for a mod woven into the same crate, and
+    /// a server's missing-docs lint doesn't ask for docs on it).
+    #[serde(default)]
+    pub visibility: WidenTo,
+}
+
+/// See `Widen::visibility`.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WidenTo {
+    #[default]
+    Pub,
+    Crate,
 }
 
 /// Derive more traits on a server struct or enum.

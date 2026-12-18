@@ -59,6 +59,11 @@ pub mod load;
 pub mod loot;
 pub mod migrate;
 pub mod package;
+pub mod convert;
+pub mod question;
+pub use question::{capture_cancel, console_line, console_reader};
+pub mod removal;
+pub mod swap;
 pub mod world;
 pub mod writes;
 
@@ -1019,19 +1024,29 @@ fn make_all<E: Copy, B>(pending: Vec<(&'static str, E, Box<dyn FnOnce(E) -> B + 
 /// start check.
 pub fn capture_save_root(worlds: &crate::config::ResolvedWorldsConfig) -> &crate::config::ResolvedWorldsConfig {
     *lock(&content::SAVE_ROOT) = Some(worlds.save_path.clone());
+    question::capture_worlds(worlds);
     worlds
 }
 
 /// Hook (`after` the same call): the start check. Before any world loads, compares the save's content
 /// list with this server's content, and turns the result into SteelMC's own clean start error on any
 /// problem.
-pub fn start_check<T>(result: &mut Result<T, String>) {
+pub fn start_check(
+    result: &mut Result<rustc_hash::FxHashMap<steel_utils::Identifier, crate::chunk_saver::registry::WorldStorageOutput>, String>,
+) {
     if result.is_err() {
         return;
     }
     let Some(root) = lock(&content::SAVE_ROOT).take() else { return };
+    // The save's lock comes first, for the server's life (removal.md §1): a second server on this save stops.
+    if let Err(message) = swap::hold(&root) {
+        *result = Err(message);
+        return;
+    }
+    let Ok(outputs) = result.as_ref() else { return };
     let outcome = match registered() {
-        Some(registered) => content::check(&root, registered, &registered.versions()),
+        // the whole removal path (resume, the question, the removal), then the content list (see `question`)
+        Some(registered) => question::start_server(&root, outputs, registered),
         None => Err("Weld: the registry wasn't built through Weld's hook, so the start check can't run".to_owned()),
     };
     match outcome {

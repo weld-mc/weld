@@ -7,7 +7,8 @@
 //! SteelMC's `steel_main` runs the tool and exits before any config or world loads.
 //!
 //! ```text
-//! weld steel world check <saves folder>                        list every chunk that wouldn't load
+//! weld steel world check <saves folder>                        list every chunk that wouldn't load, and where
+//!                                                               content this server no longer has is saved
 //! weld steel world discard-chunk <world folder> <x> <z>        back up its region file, then delete the chunk
 //! weld steel world content <file>                              write the content bundle Weld Client installs
 //! ```
@@ -23,6 +24,8 @@ use std::sync::Weak;
 use steel_registry::{REGISTRY, RegistryExt as _};
 use steel_utils::{ChunkPos, Identifier};
 
+use super::content::{ContentList, Removed};
+use super::removal::{self, FileKind, Names, Scan};
 use crate::bootstrap::init_globals;
 use crate::chunk_saver::{
     CHUNK_TABLE_SIZE, ChunkEntry, ChunkStorage, FILE_HEADER_SIZE, PersistentChunk, REGION_MAGIC, REGION_SIZE,
@@ -60,13 +63,20 @@ fn tool(args: &[String]) -> io::Result<i32> {
     match args {
         [cmd, saves] if cmd == "check" => {
             init_globals();
-            let (checked, found) = check_saves(Path::new(saves))?;
+            let saves = Path::new(saves);
+            let _lock = super::swap::lock(saves).map_err(io::Error::other)?;
+            let (checked, found) = check_saves(saves)?;
             print!("{}", report(checked, &found));
-            Ok(i32::from(!found.is_empty()))
+            let removed = removed_content(saves)?;
+            print!("{}", removal_report(&removed));
+            Ok(i32::from(!found.is_empty() || !removed.0.is_empty() || !removed.1.is_empty()))
         }
         [cmd, world, x, z] if cmd == "discard-chunk" => {
             let parse = |s: &String| s.parse::<i32>().map_err(|_| usage());
             let pos = ChunkPos::new(parse(x)?, parse(z)?);
+            // `<save root>/<domain>/worlds/<name>`: the save's lock, as the server takes it
+            let root = Path::new(world).ancestors().nth(3).ok_or_else(usage)?;
+            let _lock = super::swap::lock(root).map_err(io::Error::other)?;
             let backup = discard_chunk(Path::new(world), pos)?;
             println!(
                 "Deleted chunk ({}, {}); it will be generated again. The region file was backed up to {}",
@@ -91,6 +101,66 @@ fn tool(args: &[String]) -> io::Result<i32> {
         }
         _ => Err(usage()),
     }
+}
+
+/// What the save's content list has that this server doesn't (design, removal.md §1): the removable part,
+/// scanned (where it is in the world), and what no removal fixes.
+fn removed_content(saves: &Path) -> io::Result<(Removed, Vec<String>, Option<Scan>)> {
+    let registered = super::registered().ok_or_else(|| io::Error::other("the registry wasn't built"))?;
+    let saved = ContentList::read(&saves.join(super::content::FILE)).map_err(io::Error::other)?;
+    let now = ContentList::current(registered, &registered.versions());
+    let (removed, other) = saved.split(&now, &registered.migrations);
+    // Non-removable problems first (removal.md §1): no point saying where content is that can't be removed.
+    let scan = if removed.is_empty() || !other.is_empty() {
+        None
+    } else {
+        Some(removal::scan(saves, &removal::default_region_dirs(saves)?, &Names::of(&removed))?)
+    };
+    Ok((removed, other, scan))
+}
+
+/// The part of `check`'s report about removed content.
+#[must_use]
+pub fn removal_report((removed, other, scan): &(Removed, Vec<String>, Option<Scan>)) -> String {
+    let mut out = String::new();
+    if !other.is_empty() {
+        let _ = writeln!(out, "This server can't load the world, and no removal fixes it:");
+        for p in other {
+            let _ = writeln!(out, "  - {p}");
+        }
+    }
+    if removed.is_empty() {
+        return out;
+    }
+    let _ = writeln!(out, "This world has content this server doesn't have any more:");
+    for line in removed.messages() {
+        let _ = writeln!(out, "  - {line}");
+    }
+    let Some(scan) = scan else { return out };
+    for a in &scan.affected {
+        let names: Vec<String> = a.found.iter().map(|(n, c)| format!("{n} x{c}")).collect();
+        let chunks = if a.chunks > 0 { format!(" ({} chunk(s))", a.chunks) } else { String::new() };
+        let _ = writeln!(out, "  {}{chunks}: {}", a.path.display(), names.join(", "));
+    }
+    for (file, names) in &scan.mentions {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let _ = writeln!(out, "  also named in {} (not changed by a removal): {}", file.display(), names.join(", "));
+    }
+    for (file, why) in &scan.skipped {
+        let _ = writeln!(out, "  skipped {}: {why}", file.display());
+    }
+    for name in &scan.other_unknown {
+        let _ = writeln!(out, "  also unknown, but not in the content list (left alone): {name}");
+    }
+    let regions = scan.affected.iter().filter(|a| a.kind == FileKind::Region).count();
+    let _ = writeln!(
+        out,
+        "Found in {} file(s) ({regions} region file(s)); scanned {} chunk(s) and {} player file(s).",
+        scan.affected.len(),
+        scan.chunks,
+        scan.player_files
+    );
+    out
 }
 
 /// The report `check` prints: one line per chunk, then a summary.
@@ -223,9 +293,9 @@ pub fn discard_chunk(world: &Path, pos: ChunkPos) -> io::Result<PathBuf> {
     fs::copy(&file, &backup)?;
     header.entries[index] = ChunkEntry::empty();
     bytes[FILE_HEADER_SIZE..FILE_HEADER_SIZE + CHUNK_TABLE_SIZE].copy_from_slice(&header.to_bytes());
-    let temp = file.with_extension("srg.weld-tmp");
-    fs::write(&temp, &bytes)?;
-    fs::rename(&temp, &file)?;
+    super::swap::sync_file(&backup)?;
+    // synced, then renamed (removal.md §6)
+    super::swap::write_atomic(&file, &bytes)?;
     Ok(backup)
 }
 

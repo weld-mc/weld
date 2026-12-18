@@ -16,6 +16,8 @@ wasmtime-wasi = "51"
 zip = { version = "9.4.0", default-features = false, features = ["deflate"] }
 # The byte buffers wasmtime-wasi's streams take (already in SteelMC's tree through it): a mod's output to the log.
 bytes = "1"
+# Free disk space per volume, for removing mod content safely (removal.md §4): a well-known fork of fs2.
+fs4 = "0.13"
 
 # Code every crate's hooks can reach: steel-utils is the lowest crate, below steel-registry and steel-core.
 [[insert]]
@@ -424,3 +426,103 @@ file = "steel-flint/src/convert.rs"
 target = "state_id_to_block"
 at = "replace"
 hook = "steel_flint::weld::state_id_to_block"
+
+# Removing mods from a world (design, removal.md): the scan and the conversion read and write player files,
+# whose types SteelMC keeps private to its storage module.
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "PlayerDataFile"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "PlayerDataFile::inventory"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "PlayerDataFile::ender_items"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "PlayerDataFile::root_vehicle"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "PlayerDataFile::ender_pearls"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "SlotFile"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "SlotFile::slot"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "SlotFile::item_nbt"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "RootVehicleFile"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "RootVehicleFile::entity"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "EnderPearlFile"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "EnderPearlFile::entity"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "decode_player_file"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "encode_player_file"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "PlayerDataFile::from_persistent"
+[[widen]]
+file = "steel-core/src/chunk_saver/storage/entities.rs"
+visibility = "crate"
+target = "ChunkStorage::persistent_to_block_entity_at"
+[[widen]]
+file = "steel-core/src/chunk_saver/storage/entities.rs"
+visibility = "crate"
+target = "ChunkStorage::persistent_to_entity_at_level"
+
+# ---- Removing mod content at the start (design, removal.md §3): the console's answer, its end, Ctrl-C ----
+
+# While a question is open, a typed line is its answer (nothing else sees it).
+[[inject]]
+file = "steel/src/logger/input.rs"
+target = "dispatch_command"
+at = "head"
+hook = "console_line"
+
+# The plain console's reader: when its input ends, nobody can answer.
+[[inject]]
+file = "steel/src/logger/input.rs"
+target = "CommandLogger::plain_input_main"
+at = "arg"
+call = "spawn_blocking"
+arg = 0
+count = 1
+hook = "console_reader"
+
+# The server's cancel token (Ctrl-C), so a wait for an answer ends with it.
+[[inject]]
+file = "steel-core/src/server/mod.rs"
+target = "Server::new_with_commands"
+at = "arg"
+call = "start"
+arg = 0
+count = 1
+hook = "capture_cancel"

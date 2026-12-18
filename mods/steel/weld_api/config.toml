@@ -23,3 +23,12 @@ tick_budget_ms = 20
 tick_limit_ms = 1000
 # Over tick_budget_ms this many ticks in a row: a failure (100 ticks is 5 seconds).
 over_budget_ticks = 100
+
+# When the world has blocks or items this server doesn't have any more (a mod was removed, or no longer makes
+# something), at the start:
+# "ask": scan the world, say where it is, and ask on the console (yes removes it, no stops; the default).
+# "remove": scan and remove it without asking (for a server with no one at the console).
+# "stop": stop the start; the world isn't touched.
+# Removing makes its blocks air and its items disappear, only in the files that hold them, after backing those
+# files up to the `backups` folder next to the save. A lost block property can't be removed: that always stops.
+missing_mods = "ask"

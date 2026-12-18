@@ -115,6 +115,7 @@ default = "0"                # optional; Default::default() otherwise (must be c
 [[widen]]                    # make something private public (like Fabric's access wideners)
 file = "steel-core/src/player/food_data.rs"
 target = "FoodData::add"     # an item, Type::field or Type::method
+visibility = "crate"         # optional: pub(crate) instead of pub (enough for a mod in the same crate)
 
 [[derive]]
 file = "steel-core/src/player/food_data.rs"
