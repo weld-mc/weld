@@ -82,6 +82,37 @@ pub fn register(reg: &mut Registrar) {
         })
         .register();
     reg.block_item(chain);
+
+    // Game events (step 7b). Glowstone and oak signs can't be broken (a kept sign keeps its text); a broken sea lantern leaves extra glowstone dust (an
+    // after event changing the world); placing one is noted; joining gives a loaf of bread (it must stay in the
+    // inventory); leaving leaves a little dust where the player stood.
+    reg.on_block_break(|ev| {
+        let state = ev.state();
+        if ["minecraft:glowstone", "minecraft:oak_sign", "minecraft:oak_wall_sign"].iter().any(|b| state.is(b)) {
+            ev.tell_player(&format!("hello_wasm keeps the {}.", state.block().trim_start_matches("minecraft:").replace('_', " ")));
+            Verdict::Cancel
+        } else {
+            Verdict::Allow
+        }
+    });
+    reg.on_block_broken(|ev| {
+        if ev.state().is("minecraft:sea_lantern") {
+            ev.world().drop_items(ev.pos(), [("minecraft:glowstone_dust", 2)]);
+        }
+    });
+    reg.on_block_placed(|ev| {
+        if ev.state().is("minecraft:sea_lantern") {
+            let p = ev.pos();
+            ev.tell_player(&format!("A sea lantern at {} {} {}.", p.x, p.y, p.z));
+        }
+    });
+    reg.on_player_joined(|ev| {
+        ev.tell_player(&format!("Welcome, {}! hello_wasm gives you a loaf of bread.", ev.player_name()));
+        ev.give("minecraft:bread", 1);
+    });
+    reg.on_player_left(|ev| {
+        ev.world().drop_items(ev.pos(), [("minecraft:glowstone_dust", 1)]);
+    });
 }
 
 fn is_lit(state: &State) -> bool {

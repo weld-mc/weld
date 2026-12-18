@@ -53,6 +53,8 @@ thread_local! {
     /// The open queue (`Some` only during a call that may write), and whether it overflowed.
     static QUEUE: RefCell<Option<Vec<Write>>> = const { RefCell::new(None) };
     static OVERFLOW: Cell<bool> = const { Cell::new(false) };
+    /// The open call's cap: `MAX_WRITES`, or that per entry for a batch of random ticks.
+    static CAP: Cell<usize> = const { Cell::new(MAX_WRITES) };
     /// SteelMC's remaining update limit for each `set_block` running on this thread, innermost last. Empty
     /// outside any: a tick, a join, an event after the action.
     static LIMITS: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
@@ -65,7 +67,7 @@ thread_local! {
 pub(crate) fn queue(world: &Arc<World>, change: Change) {
     QUEUE.with_borrow_mut(|q| {
         if let Some(q) = q {
-            if q.len() >= MAX_WRITES {
+            if q.len() >= CAP.with(Cell::get) {
                 OVERFLOW.with(|o| o.set(true));
             } else {
                 q.push(Write { world: Arc::clone(world), change });
@@ -74,17 +76,18 @@ pub(crate) fn queue(world: &Arc<World>, change: Change) {
     });
 }
 
-/// Opens the queue for a call (`hooks::ModRef::enter_writing`).
-pub(crate) fn open() {
+/// Opens the queue for a call (`hooks::ModRef::enter_writing`) that may queue up to `cap` changes.
+pub(crate) fn open(cap: usize) {
     QUEUE.with_borrow_mut(|q| *q = Some(Vec::new()));
     OVERFLOW.with(|o| o.set(false));
+    CAP.with(|c| c.set(cap));
 }
 
 /// Closes the queue after a call: its changes, or why the call failed.
 pub(crate) fn close() -> Result<Writes, String> {
     let list = QUEUE.with_borrow_mut(Option::take).unwrap_or_default();
     if OVERFLOW.with(|o| o.replace(false)) {
-        return Err(format!("it queued more than {MAX_WRITES} world changes in one call"));
+        return Err(format!("it queued more than {} world changes in one call", CAP.with(Cell::get)));
     }
     Ok(Writes(list))
 }

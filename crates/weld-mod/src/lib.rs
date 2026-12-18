@@ -38,8 +38,208 @@ use bindings::weld::api::{hooks as host_hooks, log as host_log, loot as wire, re
 #[path = "../../../mods/steel/weld_api/src/loot_model.rs"]
 pub mod loot;
 
+/// Game events: a player breaking and placing blocks, joining and leaving (`Registrar::on_block_break` and the
+/// others; the same as woven mods' `weld_api::events`).
+pub mod events {
+    use std::cell::RefCell;
+
+    use super::hooks::{Held, Pos, State, World, pos};
+    use super::host_hooks as host;
+
+    /// A before event's answer.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Verdict {
+        /// Let it happen (and ask the next mod).
+        Allow,
+        /// Stop it; later mods aren't asked.
+        Cancel,
+    }
+
+    macro_rules! player {
+        () => {
+            /// The player's name.
+            #[must_use]
+            pub fn player_name(&self) -> String {
+                self.0.player_name()
+            }
+            /// The player's id (a UUID).
+            #[must_use]
+            pub fn player_id(&self) -> String {
+                self.0.player_id()
+            }
+            /// Where it happens.
+            #[must_use]
+            pub fn pos(&self) -> Pos {
+                pos(self.0.pos())
+            }
+        };
+    }
+
+    /// What `on_block_break` handlers get: the block a player is about to break.
+    pub struct BreakEvent<'a>(&'a host::BreakEvent);
+    impl BreakEvent<'_> {
+        player!();
+        /// The block.
+        #[must_use]
+        pub fn state(&self) -> State {
+            State(self.0.state())
+        }
+        /// What's in the player's main hand.
+        #[must_use]
+        pub fn tool(&self) -> Held {
+            Held(self.0.tool())
+        }
+        /// Sends the player a chat message.
+        pub fn tell_player(&self, message: &str) {
+            self.0.tell_player(message);
+        }
+    }
+
+    /// What `on_block_broken` handlers get: a block a player broke (its loot comes right after).
+    pub struct BrokenEvent<'a>(&'a host::BrokenEvent);
+    impl BrokenEvent<'_> {
+        player!();
+        /// The block that was broken.
+        #[must_use]
+        pub fn state(&self) -> State {
+            State(self.0.state())
+        }
+        /// What's in the player's main hand.
+        #[must_use]
+        pub fn tool(&self) -> Held {
+            Held(self.0.tool())
+        }
+        /// Sends the player a chat message.
+        pub fn tell_player(&self, message: &str) {
+            self.0.tell_player(message);
+        }
+        /// The world, to change it (applied when the handler returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+    }
+
+    /// What `on_block_placed` handlers get: a block a player placed.
+    pub struct PlacedEvent<'a>(&'a host::PlacedEvent);
+    impl PlacedEvent<'_> {
+        player!();
+        /// The block as placed.
+        #[must_use]
+        pub fn state(&self) -> State {
+            State(self.0.state())
+        }
+        /// Sends the player a chat message.
+        pub fn tell_player(&self, message: &str) {
+            self.0.tell_player(message);
+        }
+        /// The world, to change it (applied when the handler returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+    }
+
+    /// What `on_player_joined` handlers get: a player who is now fully in the world.
+    pub struct JoinedEvent<'a>(&'a host::JoinedEvent);
+    impl JoinedEvent<'_> {
+        player!();
+        /// Sends the player a chat message.
+        pub fn tell_player(&self, message: &str) {
+            self.0.tell_player(message);
+        }
+        /// Gives the player `count` of an item; what doesn't fit drops at their feet.
+        pub fn give(&self, item: &str, count: i32) {
+            self.0.give(item, count);
+        }
+        /// The player's world, to change it (applied when the handler returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+    }
+
+    /// What `on_player_left` handlers get: a player leaving (only world changes count).
+    pub struct LeftEvent<'a>(&'a host::LeftEvent);
+    impl LeftEvent<'_> {
+        player!();
+        /// The player's world, to change it (applied when the handler returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+    }
+
+    type BreakHandler = Box<dyn Fn(&BreakEvent<'_>) -> Verdict + Send + Sync>;
+    type BrokenHandler = Box<dyn Fn(&BrokenEvent<'_>) + Send + Sync>;
+    type PlacedHandler = Box<dyn Fn(&PlacedEvent<'_>) + Send + Sync>;
+    type JoinedHandler = Box<dyn Fn(&JoinedEvent<'_>) + Send + Sync>;
+    type LeftHandler = Box<dyn Fn(&LeftEvent<'_>) + Send + Sync>;
+
+    thread_local! {
+        static BREAK: RefCell<Vec<BreakHandler>> = const { RefCell::new(Vec::new()) };
+        static BROKEN: RefCell<Vec<BrokenHandler>> = const { RefCell::new(Vec::new()) };
+        static PLACED: RefCell<Vec<PlacedHandler>> = const { RefCell::new(Vec::new()) };
+        static JOINED: RefCell<Vec<JoinedHandler>> = const { RefCell::new(Vec::new()) };
+        static LEFT: RefCell<Vec<LeftHandler>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn add<H>(list: &'static std::thread::LocalKey<RefCell<Vec<H>>>, handler: H) -> u32 {
+        list.with_borrow_mut(|v| {
+            v.push(handler);
+            u32::try_from(v.len() - 1).expect("fewer than 4 billion handlers")
+        })
+    }
+
+    fn run<H, R>(list: &'static std::thread::LocalKey<RefCell<Vec<H>>>, n: u32, what: &str, f: impl FnOnce(&H) -> R) -> R {
+        let ran = list.with_borrow(|v| v.get(n as usize).map(f));
+        ran.unwrap_or_else(|| panic!("the server asked for {what} handler {n}, which this mod never registered"))
+    }
+
+    pub(super) fn add_break(h: BreakHandler) -> u32 {
+        add(&BREAK, h)
+    }
+    pub(super) fn add_broken(h: BrokenHandler) -> u32 {
+        add(&BROKEN, h)
+    }
+    pub(super) fn add_placed(h: PlacedHandler) -> u32 {
+        add(&PLACED, h)
+    }
+    pub(super) fn add_joined(h: JoinedHandler) -> u32 {
+        add(&JOINED, h)
+    }
+    pub(super) fn add_left(h: LeftHandler) -> u32 {
+        add(&LEFT, h)
+    }
+
+    #[doc(hidden)]
+    pub fn __call_block_break(n: u32, ev: &host::BreakEvent) -> host::Verdict {
+        match run(&BREAK, n, "block break", |h| h(&BreakEvent(ev))) {
+            Verdict::Allow => host::Verdict::Allow,
+            Verdict::Cancel => host::Verdict::Cancel,
+        }
+    }
+    #[doc(hidden)]
+    pub fn __call_block_broken(n: u32, ev: &host::BrokenEvent) {
+        run(&BROKEN, n, "block broken", |h| h(&BrokenEvent(ev)));
+    }
+    #[doc(hidden)]
+    pub fn __call_block_placed(n: u32, ev: &host::PlacedEvent) {
+        run(&PLACED, n, "block placed", |h| h(&PlacedEvent(ev)));
+    }
+    #[doc(hidden)]
+    pub fn __call_player_joined(n: u32, ev: &host::JoinedEvent) {
+        run(&JOINED, n, "player joined", |h| h(&JoinedEvent(ev)));
+    }
+    #[doc(hidden)]
+    pub fn __call_player_left(n: u32, ev: &host::LeftEvent) {
+        run(&LEFT, n, "player left", |h| h(&LeftEvent(ev)));
+    }
+}
+
 /// The names a mod uses (the conditions are in `loot`: `use weld_mod::loot::*;`).
 pub mod prelude {
+    pub use super::events::Verdict;
     pub use super::hooks::{Drops, Pos, State, Used};
     pub use super::loot::{Loot, Tier, Tool};
     pub use super::state::ModState;
@@ -109,7 +309,7 @@ pub mod hooks {
     }
 
     /// An item stack a hook looks at.
-    pub struct Held(host::HeldItem);
+    pub struct Held(pub(crate) host::HeldItem);
 
     impl Held {
         /// The item's key, as "minecraft:stick"; "minecraft:air" for an empty hand.
@@ -145,7 +345,7 @@ pub mod hooks {
     }
 
     /// A block state a hook looks at.
-    pub struct State(host::BlockState);
+    pub struct State(pub(crate) host::BlockState);
 
     impl State {
         /// A block's default state: `State::of("minecraft:redstone_lamp")`. `None` if there's no such block.
@@ -178,7 +378,7 @@ pub mod hooks {
 
     /// The world as a hook that may change it sees it (`ctx.world()`). Reads are immediate; changes are
     /// applied once the hook returns, in order (so reads in the same call don't see them).
-    pub struct World(host::World);
+    pub struct World(pub(crate) host::World);
 
     impl World {
         /// The block at a position.
@@ -201,7 +401,7 @@ pub mod hooks {
         }
     }
 
-    const fn pos(p: host::Pos) -> Pos {
+    pub(crate) const fn pos(p: host::Pos) -> Pos {
         Pos { x: p.x, y: p.y, z: p.z }
     }
     const fn host_pos(p: Pos) -> host::Pos {
@@ -445,6 +645,17 @@ pub mod hooks {
         ran.unwrap_or_else(|| panic!("the server asked for tick hook {n} (random: {random}), which this mod never registered"));
     }
 
+    #[doc(hidden)]
+    pub fn __call_random_ticks(ticks: Vec<(u32, host::TickContext)>) {
+        RANDOM.with_borrow(|v| {
+            for (n, ctx) in ticks {
+                let hook = v.get(n as usize).unwrap_or_else(|| panic!("the server asked for random tick hook {n}, which this mod never registered"));
+                hook(&TickContext(&ctx));
+                // `ctx` drops here: the server gets it back.
+            }
+        });
+    }
+
     pub(super) fn add_used(hook: UsedHook) -> u32 {
         USED.with_borrow_mut(|v| {
             v.push(hook);
@@ -503,6 +714,27 @@ impl Registrar {
     pub fn owner(&self) -> &'static str {
         static OWNER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         OWNER.get_or_init(host::owner)
+    }
+
+    /// Runs before a player breaks a block: `Verdict::Cancel` stops it (see `events`).
+    pub fn on_block_break(&mut self, handler: impl Fn(&events::BreakEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        host::on_block_break(events::add_break(Box::new(handler)));
+    }
+    /// Runs after a player broke a block (its loot comes right after).
+    pub fn on_block_broken(&mut self, handler: impl Fn(&events::BrokenEvent<'_>) + Send + Sync + 'static) {
+        host::on_block_broken(events::add_broken(Box::new(handler)));
+    }
+    /// Runs after a player placed a block.
+    pub fn on_block_placed(&mut self, handler: impl Fn(&events::PlacedEvent<'_>) + Send + Sync + 'static) {
+        host::on_block_placed(events::add_placed(Box::new(handler)));
+    }
+    /// Runs once a player is fully in the world (items given stay).
+    pub fn on_player_joined(&mut self, handler: impl Fn(&events::JoinedEvent<'_>) + Send + Sync + 'static) {
+        host::on_player_joined(events::add_joined(Box::new(handler)));
+    }
+    /// Runs as a player leaves (only world changes count).
+    pub fn on_player_left(&mut self, handler: impl Fn(&events::LeftEvent<'_>) + Send + Sync + 'static) {
+        host::on_player_left(events::add_left(Box::new(handler)));
     }
 
     /// Starts a new block, `<mod id>:<name>`. Needs `copy_of`; finish with `register()`.
@@ -770,6 +1002,24 @@ macro_rules! export {
             }
             fn call_tick(hook: u32, random: bool, ctx: &$crate::bindings::weld::api::hooks::TickContext) {
                 $crate::hooks::__call_tick(hook, random, ctx)
+            }
+            fn call_random_ticks(ticks: ::std::vec::Vec<(u32, $crate::bindings::weld::api::hooks::TickContext)>) {
+                $crate::hooks::__call_random_ticks(ticks)
+            }
+            fn call_block_break(hook: u32, ev: &$crate::bindings::weld::api::hooks::BreakEvent) -> $crate::bindings::weld::api::hooks::Verdict {
+                $crate::events::__call_block_break(hook, ev)
+            }
+            fn call_block_broken(hook: u32, ev: &$crate::bindings::weld::api::hooks::BrokenEvent) {
+                $crate::events::__call_block_broken(hook, ev)
+            }
+            fn call_block_placed(hook: u32, ev: &$crate::bindings::weld::api::hooks::PlacedEvent) {
+                $crate::events::__call_block_placed(hook, ev)
+            }
+            fn call_player_joined(hook: u32, ev: &$crate::bindings::weld::api::hooks::JoinedEvent) {
+                $crate::events::__call_player_joined(hook, ev)
+            }
+            fn call_player_left(hook: u32, ev: &$crate::bindings::weld::api::hooks::LeftEvent) {
+                $crate::events::__call_player_left(hook, ev)
             }
         }
         $crate::bindings::__export_world!(__WeldMod with_types_in $crate::bindings);

@@ -1079,7 +1079,25 @@ on. Steps 1–3 don't change; they're server-side and needed either way.
    Fabric mods uses, checked against a list of those mods and their needs (made at the start of the step); each
    piece is added when the list reaches it. After step 8, since entities, block entities, creative tabs and
    particles need the client to know them. Pieces that need SteelMC first (a datapack loader, entities SteelMC
-   doesn't have yet) are listed as blocked upstream, not worked around. Phase 2 ends after step 9.
+   doesn't have yet) are listed as blocked upstream, not worked around.
+10. **Performance** (Sjims, 2026-12-13): the last step of Phase 2, on purpose: by then every hook exists, so one
+   optimisation can be applied everywhere it fits, and nothing is sped up that a later step would change again.
+   Performance is Weld's main selling point (it's why anyone runs a Rust server), so the step ends with numbers
+   anyone can check. **Backlog: every good performance idea goes here as soon as it comes up**, with where it came
+   from, so the step starts with a list:
+   - **Lock-free bookkeeping for woven mods** (7b): a woven mod's lock only guards its time accounting (it has no
+     instance); per-thread accounting would make three worlds cost what one does (empty native hook: 0.17 µs
+     alone, 0.59 µs with three worlds).
+   - **Skip the clock for tiny hooks** (7b): two clock readings per call for the per-tick time limit.
+   - **Fewer crossings in packages' hooks** (7b; events.md, "Batched random ticks"): positions and state numbers
+     sent as plain values, each state's properties cached in the package after the first ask, one world handle
+     per batch; for every reacting hook. About 1.2 µs a random tick today, a few tenths expected.
+   - **A cache for packages' machine code** (7a; later.md): today every package is compiled at each start.
+   - **Woven mods as their own crates** (7a; later.md): build time for big packs, parallel and incremental.
+   - **Measure, check, publish:** every Weld feature's cost measured and in the docs; a benchmark run in CI that
+     catches a slowdown; published numbers for plain SteelMC, SteelMC with Weld and no mods, and with typical
+     mods; a load test with bots, against Paper too.
+   Phase 2 ends after step 10.
 
 Also planned, outside the numbered steps (now in step 9): dimensions and biomes through `Registrar` (they're synced to clients at
 join, so they need no client code); a movement-settings check in `Registrar` (friction, speed and jump factors and

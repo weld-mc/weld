@@ -252,8 +252,8 @@ impl State {
 pub struct World<'a> {
     pub(super) world: &'a Arc<SteelWorld>,
     pub(super) owner: &'static str,
-    /// The hook's own block: what `schedule_tick` schedules.
-    pub(super) block: BlockRef,
+    /// The hook's own block: what `schedule_tick` schedules (`None` in events: the block at the position).
+    pub(super) block: Option<BlockRef>,
 }
 
 impl World<'_> {
@@ -269,9 +269,10 @@ impl World<'_> {
     }
 
     /// Asks for a scheduled tick of this hook's block at `pos` in `delay_ticks` ticks: its `on_scheduled_tick`
-    /// (and its base's tick) runs then, if the block is still there.
+    /// (and its base's tick) runs then, if the block is still there. In an event: of the block at `pos` now.
     pub fn schedule_tick(&self, pos: Pos, delay_ticks: i32) {
-        let change = super::writes::Change::Tick { pos: pos.into(), block: self.block, delay: delay_ticks.max(1) };
+        let block = self.block.unwrap_or_else(|| self.world.get_block_state(pos.into()).get_block());
+        let change = super::writes::Change::Tick { pos: pos.into(), block, delay: delay_ticks.max(1) };
         super::writes::queue(self.world, change);
     }
 
@@ -349,7 +350,7 @@ impl UseContext<'_> {
     /// The world, to change it (applied when the hook returns; after the base if it answers `Pass`).
     #[must_use]
     pub fn world(&self) -> World<'_> {
-        World { world: self.world, owner: self.owner, block: self.state.state.get_block() }
+        World { world: self.world, owner: self.owner, block: Some(self.state.state.get_block()) }
     }
 }
 
@@ -438,7 +439,7 @@ impl PlacedContext<'_> {
     /// The world, to change it (applied when the hook returns).
     #[must_use]
     pub fn world(&self) -> World<'_> {
-        World { world: self.world, owner: self.owner, block: self.state.state.get_block() }
+        World { world: self.world, owner: self.owner, block: Some(self.state.state.get_block()) }
     }
 }
 
@@ -479,7 +480,7 @@ impl NeighborContext<'_> {
     /// The world, to change it (applied when the hook returns).
     #[must_use]
     pub fn world(&self) -> World<'_> {
-        World { world: self.world, owner: self.owner, block: self.state.state.get_block() }
+        World { world: self.world, owner: self.owner, block: Some(self.state.state.get_block()) }
     }
 }
 
@@ -513,7 +514,7 @@ impl TickContext<'_> {
     /// The world, to change it (applied when the hook returns).
     #[must_use]
     pub fn world(&self) -> World<'_> {
-        World { world: self.world, owner: self.owner, block: self.state.state.get_block() }
+        World { world: self.world, owner: self.owner, block: Some(self.state.state.get_block()) }
     }
 }
 
@@ -662,6 +663,11 @@ impl BlockHooks {
     pub(crate) fn tick(&self, random: bool, state: BlockStateId, world: &Arc<SteelWorld>, pos: BlockPos) {
         let (hook, name) = if random { (&self.on.random_tick, "on_random_tick") } else { (&self.on.scheduled_tick, "on_scheduled_tick") };
         let Some(hook) = hook else { return };
+        // A package's random tick waits for the world tick's batch (`flush_random_ticks`): one call per mod.
+        if let (true, Hook::Wasm(n)) = (random, hook) {
+            RANDOM_TICKS.with_borrow_mut(|b| b.push(Picked { owner: self.owner, hook: *n, pos, state }));
+            return;
+        }
         let Some(now) = Self::still_there(state, world, pos) else { return };
         let ctx = TickContext { world, owner: self.owner.id(), pos: pos.into(), state: now };
         let wasm = move |live: Option<&mut super::package::Live>, n: u32, c: &TickContext<'_>| super::package::call_tick(live, random, n, c);
@@ -806,6 +812,50 @@ static MODS: OnceLock<Mutex<HashMap<&'static str, &'static ModEntry>>> = OnceLoc
 thread_local! {
     /// Set while this thread is inside a mod's hook (§5): no mod is called from there.
     static INSIDE_MOD: Cell<bool> = const { Cell::new(false) };
+    /// The packages' random ticks picked in this world tick, in order (a world ticks on its own thread).
+    static RANDOM_TICKS: std::cell::RefCell<Vec<Picked>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A random tick on a package's block, waiting for `flush_random_ticks`.
+struct Picked {
+    owner: ModRef,
+    hook: u32,
+    pos: BlockPos,
+    state: BlockStateId,
+}
+
+/// Runs the random ticks picked in this world tick on packages' blocks: one call per mod with its list, mods in
+/// the order of their first pick (events.md, "Batched random ticks"). A block changed since its pick is
+/// skipped; the rest see their state as it is now. Woven in before `ChunkMap::tick_game` sends the tick's
+/// changes to players, so the hooks' changes go out in the same tick.
+pub fn flush_random_ticks<S, R>(_map: S, world: &&Arc<SteelWorld>, _tick_count: &u64, _speed: &u32, _runs_normally: &bool) -> Option<R> {
+    run_random_ticks(world);
+    None
+}
+
+/// `flush_random_ticks`' work (also for tests, which tick no chunk map).
+pub(crate) fn run_random_ticks(world: &Arc<SteelWorld>) {
+    let mut picked = RANDOM_TICKS.with_borrow_mut(std::mem::take);
+    while let Some(first) = picked.first() {
+        let owner = first.owner;
+        let (mine, rest): (Vec<_>, Vec<_>) = picked.into_iter().partition(|p| std::ptr::eq(p.owner.0, owner.0));
+        picked = rest;
+        let ticks: Vec<_> = mine
+            .iter()
+            .filter_map(|p| {
+                let now = BlockHooks::still_there(p.state, world, p.pos)?;
+                Some((p.hook, TickContext { world, owner: owner.id(), pos: p.pos.into(), state: now }))
+            })
+            .collect();
+        if ticks.is_empty() {
+            continue;
+        }
+        let cap = super::writes::MAX_WRITES.saturating_mul(ticks.len());
+        let done = owner.enter_writing_up_to("on_random_tick", Limits::from_settings(), cap, |live| super::package::call_random_ticks(live, &ticks));
+        if let Some(((), writes)) = done {
+            writes.apply(owner);
+        }
+    }
 }
 
 /// Clears the marker when a call ends, even by a panic.
@@ -875,12 +925,23 @@ impl ModRef {
         limits: Limits,
         f: impl FnOnce(Option<&mut super::package::Live>) -> Result<R, String>,
     ) -> Option<(R, super::writes::Writes)> {
+        self.enter_writing_up_to(hook, limits, super::writes::MAX_WRITES, f)
+    }
+
+    /// `enter_writing` for a call that may queue up to `cap` changes (a batch of random ticks).
+    pub(crate) fn enter_writing_up_to<R>(
+        &self,
+        hook: &str,
+        limits: Limits,
+        cap: usize,
+        f: impl FnOnce(Option<&mut super::package::Live>) -> Result<R, String>,
+    ) -> Option<(R, super::writes::Writes)> {
         // Inside another hook `enter` refuses before anything runs; opening the queue then would drop the outer
         // call's changes.
         if INSIDE_MOD.with(Cell::get) {
             return self.enter(hook, limits, f).map(|r| (r, super::writes::Writes::default()));
         }
-        super::writes::open();
+        super::writes::open(cap);
         let result = self.enter(hook, limits, f);
         let writes = super::writes::close();
         match (result, writes) {

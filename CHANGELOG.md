@@ -3,6 +3,19 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.6 (2026-12-18): Phase 2 step 7b, batched random ticks and game events
+
+- **Game events**, both forms: `on_block_break` (before; `Verdict::Cancel` stops it, later mods aren't asked, and
+  the player's client gets the block back, with a sign's text), `on_block_broken`, `on_block_placed`,
+  `on_player_joined` (once the player is fully in the world: `give` items that stay) and `on_player_left`. After
+  events can change the world; handlers run in load order, each seeing the earlier ones' changes.
+- **Batched random ticks:** a package's random ticks are gathered and run once a world tick, one call per mod,
+  just before the tick's changes go to players. About 1.2 µs a random tick instead of 2.4 (100 a tick).
+  Packages built for 0.1.2 still run, one call per tick.
+- **WIT `weld:api@0.1.3`:** `call-random-ticks`, the event resources, `on-block-break` and the others, and their
+  exports.
+- **Design:** step 10, Performance, the last of Phase 2, with a backlog of ideas gathered as they come up.
+
 ## 0.2.5 (2026-12-12): Phase 2 step 7a, world writes and reacting hooks
 
 - **Hooks change the world:** `ctx.world()` on `on_used` and the new hooks gives `set_block`, `schedule_tick` and

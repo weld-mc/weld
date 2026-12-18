@@ -306,8 +306,15 @@ pub mod weld_mod {
         };
     }
 
+    /// Game events: a player breaking and placing blocks, joining and leaving (`Registrar::on_block_break` and
+    /// the others).
+    pub mod events {
+        pub use super::super::weld_api::events::{BreakEvent, BrokenEvent, JoinedEvent, LeftEvent, PlacedEvent, Verdict};
+    }
+
     /// The names a mod uses.
     pub mod prelude {
+        pub use super::events::Verdict;
         pub use super::hooks::{Drops, Pos, State, Used};
         pub use super::loot::{Loot, Tier, Tool};
         pub use super::state::ModState;

@@ -114,6 +114,74 @@ target = "World::set_block_if_unchanged_with_limit"
 at = "tail"
 hook = "set_block_ended"
 
+# Packages' random ticks run once a world tick, batched per mod (events.md, "Batched random ticks"): just before
+# the tick's block changes are sent to players, so the hooks' changes go out in the same tick.
+[[inject]]
+file = "steel-core/src/chunk/chunk_map/mod.rs"
+target = "ChunkMap::tick_game"
+at = "before"
+call = "broadcast_changed_chunks"
+fn_args = true
+hook = "flush_random_ticks"
+
+# Game events (events.md part C, `events.rs`). Before break: right after SteelMC's own refusals.
+[[inject]]
+file = "steel-core/src/player/game_mode/block_breaking.rs"
+target = "BlockBreakingManager::destroy_block"
+at = "before"
+call = "player_will_destroy"
+count = 1
+fn_args = true
+call_args = true
+hook = "block_break"
+
+# A cancelled break's block entity (a sign's text) is sent again after the client's acknowledgement.
+[[inject]]
+file = "steel-core/src/player/mod.rs"
+target = "Player::tick_living_entity"
+at = "after"
+call = "tick_ack_block_changes"
+count = 1
+hook = "resend_kept_block_entities"
+
+# After break: the block is removed (inside `if removed_by_player_break`), its loot comes right after.
+[[inject]]
+file = "steel-core/src/player/game_mode/block_breaking.rs"
+target = "BlockBreakingManager::destroy_block"
+at = "before"
+call = "destroy"
+count = 1
+fn_args = true
+call_args = true
+hook = "block_broken"
+
+# After place: the BLOCK_PLACE game event, with the placed state and who placed it.
+[[inject]]
+file = "steel-core/src/behavior/items/block_item.rs"
+target = "BlockItem::place_with_policy"
+at = "before"
+call = "game_event"
+count = 1
+call_args = true
+hook = "block_placed"
+
+# Join: the player is in the world and their inventory sent (the join message comes before that).
+[[inject]]
+file = "steel-core/src/server/player_admission.rs"
+target = "Server::finish_prepared_player_join"
+at = "before"
+call = "schedule_domain_restores"
+count = 1
+call_args = true
+hook = "player_joined_event"
+
+# Leave.
+[[inject]]
+file = "steel-core/src/server/broadcasting.rs"
+target = "Server::broadcast_player_leave_message"
+at = "head"
+hook = "player_left_event"
+
 # A mod that fails while the server runs (`on_mod_failure`, design wasm.md §6): the hooks get the running
 # server, to message the players and stop it cleanly; ops who join later hear about a switched-off mod.
 [[insert]]

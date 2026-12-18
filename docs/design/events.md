@@ -244,6 +244,35 @@ Windows). The package's hook reads the state and one property; the native one is
 - Stack: 1.9 KB a level of nesting, 122 KiB at `MAX_NESTING` 64, which stays.
 - **Decision** (Sjims, 2026-12-12): accepted for 7a; random ticks are batched first thing in 7b.
 
+**Batched random ticks (7b, as built).** SteelMC ticks a world's chunks on that world's own thread, one chunk
+after another (`ChunkMap::tick_game`), so a per-thread list is the world's:
+- A random tick on a block whose `on_random_tick` is a WebAssembly hook runs the base's random tick at once, as
+  before, and only adds (mod, hook number, position, block) to the list. Native hooks still run at once (0.17 µs).
+- The list is emptied once a world tick, just before SteelMC sends the tick's block changes to players
+  (`before` its `broadcast_changed_chunks` call in `ChunkMap::tick_game`, with `fn_args` for the world): so
+  the changes reach players in the same tick, as they did unbatched.
+- One call per mod (`call-random-ticks`, a list of (hook number, context)), mods in the order their first pick
+  came. Each entry is re-read first: a position whose block changed since the pick is skipped, and the hook
+  sees the state as it is now (as the other reacting hooks do).
+- The call's changes queue as one call's, applied after it, in order. Its cap is `MAX_WRITES` per entry, so a
+  batch isn't failed for being a batch. The call has the mod's usual time limit for the tick.
+- A package without `call-random-ticks` (built for 0.1.2) is called once per entry, as before.
+- Measured (opt-level 3, the same hook as 7a's measurement), µs per random tick:
+
+  | picks per world tick | 1 | 10 | 100 |
+  |---|---|---|---|
+  | 1 world | 2.44 | 1.42 | 1.24 |
+  | 3 worlds at once | 13.1 | 4.86 | 3.68 |
+
+  Batching takes the call's fixed cost off each tick; what's left, about 1.2 µs, is the hook's own calls back
+  into the server (its state, a property, the context handed over and back). Three worlds are now about three
+  times one, so they just take turns at the mod's lock: in a server each world flushes once a tick, so they
+  rarely meet. The worst case of 7a (a randomly ticking package block filling one player's area) goes from
+  about 70 ms a tick to about 40. Cutting the per-entry calls is in step 10's backlog (phase2.md).
+- Differences from vanilla: a mod's random tick hook runs at the end of the chunk ticks instead of in between,
+  so it can't see another block's random tick of the same tick undone in between. No vanilla behaviour depends
+  on a mod's hook, so nothing vanilla changes.
+
 ### Bugs we could cause
 
 | Bug | Consequence | Test | Step |
@@ -331,6 +360,15 @@ reg.on_player_joined(|ev| ...)   reg.on_player_left(|ev| ...)
   each (`call-block-break` returns a verdict): adding an event later is additive (review 1: an `enum` kind would
   change its type with each new event).
 - First set only (Sjims agreed): the rest comes in step 9 (the roadmap's "make all kinds of mods possible" step).
+- **As built (7b)**, `weld_api/src/events.rs`: the spike's five spots, each `count = 1`. Join is a `before` on
+  `schedule_domain_restores` (after `mark_joined_world` and the inventory send; the restores are only vehicles and
+  ender pearls). Contexts: player name and id, position, state (break, broken, placed), tool (break, broken),
+  `tell_player` (not leave), `world()` in the after events (its `schedule_tick` schedules the block at the
+  position), and `give(item, count)` on join, for the "items stay" check. WASM handlers get copies; their chat
+  lines and items are delivered after the call. `tell_player` on leave is left out: the player is gone.
+  A cancelled break resends the block and its block entity at once and again right after the player's next
+  block-change acknowledgement (`resend_kept_block_entities`, woven after `tick_ack_block_changes`): the client
+  keeps its predicted break until then and rebuilds the block with an empty block entity, so a sign lost its text.
 
 ### Bugs we could cause
 
