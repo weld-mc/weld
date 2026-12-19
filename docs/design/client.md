@@ -716,27 +716,316 @@ Package mods get the same through `weld:api` (a patch version while on 0.1):
 
 ## 8f. Client code
 
-Outline; designed in detail from the spike's results, with its own review round.
+A mod's own code, Rust compiled to WebAssembly, running in the player's game: for what data can't say (a sparkle
+when a polish finishes, a reading that animates, a key that answers before the server does). Built on the 8e spike
+(Chicory, compiled, workers and draw lists, WIT through wit-bindgen's core output).
 
-- **What a client part can do:** produce draw lists for the HUD and its Weld screens; react to its keys, its own
-  payloads from its server part (`weld:<mod>/<channel>`, both ways) and ticks; read the player's state (health,
-  position, held item, open screen) and the blocks around them. No files, network or OS: only Weld's imports.
-- **Where it comes from:** each mod's `client.wasm`, built by `weld mod build` (a `[client]` part of `mod.toml`;
-  the same for woven and package mods). It travels in the bundle (8f's format), covered by the bundle hash.
-- **Asking the player (r1):** the first time, Weld Client lists the mods with code (name, source link) and asks
-  "run this server's mod code?". Remembered per server and mod id; asked again only when a mod with code is added or
-  its code changes. No means the code doesn't run and the server is told (a mod that needs its client part makes
-  the server disconnect the player with a message).
-- **Failures:** a trap or a stalled worker switches that mod's client part off for the session (8e's cap on
-  abandoned workers), with a chat line; the server is told.
+### What exists today
 
-| # | Bug | Consequence | Test (step) |
+- **Mods are built** two ways: woven mods are crates compiled into the server (`src/weave.rs`, their assets embedded
+  as `crate::mods::ASSETS` by `src/generate.rs:108`); packages are `.weld` zips built by `weld mod build`
+  (`src/package.rs:46`: `mod.toml`, `mod.wasm`, `assets/<id>/...`), read again by the server
+  (`weld_api/src/package.rs:179`).
+- **The bundle** (`weld_api/src/bundle.rs:92`) holds the content list and every mod's assets; its SHA-256 is its
+  identity, checked at every join. A client part travels inside it, so C3 (client and server parts out of step) is
+  closed by the hash: a client only plays with exactly the server's bundle.
+- **The join** (`weld_api/insert/steel_login.rs`): in configuration the server sends `weld:hello` and a ping, then
+  waits for `weld:hello_reply`. Configuration runs under SteelMC's 30 s login deadline
+  (`steel-login/src/handlers/login.rs:254`, `tcp_client.rs:64`; `send_bundle` lifts it only while sending), with
+  no keep-alives (play only, `steel-core/src/player/connection/java.rs:490`); the game drops a connection after
+  30 s without a packet (`Connection`'s `ReadTimeoutHandler(30)`, in the 26.3 jar). Weld Client replies from its
+  receiver on the network thread (`Handshake.java`), so the reply always beats the game's own pong; a pong first
+  means "no Weld Client" and a kick (`insert/steel_login.rs:176`). (r1 review: a held reply breaks both.)
+- **Weld Client** registers the started bundle's content at game start (`WeldClient.onInitialize`); HUD elements
+  and keys are data (8d); screens are data (8c), drawn by `WeldScreen`.
+- **The 8e spike** (branch `spike-8e` in weld-client, never merged): `SpikeClientCode.java` has the worker, the
+  watchdog and a draw list read from guest memory; budgets met with compiled code only.
+
+### What a client part can do (and not)
+
+| Can | Can't |
+|---|---|
+| draw into its mod's HUD layer and into its mod's open screens (a draw list each) | touch files, the network, the OS, other mods' parts (no WASI at all: C5) |
+| react to its mod's keys (the same press the server gets, with no round trip), messages from its server part, its screens opening and closing, ticks it asks for | run on the render thread or the client thread |
+| read a snapshot of the player: position, rotation, health, food, held item, selected slot, the open screen if it's one of its mod's, game time | read the world's blocks or entities (later: see open question 3) |
+| send messages to its server part | send anything else, or move the player |
+
+### Options
+
+**Where the question is asked** (a "no" disconnects: Sjims, 2026-12-19):
+1. **Leave, ask, reconnect** (chosen, r1 review): on a `weld:hello` whose content has code the player hasn't
+   trusted, the client leaves at once (before replying) and shows the question in place of the disconnect screen.
+   **Run it** saves the trust and reconnects (`ConnectScreen.startConnecting`); **Leave** goes back to the server
+   list. No server change, no protocol change; a "no" never enters the world. Costs one reconnect, the first time.
+2. Hold the reply in configuration until the player answers (the first draft): SteelMC's 30 s login deadline
+   and the game's pong (which would then beat the reply and read as "no Weld Client") break it; fixing both needs a
+   new status, an answer payload, keep-alives in configuration and a handshake protocol bump. Rejected.
+3. In play, right after the join: the player stands in the world with the question open, and the server's part
+   may already be sending messages. Rejected: a "no" should never enter the world.
+4. When the bundle is downloaded: the code may change on a later download; the question must follow the code.
+   Rejected.
+
+**The API's shape:**
+1. **Handlers registered in `init`, events dispatched by name** (chosen): `init` registers closures for keys
+   ("sense"), message channels, screens, ticks; Weld Client calls one export per event. Close to the server API.
+2. A `tick()` the guest polls everything from: simpler host, but every part runs every tick, idle or not.
+   Rejected: the budget is per call, and most parts are idle most ticks.
+
+**Draw lists:** returned from each call (the spike) or set through imports. **Set through imports** (chosen):
+`set-hud(list<element>)` / `set-screen(list<element>)` read a list from guest memory with no allocation on the guest's
+side and no `cabi_post`; a call that sets nothing leaves the last list up.
+
+**Messages between the parts:** one payload type `weld:mod` (body: mod index, channel, bytes) (chosen), or a payload
+type per channel registered from the bundle. One type is enough, is registered once at startup, and the server's
+payload hook (`keys::weld_payload`) already takes every `weld:` channel.
+
+### Chosen design
+
+**Building.** A mod with client code names its client crate in `mod.toml`:
+
+```toml
+[client]
+crate = "client"                       # a folder with a cdylib crate depending on `weld-client-mod`
+source = "https://github.com/..."      # optional: shown in the question
+```
+
+`weld mod build` (packages) and the weave (woven mods) build it for `wasm32-unknown-unknown` (a core module, no
+WASI; its own cargo run, since packages build `wasm32-wasip2`), linked with `-C link-arg=--max-memory=67108864`
+(Rust declares no maximum by default, and a dependency can't add link arguments), and check it (C5, C11): imports
+only functions of `weld:client/host@0.1.0` (no memory, table or global imports); no `start` section (it would run
+at instantiation); one memory, not shared, with a declared maximum of at most 64 MiB; tables at most 65,536
+entries, at most 100,000 functions and 10,000 globals (tables are Java arrays, outside the memory cap);
+only the WebAssembly features on an allowlist (Rust's defaults for the target: multi-value, reference types, bulk
+memory, sign extension, mutable globals, non-trapping float-to-int). Anything else refuses the build. It goes into the package as
+`client.wasm` / embed it as `crate::mods::CLIENT_CODE` (the weave builds it only for mods with `[client]`, so
+servers without client code need no `wasm32-unknown-unknown` target). The server checks a package's `client.wasm` again at load
+(the same checks, size at most 8 MiB), and Weld Client checks it a third time. The bundle carries it at `weld/code/<mod>.wasm`; the content list gets a `code` list
+(bundle format 7): `{ mod, name, version, source, sha256, size }`.
+
+**The crate** `weld-client-mod` (in `crates/`, like `weld-mod`):
+
+```rust
+weld_client_mod::main!(|c: &mut Client| {
+    c.on_key("sense", |ctx, pressed| { ... });
+    c.on_message("polished", |ctx, bytes| { ctx.screen().sparkle_at(...) });
+    c.on_screen("polisher", |ctx, open| { ... });
+    c.on_tick(2, |ctx| { ... });                 // every 2 ticks, only while registered
+});
+// ctx: player() (the snapshot), hud() / screen() (draw lists), send(channel, bytes), log(text)
+```
+
+Names (keys, screens) are the ones the mod registered on the server; an unknown one stops the part at `init` with
+the name in the log (the content list has them all).
+
+**WIT** `weld:client@0.1.0`, kept to simple types (8e's finding). The imports are an interface, `host`
+(`world client { import host; export ...; }`), so wit-bindgen imports them from `weld:client/host@0.1.0` rather
+than `$root` (r2 review):
+- exports: `init()`, `on-key(key: u32, pressed: bool)`, `on-message(channel: string, data: list<u8>)`,
+  `on-screen(screen: u32, open: bool)`, `on-tick()`.
+- imports (`host`): `player() -> player-state` (a record of numbers only: the held item is its registry number,
+  `u32`, the same on client and server; so no string goes into the guest from an import),
+  `set-hud(group: u32, anchor, x: s32, y: s32, list<element>)` (up to 8 groups, each placed like an 8d element),
+  `set-screen(list<element>)`, `send(channel: string, data: list<u8>)`, `log(text: string)`,
+  `subscribe-key(name: string) -> u32`, `subscribe-screen(name: string) -> u32`, `tick-every(ticks: u32)`.
+- `element`: `rect(x, y, w, h, argb)`, `sprite(id, x, y, w, h)` (a GUI sprite in the bundle or vanilla's),
+  `text(x, y, argb, string)`, `item(id, x, y)`. HUD coordinates are from the group's place; screen coordinates
+  are from the screen's top-left, as 8c's layouts.
+
+Only `on-message` carries a string and a list *into* the guest; it needs the guest's `cabi_realloc` called from
+Java: not covered by the spike **(unverified; 8f-4 checks it first, with a JUnit guest)**. Strings the guest passes
+out (`subscribe-key`, `log`, draw lists) are read from its memory, as in the spike.
+
+**Weld Client: checking and compiling, once, in one place** (r1, r2 review). `CodeCheck.checkAndCompile(bundle)`
+checks each `weld/code/<mod>.wasm` (the build's checks) and compiles it (`MachineFactoryCompiler` with
+`withInterpreterFallback(FAIL)`: a function too large for the JVM refuses the module instead of quietly running in
+Chicory's interpreter, which ignores interrupts and so could never be stopped; r2 review). A module that fails
+refuses the whole bundle (all or nothing, like the content), with the mod named. Every path runs it off the network
+and client threads, after the client has left (compiling up to 32 MiB can outlast the 30 s the server and the game
+allow a quiet connection; r2, r3 review). The order of steps on each path (r3 review):
+- **Download:** chunks → `bundle_end` → the client leaves at once with the install screen (below) → on the store's
+  thread: write the temporary file → content checks → `checkAndCompile` → move into `bundles/` → `makePending` →
+  `evict`. A refusal deletes the temporary file, so a refused bundle is never on disk to be retried at every join.
+- ***Cached*** (a zip already stored, maybe from before 8f, or its compiled code gone): reply *Cached* and leave at
+  once with the install screen → on the store's thread: `checkAndCompile` → `makePending`. A refusal deletes the
+  stored zip.
+- **Game start** (the started bundle): the loader thread parses each module and runs the **checks every start**
+  (cheap, and a Weld Client update that tightens a check then applies to code compiled before it; r3 review), then
+  loads the compiled code, compiling on a miss. A check or `FAIL` refusal sets the bundle aside; a failure that may
+  not repeat (an I/O error, out of memory) only turns client code off for this session.
+- **A game closed mid-way:** before the move, only a temporary file is left (`*.part` files are swept at startup);
+  after it, the next join takes the *Cached* path, which compiles again.
+- **The same server joined again while installing:** a set of hashes being installed; a hello for one leaves with
+  "Still installing this server's content".
+
+Compiled code is kept by Chicory's `Cache` (keyed by Chicory itself, by the module's digest) in a folder named for
+Chicory's version and the compile options (`code-cache/chicory-1.7.5-fail/`), so an update never loads old classes.
+Weld Client's cache writes a temporary file and moves it into place; when Chicory fails to load an entry (it does so
+itself, inside `compile()`), Weld Client deletes the entry and compiles again without the cache. An entry is pruned
+when no stored bundle uses its module any more (one mod's module can be in several servers' bundles), in `evict` and
+`removeReplaced`.
+Compiling translates the module and runs none of its code. `weld mod build` warns about very large functions
+(the likely `FAIL` cases), since it can't run Chicory itself.
+
+**Weld Client: loading at game start.** For the started bundle, a loader thread parses each module and loads its
+compiled code from the cache (about 0.45 s a MB: parsing 0.3 s, the cache 0.15 s; a cache miss checks and compiles
+again). Nothing is instantiated. A part still loading at
+the join starts when it's ready; its events wait in its queue meanwhile.
+
+**Weld Client: the question** (asked at install when it can be, else at the join; r2 review).
+- **The install screen:** the client has left, so the screen comes from the same `createDisconnectScreen` mixin, with
+  a flag set in `onEnd` or on the *Cached* path. It shows "Installing this server's content…" and follows the store
+  thread's result: the refusal and its reason, or "Installed, restart Minecraft" with the question below. Back before
+  it finishes leaves the work running; the question is then asked at the join.
+- **At install:** a download or a *Cached* switch with code: the "Installed, restart Minecraft" screen also asks: the mods (name,
+  version, source link through vanilla's link-confirm screen), what code can and can't do (the table above, a line
+  each), **Run it** / **Don't run it**. Run it saves `{ mod id: sha256 }` for the server; either way the install
+  stands (a "no" is asked again at the join).
+- **At the join:** on a `weld:hello` that would answer *Ready*, the mods with code are compared with
+  `config/weld-client/code-trust.json` (`{ server address: { mod id: sha256 } }`). All trusted with the same hash →
+  *Ready* at once. Otherwise (a "no" at install, or changed or new code) the client leaves at once, without
+  replying, and shows the question instead of the disconnect screen: a mixin on
+  `ClientCommonPacketListenerImpl.createDisconnectScreen` (protected, called from `onDisconnect`) returns the
+  question when a flag set in `onHello` just before `sender.disconnect` says so. The flags are `volatile`, consumed
+  when read, and cleared at `ClientConfigurationConnectionEvents.INIT` (as `joining` is), so a stale one never
+  replaces the screen of a later disconnect or a transfer. **Run it** saves the trust and
+  connects again (`ConnectScreen.startConnecting`); **Leave** (and Esc) goes back to the disconnect screen's
+  parent. A "no" isn't saved (the next join asks again; nothing to undo). The pong can't come first: the game
+  answers the ping on the client thread, after the receiver has closed the connection.
+- **The address** (r2 review): after a transfer the game keeps the first server's `ServerData`, so its `ip` names
+  the wrong server. A mixin on `ConnectScreen.connect` (private, called by `startConnecting`, which `handleTransfer` uses
+  too) records the `ServerAddress` really connected to and the `TransferState`, kept with the connection and cleared at
+  `INIT` when the connection isn't the recorded one. The key is the host in lower case, ":" and the port. It keys
+  the trust, and **Run it** reconnects there with the same `TransferState` (a transfer's cookies kept). It also fixes
+  `Handshake.rememberServer`, which has the same mistake; entries under the old key (no port) are moved on first
+  read. A join with no recorded address (Realms connects through its own screen) offers **Leave** only.
+
+The server sees a client that left during configuration: nothing to change there.
+
+**Weld Client: running.** At *Ready* each part gets its queue (so a message sent at the join waits there), and
+its own worker thread, which instantiates it from its compiled code (never on the client thread: instantiation runs
+data segments; with no `start` section, nothing else), with memory capped at its declared maximum (64 MiB at most)
+and 256 MiB for all parts together (a bundle whose parts declare more is refused at download). Then `init` runs. Events:
+
+```
+client tick (END_CLIENT_TICK, client thread):
+    snapshot = PlayerState.of(mc)            // once, shared; an immutable record
+    for part in running parts:
+        for key changes of its keys:  part.queue(Key(id, pressed))
+        if part's screen opened/closed: part.queue(Screen(id, open))
+        if part.ticks due:            part.queue(Tick)
+        part.snapshot = snapshot              // volatile; player() reads it
+network thread: weld:mod for part m  →  parts[m].queue(Message(channel, bytes))
+worker:   loop { event = queue.take(); call the export; }   // set-hud/set-screen swap an AtomicReference
+render thread: HUD layer and WeldScreen draw each part's latest lists (8e's draw; capped 128 elements a list)
+```
+
+Workers are platform threads (`getThreadCpuTime` is -1 for virtual threads). Before each call the worker clears
+its interrupt flag, and each call has a number the watchdog checks before interrupting, so an interrupt meant for a
+call that just ended never lands on the next one or on `queue.take()` (r2 review).
+
+Key and screen changes are always queued (the client tick already sends at most one change per key per tick); a
+tick is never queued twice (one pending flag); messages are dropped once 256 wait, and counted (logged once a
+second at most). So a part never misses a release.
+
+**What a part hands back is checked when it hands it** (on its worker, r1 review): at most 8 `set-*` calls per
+event (each copies a list, and the garbage isn't counted as the part's CPU time); `set-hud` / `set-screen` copy the
+list out of guest memory into an immutable list, refusing (a trap: the part is off) more than 128 elements, text over
+256 characters, an unknown item or sprite id, an anchor or group out of range. So the render thread only draws, and
+never meets an id it can't resolve. Screen lists carry the screen's opening number: a list set for a screen that has
+since closed is dropped, never shown on the next one. `send` refuses a channel name over 64 characters and a whole
+`weld:mod` body over vanilla's serverbound limit (32,767 bytes; an oversized payload drops the connection) and more than 16 sends a tick (a trap); `log` keeps
+at most 20 lines a second.
+
+**Watchdog** (one thread, every 10 ms), on the worker's **CPU time** (`ThreadMXBean.getThreadCpuTime`, so a GC pause
+or a hitch on a slow laptop isn't blamed on a part; r1 review): a call using over 50 ms, or a part using over 200 ms
+in a second, is switched off (`init` and the part's first second get ten times that: the JVM runs new classes in
+its interpreter before compiling them; on Windows CPU time moves in about 15.6 ms steps, so the limits stay coarse); a call that hasn't ended after 2 s of wall-clock time is switched off whatever its CPU
+time says: the worker is interrupted (compiled code stops within 1 ms: 8e), its lists cleared, a chat
+line ("Example Gems's client code was stopped: it took too long") and `weld:code_off {mod}` sent to the server. A
+trap (a Chicory exception, `StackOverflowError`, an out-of-memory in the guest) does the same with its reason (C2).
+A worker that doesn't end within a second of its interrupt is abandoned; after two abandoned, all client code stays
+off until a restart (8e's fallback).
+
+**The server's side of a part**: `ctx.send_to_client(channel, bytes)` (any context with a player) and
+`reg.on_client_message(channel, |ctx, bytes| ...)`, in both forms. Sends to a player without Weld Client, or whose
+part was switched off, are dropped (debug log); `ctx.has_client_code()` says which. Incoming `weld:mod` messages are
+read strictly, under vanilla's serverbound limit (32,767 bytes), at most 16 per player per tick (more are dropped), and run at the player's tick like
+keys, through the mod's one way in. Messages from a player whose part was switched off are dropped. A player whose
+part fails keeps playing: the mod works without its extras, and the server's code checks `has_client_code()` where
+it matters (a crash is a bug, unlike a "no", which is a choice).
+
+### Performance budget
+
+- A call that updates a 20-element list: under 50 µs (8e: 6.5 µs median compiled).
+- The render thread: under 1 ms a frame with three parts drawing (8e: 60 µs median, 190 µs p99 for 60 elements).
+- The client tick: the snapshot plus queueing under 50 µs with five parts (a JUnit bench).
+- Game start: off the client thread, about 0.45 s a MB from the cache (parse 0.3 s, load 0.15 s; 8e); compiling
+  (0.85 s a MB) happens at install, after the client has left. The join builds instances only (1.5-7 ms each).
+- Memory: each part's declared maximum, 64 MiB at most, and 256 MiB for all parts; tables and counts capped; 8 MiB per module, 32 MiB of
+  modules per bundle.
+
+### Bugs we could cause
+
+| # | Bug | Consequence | Test (part) |
 |---|---|---|---|
-| C1 | a client part loops or is slow | its worker stalls; the frame rate must not | workers and draw lists; test with a looping mod (8e, 8f) |
-| C2 | a payload the client part can't parse | it traps every time | switched off after the first trap (8f) |
-| C3 | the client part doesn't match the server part | wrong behaviour | both from one mod build, in one bundle (8f) |
-| C4 | code runs without the player's yes | trust broken | the question comes before instantiation; a "no" never instantiates (8f) |
-| C5 | a client part escapes the sandbox | the player's computer at risk | imports only from Weld's list; no WASI; review (8f) |
+| C1 | a part loops or is slow | its worker stalls; the frame rate must not | a looping guest and a slow guest are switched off on CPU time, frame rate unchanged (JUnit with a fake clock; in game) (8f-3) |
+| C2 | a part traps (a bad payload, a bug) | it traps every time | switched off at the first trap, server told: JUnit with a trapping tick in 8f-3, a payload the part can't parse in 8f-4 (8f-3, 8f-4) |
+| C3 | the client part doesn't match the server part | wrong behaviour | both from one build, in one bundle covered by its hash; names checked at `init` (8f-1, 8f-3) |
+| C4 | code runs without the player's yes | trust broken | nothing is instantiated before *Ready*; untrusted or changed code leaves before replying (JUnit on the trust file; fake client: no reply, the connection closes) (8f-2) |
+| C5 | a part escapes the sandbox | the player's computer at risk | core module, function imports only from `weld:client/*`, checked at build, server load and download; Chicory gets no WASI (unit tests: modules importing `wasi:`, `env`, a memory) (8f-1, 8f-3) |
+| C6 | the question outlasts the connection, or the pong beats the reply | a kick as a slow login or as "no Weld Client" | the client leaves before replying, so nothing waits (fake client; in game: reading the question a minute) (8f-2) |
+| C7 | a part reads the game's state from its worker | rare crashes in the game | parts see only the snapshot, an immutable record built on the client thread (review; no import reaches `Minecraft`) (8f-3) |
+| C8 | a flood of messages from a modified client | server tick time | 32,767 bytes and 16 per tick per player, strict reading (fake client) (8f-4) |
+| C9 | a part's lists outlive its screen or the connection | stale drawings | lists cleared on screen close and disconnect, screen lists tagged by opening; parts stopped at disconnect (JUnit; in game) (8f-3) |
+| C10 | `cabi_realloc` from Java writes outside the guest's buffer | garbage in the guest, a trap | lengths checked against the returned pointer; JUnit with strings at the size limits (8f-4) |
+| C11 | guest code runs at instantiation, or on the client thread | the game freezes | no `start` section (checked three times); instantiation on the part's worker (unit test: a module with `start` refused) (8f-1, 8f-3) |
+| C12 | a module that can't compile, or compiles badly | a crash at every start | checked and compiled at download, all or nothing (JUnit: a bundle with a broken module is refused) (8f-3) |
+| C13 | parts take the game's heap | the game runs out of memory | declared maximum per part, 256 MiB in all, refused at download (JUnit) (8f-1, 8f-3) |
+| C14 | `send` over vanilla's limit, or too often | the player's connection drops; server load | checked host-side: a trap (JUnit) (8f-4) |
+| C15 | a bad id or a huge list in a draw list | a crash or a stall on the render thread | checked and copied on the worker at `set-*` (JUnit) (8f-3) |
+| C16 | a function Chicory can't compile runs in its interpreter | a part that can't be stopped | `InterpreterFallback.FAIL` refuses it at install (JUnit with a huge function) (8f-3) |
+| C17 | compiling outlasts the connection | a kick instead of "installed" | the client leaves before compiling (fake client; JUnit timing) (8f-3) |
+| C18 | trust keyed or reconnected to the wrong server after a transfer | code trusted for the wrong server, a reconnect to the lobby | the real `ServerAddress` recorded at connect (in game with a transfer, or a unit test on the recorder) (8f-2) |
+| C19 | a stale interrupt hits the next call | a well-behaved part switched off | call numbers; the flag cleared before each call (JUnit racing the watchdog) (8f-3) |
+| C20 | a half-written or old compile cache | a crash at every start | temporary file and move; folder named by Chicory's version; a failed load is deleted and compiled again (JUnit) (8f-3) |
+| C21 | a refused bundle kept on disk, or compiling on the network thread | the same refusal or a timeout at every join | the order of steps per path (JUnit on `BundleStore` with a refused module; fake client on *Cached*) (8f-3) |
+| C22 | checks skipped on a cache hit | a tightened check never applied | checks every start (JUnit) (8f-3) |
+| C23 | a stale disconnect flag or address | the wrong screen after an unrelated disconnect; trust keyed wrongly | flags consumed and cleared at `INIT` (unit test) (8f-2) |
+
+### Open questions
+
+1. `cabi_realloc` from Java (strings into the guest, `on-message` only): checked first in 8f-4, with a JUnit guest.
+   The `variant` element's layout in Java: checked in 8f-3 (the spike had a flat record).
+2. ~~Holding the reply in configuration~~: dropped (r1 review: the login deadline and the pong break it); the
+   client leaves and reconnects instead.
+3. Reading blocks around the player: not in 8f (a snapshot of blocks each tick is costly, and nothing needs it
+   yet); a later step, with its own snapshot design.
+4. Sounds and particles from a part: not in 8f; the server can play both today.
+
+### Build order (8f)
+
+0. ✅ **8f-0** spike (2026-12-19, throwaway, in a scratch folder), settling what the r2 review couldn't on paper:
+   - a wit-bindgen 0.46 guest for `wasm32-unknown-unknown` with `import host;` imports `log` and `set-hud` from
+     module `weld:client/host@0.1.0` (not `$root`), and has no `start` section;
+   - Rust declares no memory maximum by default (limits flag 0); with `-C link-arg=--max-memory=67108864` it
+     declares 1024 pages (64 MiB);
+   - Chicory 1.7.5 with a 120,000-instruction function: the default compiles the rest and quietly runs that
+     function in the interpreter (a log warning only); `withInterpreterFallback(FAIL)` refuses the module with
+     "WASM function size exceeds the Java method size limits".
+1. **8f-1** the build side: `[client]` in `mod.toml`, the `weld-client-mod` crate and WIT `weld:client@0.1.0`,
+   building and checking `client.wasm` in both forms, the bundle's `weld/code/` and `code` list (format 7) (C3, C5).
+2. **8f-2** the question: Weld Client's trust file, the address recorder (`ConnectScreen.connect` mixin), the
+   install screen, the question at install and at the join (`createDisconnectScreen` mixin), the reconnect (C4, C6,
+   C18, C23). Needs r4's handshake-whenever-there's-a-bundle change in `send_hello` if it isn't built
+   yet (`insert/steel_login.rs:85`).
+3. **8f-3** running parts in Weld Client: checking and compiling at download, loading at start, workers and
+   queues, the snapshot, the CPU-time watchdog, checked draw lists on the HUD and in Weld screens, chat lines and
+   `weld:code_off` (C1, C2, C5, C7, C9, C11, C12, C13, C15, C16, C17, C19, C20, C21, C22).
+4. **8f-4** messages between the parts: `weld:mod` both ways, `send_to_client`, `on_client_message`,
+   `has_client_code`, in both forms (WIT `weld:api@0.1.12`), `cabi_realloc` from Java (C2, C8, C10, C14).
+5. **8f-5** the example: the Ruby Polisher's sparkle (the server part sends `polished`; the client part draws a
+   sparkle over the output slot for a second), and an in-game test with Sjims.
+
 
 ---
 
@@ -769,7 +1058,7 @@ Each part: build → check → Sjims tests in game → commit, with its own vers
 4. **8c** screens, the polisher, pending buttons, slot moves, the has-the-bundle flag, the menu WIT (M1-M9, P1,
    F1, W1, W2).
 5. **8d** HUD and keys and their WIT (H2-H5, K1-K7, F1, W1).
-6. **8f** client code: its own design round, then built (C1-C5).
+6. **8f** client code: its own design round, then built in five parts (C1-C23).
 
 Every bug-table row above has its step.
 
@@ -779,7 +1068,7 @@ Every bug-table row above has its step.
 2. The first component allowlist. Before 8a.
 3. Screens with items only while open, until block entities. Before 8c.
 4. Client WebAssembly engine and ABI. Answered by the 8e spike.
-5. A player's "no" to code a mod needs: disconnect, or play without. Before 8f.
+5. A player's "no" to code a mod needs: disconnect, or play without. **Answered (Sjims, 2026-12-19): disconnect.**
 
 Answered (r2, from the 26.3 jar): an unknown menu type disconnects; data slots are `i16` on the wire.
 
@@ -819,6 +1108,14 @@ Answered (r2, from the 26.3 jar): an unknown menu type disconnects; data slots a
 | 2026-12-19 (r4) | Pending buttons run in a `head` insert in `Menu::removed`, only for a valid menu with its mod on | `removed` returns items before the kind's hook, with no lock |
 | 2026-12-19 (r4) | The handshake runs whenever there's a bundle; a bare pong joins when the companion isn't required | otherwise the has-the-bundle flag is never set |
 | 2026-12-19 (r4) | Menu hooks use only the lent guard; other effects queued until the hook returns; `remove` returns a count | non-reentrant container locks; items handed to a mod could be lost |
+| 2026-12-19 | 8f: a "no" to a server's code disconnects (Sjims) | each mod behaves one way; no mod handles a missing client part |
+| 2026-12-19 (8f r1) | The question: leave, ask, reconnect, not a held reply | SteelMC's 30 s login deadline and the game's pong break a held reply |
+| 2026-12-19 (8f r1) | Client code checked and compiled at download, all or nothing; no `start` section; instantiated on workers | a bad module can't crash every start or freeze the client thread |
+| 2026-12-19 (8f r1) | The watchdog measures CPU time; memory capped per part and in all | GC pauses don't kill parts; parts can't take the game's heap |
+| 2026-12-19 (8f r2) | Ask at install when possible; leave-ask-reconnect only for new or changed code | saves a reconnect on most first joins |
+| 2026-12-19 (8f r2) | Chicory with `InterpreterFallback.FAIL`; compile after leaving; one check-and-compile for every path | the interpreter can't be stopped; compiling can outlast the connection |
+| 2026-12-19 (8f r2) | Trust keyed by the address really connected to (a mixin), not `ServerData.ip` | a transfer keeps the first server's `ServerData` |
+| 2026-12-19 (8f r3) | Every install path leaves first, then checks and compiles before the bundle is kept; checks run every start | no compile on the network thread, no refused bundle retried, tightened checks apply |
 
 ## Glossary
 
