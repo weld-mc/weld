@@ -3,7 +3,7 @@
 // Versions (wasm.md §1): additions go in a patch version while on 0.1 (a mod built for 0.1.0 runs on a
 // 0.1.1 server); the server reads a mod's version from its imports. Builders and contexts are resources,
 // not records, so they can grow without breaking older mods.
-package weld:api@0.1.7;
+package weld:api@0.1.8;
 
 /// Declared drops (`loot_model.rs`): a mod's `Loot` as a flat list of nodes. Children come before their
 /// parent, the root is last, and a node only points back (the server refuses a list that doesn't). Added in
@@ -297,6 +297,9 @@ interface registrar {
     item-tag: func(tag: string, item: u32);
     migrate-property: func(block: u32, property: string, default: string);
     migrate-rename: func(old-name: string, block: u32);
+    /// The mod's creative tab (0.1.8): the item on it (one of the mod's names, or a full id) and its name.
+    creative-tab-icon: func(item: string);
+    creative-tab-name: func(name: string);
     /// Game event handlers (0.1.3): the mod's handler number `hook` for each, run through `call-block-break`
     /// and the others.
     on-block-break: func(hook: u32);

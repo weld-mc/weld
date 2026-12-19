@@ -888,6 +888,34 @@ impl Registrar {
     pub fn migrate_rename(&mut self, old_name: &str, block: ModBlock) {
         host::migrate_rename(old_name, block.0);
     }
+
+    /// This mod's creative tab. Every mod with items gets one, named after the mod, with its first item on
+    /// it; this changes those: `reg.creative_tab().icon("ruby").name("Gems");`. Weld Client shows the tab.
+    pub fn creative_tab(&mut self) -> &mut CreativeTab {
+        // A zero-sized handle: leaking it allocates nothing.
+        Box::leak(Box::new(CreativeTab { _private: () }))
+    }
+}
+
+/// A mod's settings for its creative tab (`Registrar::creative_tab`).
+#[derive(Debug)]
+pub struct CreativeTab {
+    _private: (),
+}
+
+impl CreativeTab {
+    /// The item drawn on the tab: one of this mod's (`"ruby"`) or any other (`"minecraft:emerald"`).
+    /// Without it, the mod's first item.
+    pub fn icon(&mut self, item: &str) -> &mut Self {
+        host::creative_tab_icon(item);
+        self
+    }
+
+    /// The tab's name. Without it, the mod's name (`name` in `mod.toml`).
+    pub fn name(&mut self, display: &str) -> &mut Self {
+        host::creative_tab_name(display);
+        self
+    }
 }
 
 /// A block being built; see `Registrar::block`.

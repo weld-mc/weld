@@ -45,7 +45,8 @@ format than the client reads, `Handshake.java:107-110`).
 |---|---|---|
 | 2 | today: block settings | 0.2.4 / 0.1.1 |
 | 3 | item component patches, light overrides (8a) | 0.2.11 / 0.1.2 |
-| next | creative tabs (8b), menus (8c), HUD templates and keys (8d), client code (8f) | one number each, given out when the part is built (r3) |
+| 4 | creative tabs (8b) | 0.2.12 / 0.1.3 |
+| next | menus (8c), HUD templates and keys (8d), client code (8f) | one number each, given out when the part is built (r3) |
 
 **The format a server sends (r2)** = `max(floor, highest feature used)`. The *floor* is the oldest format the
 newest Weld Client line for this Minecraft version reads (phase2.md "Bundle formats": a new jar line, for 27.0 say,
@@ -345,6 +346,17 @@ Creative players taking items send vanilla's "set creative slot" packet, which S
 | T1 | a tab names an item that isn't registered | the bundle is refused (all or nothing) | JUnit (8b) |
 | T2 | the server refuses modded items from the creative screen | creative players can't take them | in-game test (8b) |
 | T3 | tabs collide with another client mod's | a startup crash ("Duplicate position") | Fabric's pages place tabs; in-game test with a second mod's tab (8b) |
+
+### As built (0.2.12 / 0.1.3)
+
+- Every mod with items gets a tab, so any server with modded items sends format 4 (the default tab counts as
+  used). Its items are the client entries in the mod's namespace; the default name is `mod.toml`'s `name`
+  (generated `NAMES` for woven mods, the manifest for packages), else the id.
+- In 26.3 Fabric's module is `fabric-creative-tab-api-v1` (`FabricCreativeModeTab.builder()`); Weld Client
+  registers each tab as `<mod>:tab`.
+- Tested: T1 in JUnit (Weld Client `TabsTest`) and Weld's unit tests; T2 in game (a ruby and a lamp taken from
+  the Gems tab; the server's `clear ... 0` found the ruby); T3 in game with Weld's five mods' tabs beside
+  vanilla's on Fabric's second page (no other client mod's tab was tried).
 
 ---
 

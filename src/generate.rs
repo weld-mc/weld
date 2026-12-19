@@ -179,6 +179,11 @@ fn mods_rs(server: &Server, mods: &[Mod]) -> Result<String> {
             let version = m.manifest.version.as_deref().unwrap_or("");
             s += &format!("    ({:?}, {:?}),\n", m.id(), version);
         }
+        s += "];\n\n/// Every mod's name (`name` in `mod.toml`, else its id), for its creative tab (`weld_api`).\npub const NAMES: &[(&str, &str)] = &[\n";
+        for m in mods {
+            let name = m.manifest.name.as_deref().unwrap_or(m.id());
+            s += &format!("    ({:?}, {:?}),\n", m.id(), name);
+        }
         s += "];\n";
         s += &assets_rs(mods)?;
         s += &WELD_MOD.replace("LOG", log);
@@ -292,7 +297,7 @@ const WELD_MOD: &str = r#"
 /// WebAssembly mod uses, backed by `weld_api` directly. Weld adds `use crate::mods::weld_mod;` to each
 /// mod file that uses it.
 pub mod weld_mod {
-    pub use super::weld_api::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};
+    pub use super::weld_api::{BlockBuilder, CreativeTab, ItemBuilder, ModBlock, ModItem, Registrar};
 
     /// Declared drops: the same file the `weld-mod` crate includes (`weld_api/src/loot_model.rs`).
     pub mod loot {

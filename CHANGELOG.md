@@ -3,6 +3,18 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.12 (2026-12-19): Phase 2 step 8b, a creative tab per mod
+
+Design: `docs/design/client.md` 8b. Needs Weld Client 0.1.3 (bundle format 4) on servers whose mods have items.
+- Every mod with items gets a **creative tab** for players with Weld Client: named after the mod (`name` in
+  `mod.toml`, else its id), its first item on the tab, all its items (block items too) in registration order.
+- `reg.creative_tab().icon("ruby").name("Gems")` changes the icon (one of the mod's items or any other) and the
+  name, in both forms (WIT `weld:api@0.1.8`: `creative-tab-icon`, `creative-tab-name`). A wrong icon, or a tab on
+  a mod with no items, stops the server with the mod named.
+- Bundle format 4: the content list's `tabs`; without tabs the content list is as before.
+- Weld writes each mod's name for the server (`NAMES`, next to `VERSIONS`); packages keep theirs.
+- Example Gems: a "Gems" tab with a ruby on it.
+
 ## 0.2.11 (2026-12-19): Phase 2 step 8a, item settings and block light players' clients know
 
 Design: `docs/design/client.md` (all of step 8; 8a is built). Needs Weld Client 0.1.2 when a mod uses it.

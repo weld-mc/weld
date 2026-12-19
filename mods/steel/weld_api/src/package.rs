@@ -54,7 +54,7 @@ use weld::api::log::Level;
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 7;
+pub const API_PATCH: u32 = 8;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -95,6 +95,8 @@ const ALLOWED_WASI: &[&str] = &[
 #[derive(Debug)]
 pub struct PackageInfo {
     pub id: &'static str,
+    /// Its name (`name` in `mod.toml`, else its id), for its creative tab.
+    pub name: &'static str,
     pub version: &'static str,
     /// The weld_api version its component imports (`0.1.P`).
     pub api_version: String,
@@ -308,6 +310,9 @@ enum Op {
     ItemTag(String, u32),
     MigrateProperty(u32, String, String),
     MigrateRename(String, u32),
+    /// The mod's creative tab (0.1.8): its icon, its name.
+    TabIcon(String),
+    TabName(String),
     /// A game event handler (0.1.3): which event, and the mod's handler number.
     Event(EventKind, u32),
     /// Changing another block's drops (0.1.5).
@@ -621,6 +626,12 @@ impl weld::api::registrar::Host for State {
     }
     fn migrate_rename(&mut self, old_name: String, block: u32) {
         self.ops.push(Op::MigrateRename(old_name, block));
+    }
+    fn creative_tab_icon(&mut self, item: String) {
+        self.ops.push(Op::TabIcon(item));
+    }
+    fn creative_tab_name(&mut self, name: String) {
+        self.ops.push(Op::TabName(name));
     }
     fn owner(&mut self) -> String {
         self.owner.to_owned()
@@ -1832,6 +1843,12 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 let b = block(reg, &blocks, h);
                 reg.migrate_rename(&old, b);
             }
+            Op::TabIcon(item) => {
+                reg.creative_tab().icon(&item);
+            }
+            Op::TabName(name) => {
+                reg.creative_tab().name(&name);
+            }
             Op::Event(kind, n) => {
                 use super::hooks::{Hook, ModRef};
                 let owner = ModRef::of(reg.owner);
@@ -1923,6 +1940,7 @@ fn load_one(reg: &mut Registrar<'_>, package: Package) {
             super::hooks::ModRef::of(owner).keep_instance(live);
             reg.out.packages.push(PackageInfo {
                 id: owner,
+                name: Box::leak(package.manifest.name.clone().unwrap_or_else(|| owner.to_owned()).into_boxed_str()),
                 version: Box::leak(package.manifest.version.into_boxed_str()),
                 api_version,
                 assets: package.assets,
@@ -2148,7 +2166,7 @@ mod tests {
         assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.7"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.8"));
         // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
         let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
         assert_eq!(reg.out.drops[0].loot, glow);

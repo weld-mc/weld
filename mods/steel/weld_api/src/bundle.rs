@@ -211,7 +211,25 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
             json_text(&e.name)
         );
     }
-    let _ = writeln!(out, "  ]");
+    // Format 4: each mod's creative tab; left out when there are none, so older formats stay as they were.
+    if registered.tabs.is_empty() {
+        let _ = writeln!(out, "  ]");
+    } else {
+        let _ = writeln!(out, "  ],");
+        let _ = writeln!(out, "  \"tabs\": [");
+        for (i, t) in registered.tabs.iter().enumerate() {
+            let comma = if i + 1 < registered.tabs.len() { "," } else { "" };
+            let items = t.items.iter().map(|id| json_text(&id.to_string())).collect::<Vec<_>>().join(", ");
+            let _ = writeln!(
+                out,
+                "    {{ \"mod\": {}, \"icon\": {}, \"name\": {}, \"items\": [{items}] }}{comma}",
+                json_text(t.owner),
+                json_text(&t.icon.to_string()),
+                json_text(&t.name)
+            );
+        }
+        let _ = writeln!(out, "  ]");
+    }
     let _ = writeln!(out, "}}");
     out
 }
@@ -414,6 +432,24 @@ mod tests {
         assert!(content["entries"][1].get("block").is_none(), "items have no block settings");
         let pack: serde_json::Value = serde_json::from_slice(&files["pack.mcmeta"]).unwrap();
         assert!(pack["pack"]["min_format"][0].as_u64().unwrap() > 0);
+    }
+
+    /// Format 4 (client.md 8b): each mod's creative tab; without tabs the content list is as before.
+    #[test]
+    fn tabs_are_written_and_raise_the_format() {
+        let mut r = registered();
+        let plain: serde_json::Value = serde_json::from_slice(&read_zip(&build(&r, &Patches::new(), &[]).bytes)["weld/content.json"]).unwrap();
+        assert!(plain.get("tabs").is_none());
+        r.tabs.push(crate::mods::weld_api::Tab {
+            owner: "gems",
+            icon: Identifier::new_static("gems", "ruby"),
+            name: "Gems \"red\"".into(),
+            items: vec![Identifier::new_static("gems", "ruby_ore"), Identifier::new_static("gems", "ruby")],
+        });
+        let b = build(&r, &Patches::new(), &[]);
+        let c: serde_json::Value = serde_json::from_slice(&read_zip(&b.bytes)["weld/content.json"]).unwrap();
+        assert_eq!((c["bundle_format"].as_u64(), b.format), (Some(4), 4));
+        assert_eq!(c["tabs"], serde_json::json!([{ "mod": "gems", "icon": "gems:ruby", "name": "Gems \"red\"", "items": ["gems:ruby_ore", "gems:ruby"] }]));
     }
 
     /// Format 3 (client.md 8a): only a server whose content uses item settings or light sends it.

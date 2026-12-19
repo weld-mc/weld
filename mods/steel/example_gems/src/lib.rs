@@ -63,6 +63,9 @@ pub fn register(reg: &mut Registrar) {
     // Sugar you can eat: a food setting on an item that isn't food, drawn with sugar's model.
     reg.item("ruby_candy").copy_of("minecraft:sugar").model("minecraft:item/sugar").food(3, 0.4).register();
 
+    // Its creative tab, for players with Weld Client: all of the mod's items, a ruby on the tab.
+    reg.creative_tab().icon("ruby").name("Gems");
+
     // The loot event (step 7c): dungeon chests sometimes hold one to three rubies.
     reg.on_loot(|ev| {
         if ev.table() == "minecraft:chests/simple_dungeon" && ev.chance(0.5) {
