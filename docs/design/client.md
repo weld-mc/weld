@@ -283,6 +283,37 @@ canonical ABI is enough (r1). The spike tries (d) first, then (a).
 
 The result goes into this document (as-built) and decides 8d's scope and 8f's engine and ABI.
 
+### Spike result (2026-12-19)
+
+Chicory 1.7.5 (runtime, its runtime compiler, and its wasm parser: 505 KB in the jar; the compiler uses the ASM
+that Minecraft already ships). The guests are Rust built for `wasm32-unknown-unknown`: a HUD of 20 elements (10 bars,
+10 labels), in a hand-written layout (option a) and through wit-bindgen 0.46's core output (option d); a 926 KB
+module of generated functions; a part that never returns. Measured in JUnit and in the dev client (a singleplayer
+world, three HUD parts on their own workers at 20 Hz, drawn at the end of `Hud.extractRenderState`).
+
+| Budget | Measured | Verdict |
+|---|---|---|
+| Update of 20 elements under 50 µs | compiled: (a) median 4.5 µs, p99 8 µs; (d) 6.5 µs, p99 22 µs. Interpreter: (a) 41 µs, (d) 240 µs | met, compiled only |
+| Drawing under 20 µs per list, under 1 ms a frame with three mods | three lists (60 elements, 30 of them text): median 60 µs, p99 150 to 190 µs a frame; most of it is vanilla's text extraction | per frame met; per list at the median, over at p99 |
+| A 1 MB module ready at join under 200 ms | parse about 300 ms + compile about 550 ms (150 ms from Chicory's compile cache), done once; then an instance from the compiled code 1.5 to 7 ms | met if parsing and compiling happen at game start, off the render thread |
+| A looping part stopped within a second, no frame-rate loss | compiled code throws `ChicoryInterruptedException` within 1 ms of `Thread.interrupt()`; the watchdog switched it off with the frame rate unchanged. The **interpreter ignores interrupts**: its worker kept running | met, compiled only |
+
+What it decides:
+- **Engine: Chicory, always compiled** (`MachineFactoryCompiler`), never the interpreter: only compiled code is fast
+  enough and can be stopped. Modules are parsed and compiled when the game starts (the bundle is installed then),
+  on a worker, with the compiled classes kept by Chicory's `Cache` interface in Weld Client's folder, keyed by the
+  module's hash; a join only builds instances.
+- **Stopping a part**: the watchdog interrupts the worker and the part is switched off; workers no longer need to
+  be abandoned, so the "at most two abandoned workers" rule stays only as a fallback (a worker that doesn't end
+  within a second of the interrupt).
+- **ABI: option (d) works**: wit-bindgen's core output plus about 20 lines of Java per shape (a `list<record>` with a
+  string, `cabi_post_*` after reading). WIT stays the one description; client worlds keep to simple types. Whether
+  Chicory runs components was not checked: (d) doesn't need it.
+- **8d's scope**: code can produce a HUD within budget, so 8d's data templates stay as designed (no code download
+  needed for a simple HUD), and 8f's client code draws through the same draw lists.
+- Not measured: memory limits for a guest (Chicory's memory limits are to be set per instance in 8f), many mods at
+  once, a slow machine.
+
 ---
 
 ## 8b. A creative tab per mod
