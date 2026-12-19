@@ -408,6 +408,24 @@ count = 1
 async = true
 hook = "steel_login::weld::send_hello"
 
+# The player is made: remember whether their Weld Client is ready, for mod screens (client.md 8c, bug M9).
+[[inject]]
+file = "steel-login/src/handlers/config.rs"
+target = "JavaTcpClient::finish_configuration"
+at = "before"
+call = "queue_player_join"
+count = 1
+fn_args = true
+call_args = true
+hook = "steel_login::weld::player_made"
+
+# A mod screen closing runs its waiting button presses before its items go back (client.md 8c, bug M8).
+[[inject]]
+file = "steel-core/src/inventory/menu/mod.rs"
+target = "Menu::removed"
+at = "head"
+hook = "menu_removed"
+
 # The reply, the pong, our other channels, and a finish that comes before the handshake is done.
 [[inject]]
 file = "steel-login/src/tcp_client.rs"

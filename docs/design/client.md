@@ -480,7 +480,29 @@ from 7a/7b); a click costs recording the button in its menu. Measured in the ste
 
 ### Open questions
 
-3. Screens hold items only while open until block entities (step 9). Proposed: yes. Before 8c.
+3. ~~Screens hold items only while open until block entities (step 9).~~ Yes (Sjims, 2026-12-19).
+
+### As built: 8c-1, the server in the woven form
+
+`weld_api/src/menus.rs`. Differences from the design above:
+- **Every screen slot is returned on close**, not only `.input()` ones (there's no `.input()`): with nothing
+  kept between openings, an output left in the slot would otherwise be lost.
+- Opened with `ctx.open_menu(menu, title)` on `UseContext` (no `ctx.player()` object yet); it returns false
+  without Weld Client, for a switched-off mod, or for a screen that didn't register.
+- `shift_click(from, to, fill)` has a sibling `shift_click_any(from, &[to...], fill)`; one route per source
+  (SteelMC panics on overlapping sources, so it's checked at registration). "player" names the whole
+  inventory; with the fallback, its routes' targets come first, then the other half (vanilla's crafting table).
+- **Who has Weld Client (M9):** the handshake state lives on the connection, which the player object can't see,
+  so a `before` hook on `queue_player_join` in `finish_configuration` records the player's UUID when the
+  handshake ended *Ready*; `player_left_event` forgets it.
+- `MenuContext`: `item`, `count`, `remove`, `insert` (returns what didn't fit), `move_items` (all or nothing),
+  `data`/`set_data` (clamped to 0..max), `pos`, `world` (queued), `tell_player`, `player_name`. A slot or bar
+  name the layout doesn't have panics, which fails the mod like any hook mistake.
+- Checked at registration (M5): size 1 to 256, every part inside, slot squares (18 px) and the inventory
+  (162 x 76) not overlapping, names unique and a-z0-9_, tags and items exist, max 1 to 32767, at most 64
+  buttons, routes to known parts and never to themselves.
+- Tested in `menus/tests.rs` (8 tests): M2, M3, M5, M7, M8 (a press before close, and dropped when invalid),
+  P1, F1, slot moves. Not yet: M9 with fake clients (8c-2, with the bundle), M1, M4, M6 (in game, 8c-4).
 
 ---
 

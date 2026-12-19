@@ -182,6 +182,15 @@ async fn on_pong(c: &JavaTcpClient, state: State, id: Option<i32>) -> Connection
     }
 }
 
+/// Hook (`before` the join is queued in `finish_configuration`): the player's Weld Client answered *Ready*,
+/// so mod screens may be shown to them (`menus::has_client`, bug M9).
+pub fn player_made<R>(c: &JavaTcpClient, player: &std::sync::Arc<steel_core::player::Player>) -> Option<R> {
+    if matches!(c.weld_handshake.get(), State::Done { .. }) {
+        steel_core::mods::weld_api::mark_with_client(player.gameprofile.id());
+    }
+    None
+}
+
 /// Sends the bundle outside the login deadline (a large one on a slow line would outlast it), under
 /// a time limit of its own, then starts a fresh deadline so a client that doesn't leave is dropped.
 async fn send_bundle(c: &JavaTcpClient, bundle: &'static Bundle) {

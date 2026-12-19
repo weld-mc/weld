@@ -299,6 +299,11 @@ const WELD_MOD: &str = r#"
 pub mod weld_mod {
     pub use super::weld_api::{BlockBuilder, CreativeTab, ItemBuilder, ModBlock, ModItem, Registrar};
 
+    /// Mod screens: their builder, handle and what their hooks get (`Registrar::menu`).
+    pub mod menus {
+        pub use super::super::weld_api::menus::{Fill, MenuBuilder, MenuContext, ModMenu};
+    }
+
     /// Declared drops: the same file the `weld-mod` crate includes (`weld_api/src/loot_model.rs`).
     pub mod loot {
         pub use super::super::weld_api::loot::model::*;
@@ -323,6 +328,7 @@ pub mod weld_mod {
         pub use super::events::Verdict;
         pub use super::hooks::{Drops, Pos, State, Used};
         pub use super::loot::{Loot, Tier, Tool};
+        pub use super::menus::{Fill, MenuContext, ModMenu};
         pub use super::state::ModState;
         pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};
     }

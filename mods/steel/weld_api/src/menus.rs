@@ -1,0 +1,898 @@
+//! Mod screens (design, client.md 8c): a mod describes a screen's layout once (`Registrar::menu`), Weld
+//! registers a menu type for it, and an `on_used` hook opens it (`UseContext::open_menu`). Players with Weld
+//! Client see the screen drawn from the layout; the server runs it with SteelMC's own menus.
+//!
+//! - **Slots** are a container of the menu's own: they hold items only while the screen is open, and
+//!   everything in them goes back to the player on close (until block entities, step 9).
+//! - **Buttons** use vanilla's button-click packet. A press waits in its menu and runs at the menu's next
+//!   tick, before `on_tick`, with the containers locked (bug M3: it can only reach its own menu). A press
+//!   just before closing runs before the items go back (`menu_removed`), unless the menu was closed because
+//!   it's no longer valid (bug M8). At most `MAX_PENDING` wait (bug P1).
+//! - **Numbers** (progress bars) are vanilla's data slots, so the wire limit is an `i16`.
+//! - **Hooks** move items at once, under the menu's lock, through `MenuContext` (each move is atomic, the
+//!   hook as a whole isn't); world changes are queued and applied after the hook, as everywhere.
+//! - A menu is still valid only while its mod is on (bug F1), and, for one opened from a block, while the
+//!   block is there and the player within reach (bug M7).
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use steel_registry::blocks::BlockRef;
+use steel_registry::item_stack::ItemStack;
+use steel_registry::menu_type::{MenuType, MenuTypeRef};
+use steel_registry::{REGISTRY, Registry, RegistryExt, TaggedRegistryExt};
+use steel_utils::locks::IntoShared as _;
+use steel_utils::{BlockPos, Downcast as _, Identifier};
+use text_components::TextComponent;
+use uuid::Uuid;
+
+use crate::inventory::container::SimpleContainer;
+use crate::inventory::lock::{ContainerId, ContainerLockGuard};
+use crate::inventory::menu::{DataSlot, FillDirection, Menu, MenuBehavior, MenuBuilder as SteelMenuBuilder, MenuKind, Section, SectionKind, still_valid_block};
+use crate::player::Player;
+use crate::world::World as SteelWorld;
+
+use super::hooks::{Held, Hook, Limits, ModRef, Pos, World};
+
+/// Button presses waiting in one menu; more are dropped (bug P1).
+pub const MAX_PENDING: usize = 8;
+/// A slot as the client draws it: 18 by 18 pixels from its position (16 for the item, 1 of border around).
+const SLOT_SIZE: i32 = 18;
+/// The player's inventory as the client draws it: 9 by 4 slots, the hotbar 4 pixels below the rest.
+const INVENTORY_SIZE: (i32, i32) = (9 * SLOT_SIZE, 4 * SLOT_SIZE + 4);
+/// A screen larger than this is refused (vanilla's largest, the creative inventory, is 195 by 136).
+const MAX_SIZE: i32 = 256;
+/// More than this many buttons on one screen is refused (the button id is a byte in vanilla's packet).
+const MAX_BUTTONS: usize = 64;
+
+/// Which way shift-clicked items fill the slots they go to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fill {
+    /// From the first slot on.
+    Forward,
+    /// From the last slot back (vanilla's furnace output fills the hotbar first).
+    Backward,
+}
+
+/// Which way a progress bar fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Towards {
+    Right,
+    Left,
+    Up,
+    Down,
+}
+
+/// What a slot takes from the player.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Accepts {
+    Anything,
+    Item(Identifier),
+    Tag(Identifier),
+    /// Nothing: a slot the player only takes from (an output).
+    Nothing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotLayout {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub accepts: Accepts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgressLayout {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    /// The sprite drawn as it fills (a GUI sprite, as `minecraft:container/furnace/burn_progress`).
+    pub sprite: Identifier,
+    pub max: i32,
+    pub towards: Towards,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ButtonLayout {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub label: String,
+}
+
+/// A shift-click route: items shift-clicked in `from` go to the first of `to` that takes them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteLayout {
+    pub from: String,
+    pub to: Vec<String>,
+    pub fill: Fill,
+}
+
+/// What a client needs to draw a mod screen and predict it (the bundle writes it, 8c-2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    pub id: Identifier,
+    pub width: i32,
+    pub height: i32,
+    /// A plain texture drawn under everything, as `example_gems:textures/gui/polisher.png`.
+    pub background: Option<Identifier>,
+    pub title: (i32, i32),
+    pub slots: Vec<SlotLayout>,
+    /// Where the player's inventory is drawn (its top-left slot), if the screen shows it.
+    pub player_inventory: Option<(i32, i32)>,
+    pub routes: Vec<RouteLayout>,
+    /// Shift-clicks between the inventory and the hotbar when no route takes the items.
+    pub fallback: bool,
+    pub progress: Vec<ProgressLayout>,
+    pub buttons: Vec<ButtonLayout>,
+}
+
+/// The name a route uses for the player's whole inventory.
+pub const PLAYER: &str = "player";
+
+impl Layout {
+    /// The slots the client builds: the screen's, then the player's 36 if it shows them (bug M2).
+    #[must_use]
+    pub fn slot_count(&self) -> usize {
+        self.slots.len() + if self.player_inventory.is_some() { 36 } else { 0 }
+    }
+
+    fn slot(&self, name: &str) -> Option<usize> {
+        self.slots.iter().position(|s| s.name == name)
+    }
+
+    /// Everything wrong with the layout (bug M5 and the routes SteelMC would refuse with a panic).
+    fn problems(&self, registry: &Registry) -> Vec<String> {
+        let mut out = Vec::new();
+        if !(1..=MAX_SIZE).contains(&self.width) || !(1..=MAX_SIZE).contains(&self.height) {
+            out.push(format!("its size {}x{} is not 1 to {MAX_SIZE} each way", self.width, self.height));
+            return out;
+        }
+        let inside = |x: i32, y: i32, w: i32, h: i32| x >= 0 && y >= 0 && x + w <= self.width && y + h <= self.height;
+        let mut names = HashSet::new();
+        let mut name = |n: &str, out: &mut Vec<String>| {
+            if n == PLAYER || !valid_name(n) {
+                out.push(format!("\"{n}\" is not a valid name (a-z, 0-9, _; not \"{PLAYER}\")"));
+            } else if !names.insert(n.to_owned()) {
+                out.push(format!("two parts are named \"{n}\""));
+            }
+        };
+        // Slot squares (and the inventory's) mustn't overlap: the client couldn't tell them apart.
+        let mut squares: Vec<(String, i32, i32, i32, i32)> = Vec::new();
+        for s in &self.slots {
+            name(&s.name, &mut out);
+            if !inside(s.x, s.y, SLOT_SIZE, SLOT_SIZE) {
+                out.push(format!("slot \"{}\" is outside the screen", s.name));
+            }
+            match &s.accepts {
+                Accepts::Item(id) if registry.items.by_key(id).is_none() => out.push(format!("slot \"{}\": \"{id}\" is not an item", s.name)),
+                Accepts::Tag(t) if !registry.items.tag_keys().any(|k| k == t) => out.push(format!("slot \"{}\": item tag \"{t}\" doesn't exist", s.name)),
+                _ => {}
+            }
+            squares.push((format!("slot \"{}\"", s.name), s.x, s.y, SLOT_SIZE, SLOT_SIZE));
+        }
+        if let Some((x, y)) = self.player_inventory {
+            if !inside(x, y, INVENTORY_SIZE.0, INVENTORY_SIZE.1) {
+                out.push("the player's inventory is outside the screen".to_owned());
+            }
+            squares.push(("the player's inventory".to_owned(), x, y, INVENTORY_SIZE.0, INVENTORY_SIZE.1));
+        }
+        for (i, a) in squares.iter().enumerate() {
+            for b in &squares[i + 1..] {
+                if a.1 < b.1 + b.3 && b.1 < a.1 + a.3 && a.2 < b.2 + b.4 && b.2 < a.2 + a.4 {
+                    out.push(format!("{} and {} overlap", a.0, b.0));
+                }
+            }
+        }
+        for p in &self.progress {
+            name(&p.name, &mut out);
+            if p.width < 1 || p.height < 1 || !inside(p.x, p.y, p.width, p.height) {
+                out.push(format!("progress \"{}\" is outside the screen", p.name));
+            }
+            if !(1..=i32::from(i16::MAX)).contains(&p.max) {
+                out.push(format!("progress \"{}\": its max {} is not 1 to {}", p.name, p.max, i16::MAX));
+            }
+        }
+        if self.buttons.len() > MAX_BUTTONS {
+            out.push(format!("it has {} buttons, more than {MAX_BUTTONS}", self.buttons.len()));
+        }
+        for b in &self.buttons {
+            name(&b.name, &mut out);
+            if b.width < 1 || b.height < 1 || !inside(b.x, b.y, b.width, b.height) {
+                out.push(format!("button \"{}\" is outside the screen", b.name));
+            }
+        }
+        let known = |n: &str| self.slot(n).is_some() || (n == PLAYER && self.player_inventory.is_some());
+        let mut sources = HashSet::new();
+        for r in &self.routes {
+            for n in std::iter::once(&r.from).chain(&r.to) {
+                if !known(n) {
+                    out.push(format!("shift_click: \"{n}\" is not a slot{}", if n == PLAYER { " (the screen has no player_inventory)" } else { "" }));
+                }
+            }
+            if r.to.contains(&r.from) {
+                out.push(format!("shift_click: \"{}\" goes to itself", r.from));
+            }
+            if !sources.insert(r.from.clone()) {
+                out.push(format!("shift_click: two routes from \"{}\" (list the targets in one)", r.from));
+            }
+        }
+        if self.fallback && self.player_inventory.is_none() {
+            out.push("inventory_hotbar_fallback needs a player_inventory".to_owned());
+        }
+        if !inside(self.title.0, self.title.1, 1, 1) {
+            out.push("the title is outside the screen".to_owned());
+        }
+        out
+    }
+}
+
+fn valid_name(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 32 && n.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_'))
+}
+
+pub(crate) type ButtonHook = Arc<dyn Fn(&MenuContext<'_>, &str) + Send + Sync>;
+pub(crate) type MenuTickHook = Arc<dyn Fn(&MenuContext<'_>) + Send + Sync>;
+
+/// A registered mod screen: its layout, its menu type, and its mod's hooks.
+pub struct MenuDef {
+    pub layout: Layout,
+    pub menu_type: MenuTypeRef,
+    pub owner: ModRef,
+    /// Valid only while the block it was opened from is there and the player in reach (`reach_from_block`).
+    pub from_block: bool,
+    pub(crate) on_button: Option<Hook<ButtonHook>>,
+    pub(crate) on_tick: Option<Hook<MenuTickHook>>,
+}
+
+impl std::fmt::Debug for MenuDef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MenuDef").field("layout", &self.layout).field("owner", &self.owner.id()).finish_non_exhaustive()
+    }
+}
+
+/// A mod screen a mod registered (`Registrar::menu`); open it with `UseContext::open_menu`.
+#[derive(Debug, Clone, Copy)]
+pub struct ModMenu(pub(crate) Option<usize>);
+
+impl ModMenu {
+    /// The screen's definition, once registration is done.
+    #[must_use]
+    pub fn def(self) -> Option<&'static Arc<MenuDef>> {
+        super::registered()?.menus.get(self.0?)
+    }
+}
+
+/// A mod screen being described; see `Registrar::menu`.
+#[must_use = "finish the screen with .register()"]
+pub struct MenuBuilder<'r, 'a> {
+    pub(crate) reg: &'r mut super::Registrar<'a>,
+    pub(crate) name: String,
+    pub(crate) layout: Layout,
+    pub(crate) from_block: bool,
+    pub(crate) on_button: Option<Hook<ButtonHook>>,
+    pub(crate) on_tick: Option<Hook<MenuTickHook>>,
+    /// What the last `slot`, `progress` or `button` was, for the settings that follow it.
+    last: Last,
+    errors: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Last {
+    None,
+    Slot,
+    Progress,
+    Button,
+}
+
+impl<'r, 'a> MenuBuilder<'r, 'a> {
+    pub(crate) fn new(reg: &'r mut super::Registrar<'a>, name: &str) -> Self {
+        let id = Identifier::new(reg.owner().to_owned(), name.to_owned());
+        Self {
+            reg,
+            name: name.to_owned(),
+            layout: Layout {
+                id,
+                width: 176,
+                height: 166,
+                background: None,
+                title: (8, 6),
+                slots: Vec::new(),
+                player_inventory: None,
+                routes: Vec::new(),
+                fallback: false,
+                progress: Vec::new(),
+                buttons: Vec::new(),
+            },
+            from_block: false,
+            on_button: None,
+            on_tick: None,
+            last: Last::None,
+            errors: Vec::new(),
+        }
+    }
+
+    /// The screen's size in pixels (default 176 by 166, vanilla's chest-sized screens).
+    pub fn size(mut self, width: i32, height: i32) -> Self {
+        self.layout.width = width;
+        self.layout.height = height;
+        self
+    }
+
+    /// The texture drawn under everything, as "example_gems:textures/gui/polisher.png" (the mod's `assets/`).
+    pub fn background(mut self, texture: &str) -> Self {
+        match texture.parse() {
+            Ok(id) => self.layout.background = Some(id),
+            Err(_) => self.errors.push(format!("background \"{texture}\" is not a valid id")),
+        }
+        self
+    }
+
+    /// Where the title is drawn (default 8, 6).
+    pub fn title_at(mut self, x: i32, y: i32) -> Self {
+        self.layout.title = (x, y);
+        self
+    }
+
+    /// A slot, its top-left corner at `x`, `y`. It takes anything until `accepts` or `take_only` say otherwise.
+    pub fn slot(mut self, name: &str, x: i32, y: i32) -> Self {
+        self.layout.slots.push(SlotLayout { name: name.to_owned(), x, y, accepts: Accepts::Anything });
+        self.last = Last::Slot;
+        self
+    }
+
+    fn last_slot(&mut self, setting: &str) -> Option<&mut SlotLayout> {
+        if matches!(self.last, Last::Slot) {
+            return self.layout.slots.last_mut();
+        }
+        self.errors.push(format!("{setting} goes right after a slot"));
+        None
+    }
+
+    /// The slot takes only this item from the player.
+    pub fn accepts(mut self, item: &str) -> Self {
+        match item.parse() {
+            Ok(id) => {
+                if let Some(s) = self.last_slot("accepts") {
+                    s.accepts = Accepts::Item(id);
+                }
+            }
+            Err(_) => self.errors.push(format!("accepts: \"{item}\" is not a valid id")),
+        }
+        self
+    }
+
+    /// The slot takes only items in this item tag from the player.
+    pub fn accepts_tag(mut self, tag: &str) -> Self {
+        match tag.parse() {
+            Ok(id) => {
+                if let Some(s) = self.last_slot("accepts_tag") {
+                    s.accepts = Accepts::Tag(id);
+                }
+            }
+            Err(_) => self.errors.push(format!("accepts_tag: \"{tag}\" is not a valid id")),
+        }
+        self
+    }
+
+    /// The player only takes from the slot (an output); the mod's hooks still put items in.
+    pub fn take_only(mut self) -> Self {
+        if let Some(s) = self.last_slot("take_only") {
+            s.accepts = Accepts::Nothing;
+        }
+        self
+    }
+
+    /// The player's inventory, its top-left slot at `x`, `y` (the hotbar 4 pixels below the rest, as vanilla).
+    /// Shift-click routes call it "player".
+    pub fn player_inventory(mut self, x: i32, y: i32) -> Self {
+        self.layout.player_inventory = Some((x, y));
+        self
+    }
+
+    /// Shift-clicking an item in `from` (a slot, or "player") moves it to `to`. One route per `from`; to send
+    /// to several, the first that takes it wins, use `shift_click_any`.
+    pub fn shift_click(self, from: &str, to: &str, fill: Fill) -> Self {
+        self.shift_click_any(from, &[to], fill)
+    }
+
+    /// As `shift_click`, to the first of `to` that takes the item.
+    pub fn shift_click_any(mut self, from: &str, to: &[&str], fill: Fill) -> Self {
+        self.layout.routes.push(RouteLayout { from: from.to_owned(), to: to.iter().map(|&t| t.to_owned()).collect(), fill });
+        self
+    }
+
+    /// Shift-clicking in the player's inventory moves items between the inventory and the hotbar when no
+    /// route takes them, as vanilla's screens do.
+    pub fn inventory_hotbar_fallback(mut self) -> Self {
+        self.layout.fallback = true;
+        self
+    }
+
+    /// A progress bar: a number the mod sets (`MenuContext::set_data`), drawn as `sprite` filled in
+    /// proportion to `max` (set with `.max`, default 100), left to right unless `.towards_*` says otherwise.
+    pub fn progress(mut self, name: &str, x: i32, y: i32, width: i32, height: i32, sprite: &str) -> Self {
+        let Ok(sprite) = sprite.parse() else {
+            self.errors.push(format!("progress \"{name}\": \"{sprite}\" is not a valid id"));
+            return self;
+        };
+        self.layout.progress.push(ProgressLayout { name: name.to_owned(), x, y, width, height, sprite, max: 100, towards: Towards::Right });
+        self.last = Last::Progress;
+        self
+    }
+
+    fn last_progress(&mut self, setting: &str) -> Option<&mut ProgressLayout> {
+        if matches!(self.last, Last::Progress) {
+            return self.layout.progress.last_mut();
+        }
+        self.errors.push(format!("{setting} goes right after a progress bar"));
+        None
+    }
+
+    /// The progress bar's full value.
+    pub fn max(mut self, max: i32) -> Self {
+        if let Some(p) = self.last_progress("max") {
+            p.max = max;
+        }
+        self
+    }
+
+    pub fn towards_right(self) -> Self {
+        self.towards(Towards::Right, "towards_right")
+    }
+
+    pub fn towards_left(self) -> Self {
+        self.towards(Towards::Left, "towards_left")
+    }
+
+    pub fn towards_up(self) -> Self {
+        self.towards(Towards::Up, "towards_up")
+    }
+
+    pub fn towards_down(self) -> Self {
+        self.towards(Towards::Down, "towards_down")
+    }
+
+    fn towards(mut self, towards: Towards, setting: &str) -> Self {
+        if let Some(p) = self.last_progress(setting) {
+            p.towards = towards;
+        }
+        self
+    }
+
+    /// A button; its presses reach `on_button` with its name.
+    pub fn button(mut self, name: &str, x: i32, y: i32, width: i32, height: i32) -> Self {
+        self.layout.buttons.push(ButtonLayout { name: name.to_owned(), x, y, width, height, label: String::new() });
+        self.last = Last::Button;
+        self
+    }
+
+    /// The button's text.
+    pub fn label(mut self, text: &str) -> Self {
+        if matches!(self.last, Last::Button) {
+            if let Some(b) = self.layout.buttons.last_mut() {
+                text.clone_into(&mut b.label);
+            }
+        } else {
+            self.errors.push("label goes right after a button".to_owned());
+        }
+        self
+    }
+
+    /// The screen closes when the block it was opened from is gone or the player walks out of reach.
+    pub fn reach_from_block(mut self) -> Self {
+        self.from_block = true;
+        self
+    }
+
+    /// Runs at the menu's next tick after a button press (before `on_tick`), with the button's name.
+    pub fn on_button(mut self, hook: impl Fn(&MenuContext<'_>, &str) + Send + Sync + 'static) -> Self {
+        self.on_button = Some(Hook::Native(Arc::new(hook)));
+        self
+    }
+
+    /// Runs every tick while the screen is open, for each player who has it open.
+    pub fn on_tick(mut self, hook: impl Fn(&MenuContext<'_>) + Send + Sync + 'static) -> Self {
+        self.on_tick = Some(Hook::Native(Arc::new(hook)));
+        self
+    }
+
+    /// Adds the screen: checks its layout and registers its menu type, `<mod id>:<name>`.
+    pub fn register(self) -> ModMenu {
+        let Self { reg, name, layout, from_block, on_button, on_tick, errors, .. } = self;
+        let mut problems = errors;
+        if valid_name(&name) {
+            if reg.registry.menu_types.by_key(&layout.id).is_some() {
+                problems.push("is registered twice".to_owned());
+            }
+        } else {
+            problems.push("is not a valid name (a-z, 0-9, _)".to_owned());
+        }
+        problems.extend(layout.problems(reg.registry));
+        if !problems.is_empty() {
+            for p in problems {
+                reg.error(format_args!("menu \"{name}\": {p}"));
+            }
+            return ModMenu(None);
+        }
+        let menu_type: MenuTypeRef = Box::leak(Box::new(MenuType { key: layout.id.clone(), slot_count: layout.slot_count() }));
+        reg.registry.menu_types.register(menu_type);
+        let owner = ModRef::of(reg.owner());
+        reg.out.menus.push(Arc::new(MenuDef { layout, menu_type, owner, from_block, on_button, on_tick }));
+        ModMenu(Some(reg.out.menus.len() - 1))
+    }
+}
+
+// ---- Who has Weld Client ----
+
+/// The players whose Weld Client answered *Ready* in the handshake: only they can be shown a mod screen
+/// (bug M9: a vanilla client can't decode the menu type and is disconnected).
+fn with_client() -> &'static Mutex<HashSet<Uuid>> {
+    static SET: OnceLock<Mutex<HashSet<Uuid>>> = OnceLock::new();
+    SET.get_or_init(Mutex::default)
+}
+
+/// The handshake ended with Weld Client *Ready* for this player (`steel_login::weld::player_made`).
+pub fn mark_with_client(player: Uuid) {
+    super::lock(with_client()).insert(player);
+}
+
+/// The player left.
+pub fn forget_player(player: Uuid) {
+    super::lock(with_client()).remove(&player);
+}
+
+/// Whether the player has Weld Client with this server's content.
+#[must_use]
+pub fn has_client(player: &Player) -> bool {
+    super::lock(with_client()).contains(&player.gameprofile.id())
+}
+
+// ---- Opening ----
+
+/// Opens a mod screen for the player; `false` when it can't be (no Weld Client, the mod switched off, a menu
+/// that failed to register). `from` is the block it was opened from.
+pub(crate) fn open(menu: ModMenu, title: &str, player: &Player, from: Option<(BlockPos, BlockRef)>) -> bool {
+    let Some(def) = menu.def() else { return false };
+    if def.owner.is_off() {
+        return false;
+    }
+    if !has_client(player) {
+        log::debug!("[Weld API] mod `{}`: menu {} not opened for {}: no Weld Client", def.owner.id(), def.layout.id, player.gameprofile.name());
+        return false;
+    }
+    let def = Arc::clone(def);
+    let inventory = Arc::clone(&player.inventory);
+    let from = from.filter(|_| def.from_block);
+    player.open_menu(TextComponent::plain(title.to_owned()), move |context| build(def, &inventory, context.container_id, from));
+    true
+}
+
+/// The menu: the screen's slots over a container of its own, the player's inventory, the routes, a data slot
+/// per progress bar.
+fn build(
+    def: Arc<MenuDef>,
+    inventory: &steel_utils::locks::Shared<crate::player::player_inventory::PlayerInventory>,
+    container_id: u8,
+    from: Option<(BlockPos, BlockRef)>,
+) -> Menu {
+    let layout = &def.layout;
+    let container = SimpleContainer::new(layout.slots.len()).into_shared();
+    let storage = ContainerId::from_arc(&container);
+    let mut b = SteelMenuBuilder::new(def.menu_type, container_id);
+    let sections: Vec<Section> = layout
+        .slots
+        .iter()
+        .enumerate()
+        .map(|(i, s)| b.section_at(Arc::clone(&container), [i], section_kind(&s.accepts)))
+        .collect();
+    let player = layout.player_inventory.map(|_| b.player_inventory(inventory));
+    let data: Vec<DataSlot> = layout.progress.iter().map(|_| b.data_slot(0)).collect();
+    let section = |name: &str| sections[layout.slot(name).expect("checked at registration")];
+    let fill = |f: Fill| if f == Fill::Forward { FillDirection::Forward } else { FillDirection::Backward };
+    let mut from_player: Option<(Vec<Section>, Fill)> = None;
+    for r in &layout.routes {
+        let player = player.as_ref();
+        let targets: Vec<Section> = r
+            .to
+            .iter()
+            .flat_map(|t| if t == PLAYER { player.map(|p| vec![p.main(), p.hotbar()]).unwrap_or_default() } else { vec![section(t)] })
+            .collect();
+        if r.from == PLAYER {
+            from_player = Some((targets, r.fill));
+        } else {
+            b.route(section(&r.from), targets, fill(r.fill));
+        }
+    }
+    if let Some(p) = &player {
+        let (targets, f) = from_player.unwrap_or((Vec::new(), Fill::Forward));
+        if layout.fallback {
+            // As vanilla's crafting table: the routes' targets first, then the other half of the inventory.
+            b.route(p.main(), targets.iter().copied().chain([p.hotbar()]).collect::<Vec<_>>(), fill(f));
+            b.route(p.hotbar(), targets.iter().copied().chain([p.main()]).collect::<Vec<_>>(), fill(f));
+        } else if !targets.is_empty() {
+            b.route([p.main(), p.hotbar()], targets, fill(f));
+        }
+    }
+    // Everything in the screen's slots goes back to the player on close (no block entities yet).
+    if !sections.is_empty() {
+        b.drain(sections.clone());
+    }
+    b.build(WeldMenuKind { def, storage, data, pending: Vec::new(), from })
+}
+
+fn section_kind(accepts: &Accepts) -> SectionKind {
+    match accepts.clone() {
+        Accepts::Anything => SectionKind::Normal,
+        Accepts::Nothing => SectionKind::take_only(),
+        Accepts::Item(id) => SectionKind::restricted(move |_, stack: &ItemStack| stack.item.key == id),
+        Accepts::Tag(tag) => SectionKind::restricted(move |_, stack: &ItemStack| REGISTRY.items.is_in_tag(stack.item, &tag)),
+    }
+}
+
+// ---- The running menu ----
+
+/// A mod screen's server side.
+pub struct WeldMenuKind {
+    def: Arc<MenuDef>,
+    /// The container behind the screen's slots, by slot index.
+    storage: ContainerId,
+    data: Vec<DataSlot>,
+    /// Button presses waiting for the next tick, by button index (bug M3: they live in their own menu).
+    pending: Vec<usize>,
+    from: Option<(BlockPos, BlockRef)>,
+}
+
+// SAFETY: this Weld-owned key uniquely identifies `WeldMenuKind` in the process.
+unsafe impl steel_utils::DowncastType for WeldMenuKind {
+    const TYPE_KEY: steel_utils::DowncastTypeKey = steel_utils::DowncastTypeKey::new("weld:menu");
+}
+
+impl WeldMenuKind {
+    /// Runs the waiting presses, then (on a tick) `on_tick`, each through the mod's one way in.
+    fn run(&mut self, behavior: &mut MenuBehavior, guard: &mut ContainerLockGuard, player: &Player, tick: bool) {
+        let pending = std::mem::take(&mut self.pending);
+        let def = Arc::clone(&self.def);
+        let world = player.get_world();
+        let ctx = MenuContext {
+            player,
+            world: &world,
+            def: &def,
+            storage: self.storage,
+            data: &self.data,
+            from: self.from,
+            guard: RefCell::new(guard),
+            behavior: RefCell::new(behavior),
+        };
+        for button in pending {
+            let Some(hook) = &def.on_button else { break };
+            let name = &def.layout.buttons[button].name;
+            call(&def, "on_button", |_live| match hook {
+                Hook::Native(f) => {
+                    f(&ctx, name);
+                    Ok(())
+                }
+                Hook::Wasm(_) => Err("WebAssembly menu hooks come in 8c-3".to_owned()),
+            });
+        }
+        if tick && let Some(hook) = &def.on_tick {
+            call(&def, "on_menu_tick", |_live| match hook {
+                Hook::Native(f) => {
+                    f(&ctx);
+                    Ok(())
+                }
+                Hook::Wasm(_) => Err("WebAssembly menu hooks come in 8c-3".to_owned()),
+            });
+        }
+    }
+
+    /// Whether the menu may still act (and stay open): its mod is on, and its block there and in reach.
+    fn valid(&self, player: &Player) -> bool {
+        !self.def.owner.is_off() && self.from.is_none_or(|(pos, block)| still_valid_block(&player.get_world(), pos, block, player))
+    }
+}
+
+/// Calls a menu hook; its world changes are applied after it (its slot changes already are).
+fn call(def: &MenuDef, hook: &str, f: impl FnOnce(Option<&mut super::package::Live>) -> Result<(), String>) {
+    if let Some(((), writes)) = def.owner.enter_writing(hook, Limits::from_settings(), f) {
+        writes.apply(def.owner);
+    }
+}
+
+impl MenuKind for WeldMenuKind {
+    fn click_menu_button(&mut self, _behavior: &mut MenuBehavior, button_id: i32, player: &Player) -> bool {
+        let Some(button) = usize::try_from(button_id).ok().filter(|&b| b < self.def.layout.buttons.len()) else {
+            return false;
+        };
+        if self.pending.len() >= MAX_PENDING {
+            log::debug!("[Weld API] {}: a button press from {} dropped (too many waiting)", self.def.layout.id, player.gameprofile.name());
+            return false;
+        }
+        self.pending.push(button);
+        true
+    }
+
+    fn on_tick(&mut self, behavior: &mut MenuBehavior, guard: &mut ContainerLockGuard, player: &Player) {
+        self.run(behavior, guard, player, true);
+    }
+
+    fn still_valid(&self, _behavior: &MenuBehavior, player: &Player) -> bool {
+        self.valid(player)
+    }
+}
+
+/// Hook (`head` on `Menu::removed`): a mod screen closing runs its waiting button presses first, before its
+/// items go back to the player (bug M8): only if it's still valid and the player is neither dead nor gone
+/// (then its items are dropped or returned as SteelMC does for any menu, and the presses with them).
+pub fn menu_removed(menu: &mut Menu, player: &mut &Player) -> Option<()> {
+    let player: &Player = player;
+    let kind = menu.kind_mut().downcast_mut::<WeldMenuKind>()?;
+    if kind.pending.is_empty() {
+        return None;
+    }
+    if !kind.valid(player) || !player.returns_menu_items_to_inventory() {
+        kind.pending.clear();
+        return None;
+    }
+    // The presses move to a copy of the menu's handles: running them needs the menu's behaviour mutably.
+    let mut runner = WeldMenuKind {
+        def: Arc::clone(&kind.def),
+        storage: kind.storage,
+        data: kind.data.clone(),
+        pending: std::mem::take(&mut kind.pending),
+        from: kind.from,
+    };
+    let Ok(mut guard) = menu.behavior().lock_all_containers() else { return None };
+    runner.run(menu.behavior_mut(), &mut guard, player, false);
+    None
+}
+
+// ---- What menu hooks get ----
+
+/// What `on_button` and `on_tick` get: the screen's slots and numbers, the player, the world.
+pub struct MenuContext<'a> {
+    player: &'a Player,
+    world: &'a Arc<SteelWorld>,
+    def: &'a MenuDef,
+    storage: ContainerId,
+    data: &'a [DataSlot],
+    from: Option<(BlockPos, BlockRef)>,
+    guard: RefCell<&'a mut ContainerLockGuard>,
+    behavior: RefCell<&'a mut MenuBehavior>,
+}
+
+impl MenuContext<'_> {
+    fn index(&self, slot: &str) -> usize {
+        self.def.layout.slot(slot).unwrap_or_else(|| panic!("menu {} has no slot \"{slot}\"", self.def.layout.id))
+    }
+
+    fn with_slot<R>(&self, slot: &str, f: impl FnOnce(&mut ItemStack) -> R) -> R {
+        let i = self.index(slot);
+        let mut guard = self.guard.borrow_mut();
+        let container = guard.get_mut(self.storage).expect("the menu's own container is locked with it");
+        let r = f(container.get_item_mut(i));
+        container.set_changed();
+        r
+    }
+
+    /// The player's name.
+    #[must_use]
+    pub fn player_name(&self) -> String {
+        self.player.gameprofile.name().to_owned()
+    }
+
+    /// Sends the player a line in chat.
+    pub fn tell_player(&self, message: &str) {
+        self.player.send_packet(steel_protocol::packets::game::CSystemChat { content: TextComponent::plain(message.to_owned()), overlay: false });
+    }
+
+    /// Where the block the screen was opened from is (`reach_from_block` screens).
+    #[must_use]
+    pub fn pos(&self) -> Option<Pos> {
+        self.from.map(|(pos, _)| pos.into())
+    }
+
+    /// The world, to change it (applied when the hook returns).
+    #[must_use]
+    pub fn world(&self) -> World<'_> {
+        World { world: self.world, owner: self.def.owner.id(), block: self.from.map(|(_, b)| b) }
+    }
+
+    /// What's in a slot.
+    #[must_use]
+    pub fn item(&self, slot: &str) -> Held {
+        self.with_slot(slot, |s| Held::new(s.clone()))
+    }
+
+    /// How many items are in a slot.
+    #[must_use]
+    pub fn count(&self, slot: &str) -> i32 {
+        self.with_slot(slot, |s| s.count())
+    }
+
+    /// Removes up to `n` items from a slot; returns how many were removed (they're gone).
+    pub fn remove(&self, slot: &str, n: i32) -> i32 {
+        self.with_slot(slot, |s| s.split(n.max(0)).count())
+    }
+
+    /// Puts up to `n` of `item` in a slot (on what's there, if it's the same item); returns how many didn't
+    /// fit. The slot's `accepts` is for the player, not for the mod.
+    pub fn insert(&self, slot: &str, item: &str, n: i32) -> i32 {
+        let Some(item) = item.parse::<Identifier>().ok().and_then(|id| REGISTRY.items.by_key(&id)) else {
+            panic!("\"{item}\" is not an item");
+        };
+        let n = n.max(0);
+        self.with_slot(slot, |s| {
+            let room = if s.is_empty() {
+                ItemStack::new(item).max_stack_size()
+            } else if ItemStack::is_same_item_same_components(s, &ItemStack::new(item)) {
+                s.max_stack_size() - s.count()
+            } else {
+                0
+            };
+            let put = n.min(room.max(0));
+            if put > 0 {
+                if s.is_empty() {
+                    *s = ItemStack::with_count(item, put);
+                } else {
+                    s.set_count(s.count() + put);
+                }
+            }
+            n - put
+        })
+    }
+
+    /// Moves `n` items from one slot to another, all or nothing: `false` (and nothing moved) when `from` has
+    /// fewer or `to` has no room for them.
+    pub fn move_items(&self, from: &str, to: &str, n: i32) -> bool {
+        let (a, b) = (self.index(from), self.index(to));
+        if a == b || n <= 0 {
+            return n == 0;
+        }
+        let mut guard = self.guard.borrow_mut();
+        let container = guard.get_mut(self.storage).expect("the menu's own container is locked with it");
+        let source = container.get_item(a).clone();
+        let target = container.get_item(b).clone();
+        let fits = source.count() >= n
+            && (target.is_empty() || ItemStack::is_same_item_same_components(&source, &target))
+            && target.count() + n <= source.max_stack_size();
+        if !fits {
+            return false;
+        }
+        let mut source = source;
+        let moved = source.split(n);
+        let target = if target.is_empty() { moved } else { target.copy_with_count(target.count() + n) };
+        container.set_item(a, source);
+        container.set_item(b, target);
+        container.set_changed();
+        true
+    }
+
+    fn data_slot(&self, name: &str) -> (usize, i32) {
+        let i = self.def.layout.progress.iter().position(|p| p.name == name);
+        let i = i.unwrap_or_else(|| panic!("menu {} has no progress \"{name}\"", self.def.layout.id));
+        (i, self.def.layout.progress[i].max)
+    }
+
+    /// A progress bar's value.
+    #[must_use]
+    pub fn data(&self, name: &str) -> i32 {
+        let (i, _) = self.data_slot(name);
+        i32::from(self.data[i].get(&self.behavior.borrow()))
+    }
+
+    /// Sets a progress bar's value (kept within 0 and its max); the client sees it this tick.
+    pub fn set_data(&self, name: &str, value: i32) {
+        let (i, max) = self.data_slot(name);
+        let value = i16::try_from(value.clamp(0, max)).expect("max is checked to fit an i16");
+        self.data[i].set(&mut self.behavior.borrow_mut(), value);
+    }
+}
+
+#[cfg(test)]
+mod tests;

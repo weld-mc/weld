@@ -493,6 +493,7 @@ pub fn player_joined_event<S, T, U, R>(_server: &S, player: &&Arc<Player>, _toke
 
 /// Leave: woven at the head of `Server::broadcast_player_leave_message`.
 pub fn player_left_event<S>(_server: &S, player: &mut &Player) -> Option<()> {
+    super::menus::forget_player(player.gameprofile.id());
     if let Some(events) = events().filter(|e| !e.player_left.is_empty()) {
         events.player_left(player, &player.get_world());
     }

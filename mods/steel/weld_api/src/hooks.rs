@@ -352,6 +352,13 @@ impl UseContext<'_> {
     pub fn world(&self) -> World<'_> {
         World { world: self.world, owner: self.owner, block: Some(self.state.state.get_block()) }
     }
+
+    /// Opens one of the mod's screens for the player, from this block (a `reach_from_block` screen closes
+    /// when the block goes or the player walks away). `false` when it can't open: the player has no Weld
+    /// Client, or the screen didn't register. Answer `Used::Handled` after it.
+    pub fn open_menu(&self, menu: super::menus::ModMenu, title: &str) -> bool {
+        super::menus::open(menu, title, self.player, Some((self.pos.into(), self.state.state.get_block())))
+    }
 }
 
 /// What an `on_drops` hook gets.

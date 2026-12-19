@@ -57,6 +57,7 @@ pub mod hooks;
 pub mod state;
 pub mod load;
 pub mod loot;
+pub mod menus;
 pub mod migrate;
 pub mod package;
 pub mod convert;
@@ -79,6 +80,7 @@ pub use loot::{destroy_block_ended, drop_block_loot, requires_correct_tool, tool
 pub use hooks::flush_random_ticks;
 pub use changes::{changed_defaults, wrap_changed_behavior};
 pub use loot_event::loot_generated;
+pub use menus::{forget_player, mark_with_client, menu_removed};
 pub use events::{block_break, block_broken, block_placed, player_joined_event, player_left_event, resend_kept_block_entities};
 pub use writes::{set_block_ended, set_block_if_unchanged_started, set_block_started};
 
@@ -216,6 +218,10 @@ pub struct Registered {
     pub light: Vec<(steel_utils::BlockStateId, steel_registry::blocks::BlockLightProperties)>,
     /// One creative tab per mod with items, in load order (`Registrar::creative_tab`).
     pub tabs: Vec<Tab>,
+    /// How many menu types vanilla has: every one at or past this is a mod screen.
+    pub vanilla_menu_types: usize,
+    /// The mod screens, in registration order (`Registrar::menu`).
+    pub menus: Vec<std::sync::Arc<menus::MenuDef>>,
 }
 
 /// A mod's creative tab, as Weld Client shows it: the mod's items, in registration order.
@@ -316,6 +322,7 @@ impl<'a> Registrar<'a> {
             vanilla_blocks: registry.blocks.len(),
             vanilla_states: registry.blocks.next_state_id,
             vanilla_items: registry.items.len(),
+            vanilla_menu_types: registry.menu_types.len(),
             ..Registered::default()
         };
         Self {
@@ -579,6 +586,12 @@ impl<'a> Registrar<'a> {
             keys.push(key);
             keys
         });
+    }
+
+    /// Starts a mod screen, `<mod id>:<name>` (client.md 8c): its slots, buttons and progress bars, and the
+    /// hooks that run it. Finish with `register()`; open it from a block's `on_used` (`UseContext::open_menu`).
+    pub fn menu(&mut self, name: &str) -> menus::MenuBuilder<'_, 'a> {
+        menus::MenuBuilder::new(self, name)
     }
 
     /// This mod's creative tab. Every mod with items gets one, named after the mod, with its first item on
