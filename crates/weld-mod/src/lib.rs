@@ -735,6 +735,12 @@ pub mod keys {
             self.inner.on_released(store(hook));
             self
         }
+        /// Runs every `every` ticks while the player holds the key (first `every` ticks after `on_pressed`):
+        /// 1 is every tick, 20 once a second.
+        pub fn on_held(self, every: u32, hook: impl Fn(&KeyContext<'_>) + Send + Sync + 'static) -> Self {
+            self.inner.on_held(every, store(hook));
+            self
+        }
         /// Adds the key; mistakes are reported when registration ends.
         pub fn register(self) -> ModKey {
             ModKey(self.inner.register())

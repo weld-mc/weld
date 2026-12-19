@@ -3,7 +3,7 @@
 // Versions (wasm.md §1): additions go in a patch version while on 0.1 (a mod built for 0.1.0 runs on a
 // 0.1.1 server); the server reads a mod's version from its imports. Builders and contexts are resources,
 // not records, so they can grow without breaking older mods.
-package weld:api@0.1.10;
+package weld:api@0.1.11;
 
 /// Declared drops (`loot_model.rs`): a mod's `Loot` as a flat list of nodes. Children come before their
 /// parent, the root is last, and a node only points back (the server refuses a list that doesn't). Added in
@@ -394,6 +394,8 @@ interface registrar {
         default-key: func(key: string);
         on-pressed: func(hook: u32);
         on-released: func(hook: u32);
+        /// Runs hook `hook` every `every` ticks while the key is held (0.1.11).
+        on-held: func(every: u32, hook: u32);
         register: func() -> u32;
     }
 

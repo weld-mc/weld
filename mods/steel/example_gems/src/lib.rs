@@ -126,6 +126,31 @@ pub fn register(reg: &mut Registrar) {
     reg.block_item(station);
     reg.block_tag("minecraft:mineable/pickaxe", station);
 
+    // Ruby sense (step 8d): hold K to sense ruby ore within 8 blocks. A HUD bar fills the closer the nearest
+    // one is, and a line of text counts them, updated twice a second while held; letting go hides both. Players with Weld Client see the key in
+    // Controls (under "Gems") and can rebind it.
+    let closeness = reg.hud("sense_bar").bar("example_gems:hud/sense_bar").at(Anchor::TopCenter, 0, 24).register();
+    let count = reg.hud("sense_text").text(48).at(Anchor::TopCenter, 0, 32).register();
+    let show = move |ctx: &KeyContext<'_>| {
+        let (found, nearest) = sense(ctx);
+        ctx.hud().set(closeness, nearest.map_or(0.0, |d| 1.0 - d / (SENSE_RADIUS as f32 + 1.0)));
+        ctx.hud().set_text(count, &match found {
+            0 => "No ruby ore nearby".to_owned(),
+            1 => "1 ruby ore nearby".to_owned(),
+            n => format!("{n} ruby ores nearby"),
+        });
+    };
+    reg.key("sense")
+        .name("Sense rubies")
+        .default_key("key.keyboard.k")
+        .on_pressed(show)
+        .on_held(10, show)
+        .on_released(move |ctx| {
+            ctx.hud().hide(closeness);
+            ctx.hud().hide(count);
+        })
+        .register();
+
     // Its creative tab, for players with Weld Client: all of the mod's items, a ruby on the tab.
     reg.creative_tab().icon("ruby").name("Gems");
 
@@ -136,6 +161,28 @@ pub fn register(reg: &mut Registrar) {
             ev.add("example_gems:ruby", n);
         }
     });
+}
+
+/// How far ruby sense reaches, in blocks.
+const SENSE_RADIUS: i32 = 8;
+
+/// The ruby ore around a position: how many, and how far the nearest is.
+fn sense(ctx: &KeyContext<'_>) -> (u32, Option<f32>) {
+    let (world, at) = (ctx.world(), ctx.pos());
+    let (mut found, mut nearest) = (0, None::<f32>);
+    let r = SENSE_RADIUS;
+    for x in -r..=r {
+        for y in -r..=r {
+            for z in -r..=r {
+                if world.block_at(Pos { x: at.x + x, y: at.y + y, z: at.z + z }).is("example_gems:ruby_ore") {
+                    found += 1;
+                    let d = ((x * x + y * y + z * z) as f32).sqrt();
+                    nearest = Some(nearest.map_or(d, |n| n.min(d)));
+                }
+            }
+        }
+    }
+    (found, nearest)
 }
 
 /// A polish takes 3 seconds.

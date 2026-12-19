@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use steel_registry::Registry;
 use uuid::Uuid;
 
+use super::Event::{Held, Pressed, Released};
 use super::{KeyState, MAX_QUEUED, changes, read_key, received, valid_key};
 
 #[test]
@@ -31,12 +32,14 @@ fn keys_that_cant_be_bound_are_refused() {
     let _ = reg.key("odd").default_key("k").register();
     let _ = reg.key("twice").register();
     let _ = reg.key("twice").register();
+    let _ = reg.key("often").on_held(0, |_| {}).register();
     let errors = reg.errors.join("\n");
     for expected in [
         "key \"Bad\": is not a valid name",
         "key \"nameless\": name: \" \" is not 1 to 64 characters",
         "key \"odd\": default_key: \"k\" is not a key name",
         "key \"twice\": is registered twice",
+        "key \"often\": on_held: every 0 ticks is not 1 to 1200",
     ] {
         assert!(errors.contains(expected), "missing \"{expected}\" in:\n{errors}");
     }
@@ -92,10 +95,10 @@ fn each_tick_runs_one_change_per_key_and_death_lets_go() {
     received(&mut all, p, 0, true);
     received(&mut all, p, 0, false);
     received(&mut all, p, 2, true);
-    assert_eq!(changes(&mut all, p, false), [(0, true), (2, true)]);
-    assert_eq!(changes(&mut all, p, false), [(0, false)]);
-    assert_eq!(changes(&mut all, p, false), []);
-    assert_eq!(changes(&mut all, p, true), [(2, false)], "a held key is released at death");
+    assert_eq!(changes(&mut all, p, false), [(0, Pressed), (2, Pressed)]);
+    assert_eq!(changes(&mut all, p, false), [(0, Released), (2, Held(1))]);
+    assert_eq!(changes(&mut all, p, false), [(2, Held(2))], "on_held counts the ticks since the press");
+    assert_eq!(changes(&mut all, p, true), [(2, Released)], "a held key is released at death");
     assert!(all.is_empty(), "nothing held or waiting: the player is forgotten");
     assert_eq!(changes(&mut all, Uuid::from_u128(2), false), [], "a player with no keys");
 }

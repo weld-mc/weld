@@ -1,7 +1,7 @@
 //! Keys (client.md 8d): key bindings a mod registers, shown in the client's Controls screen under the mod's
 //! name. Weld Client sends each key's held state when it changes (`weld:key`); the server keeps each player's
 //! states, ignores events that change nothing (bug K7), lets at most one change per key through each tick
-//! (bug K1), and runs the mod's `on_pressed` and `on_released` hooks from the player's tick.
+//! (bug K1), and runs the mod's `on_pressed`, `on_held` and `on_released` hooks from the player's tick.
 
 use std::collections::{HashMap, VecDeque};
 use std::{fmt, mem};
@@ -27,6 +27,8 @@ use super::hooks::{Hook, Limits, ModRef, Pos, World};
 const MAX_QUEUED: usize = 4;
 /// The longest display name, in characters.
 const MAX_NAME: usize = 64;
+/// The longest `on_held` interval, in ticks (a minute).
+const MAX_EVERY: u32 = 1200;
 
 pub(crate) type KeyHook = Arc<dyn Fn(&KeyContext<'_>) + Send + Sync>;
 
@@ -40,6 +42,8 @@ pub struct KeyDef {
     pub(crate) owner: ModRef,
     on_pressed: Option<Hook<KeyHook>>,
     on_released: Option<Hook<KeyHook>>,
+    /// Every how many ticks it runs while held, and the hook.
+    on_held: Option<(u32, Hook<KeyHook>)>,
 }
 
 impl fmt::Debug for KeyDef {
@@ -60,11 +64,12 @@ pub struct KeyBuilder<'r, 'a> {
     default: String,
     on_pressed: Option<Hook<KeyHook>>,
     on_released: Option<Hook<KeyHook>>,
+    on_held: Option<(u32, Hook<KeyHook>)>,
 }
 
 impl<'r, 'a> KeyBuilder<'r, 'a> {
     pub(crate) fn new(reg: &'r mut super::Registrar<'a>, key: &str) -> Self {
-        Self { reg, key: key.to_owned(), name: None, default: "key.keyboard.unknown".to_owned(), on_pressed: None, on_released: None }
+        Self { reg, key: key.to_owned(), name: None, default: "key.keyboard.unknown".to_owned(), on_pressed: None, on_released: None, on_held: None }
     }
 
     /// Its name in the Controls screen (else made from its id: `show_time` is "Show time").
@@ -92,6 +97,18 @@ impl<'r, 'a> KeyBuilder<'r, 'a> {
         self
     }
 
+    /// Runs every `every` ticks while the player holds the key (first `every` ticks after `on_pressed`); for
+    /// what should follow the player, as a reading that updates. 1 is every tick, 20 once a second.
+    pub fn on_held(mut self, every: u32, hook: impl Fn(&KeyContext<'_>) + Send + Sync + 'static) -> Self {
+        self.on_held = Some((every, Hook::Native(Arc::new(hook))));
+        self
+    }
+
+    pub(crate) fn on_held_wasm(mut self, every: u32, hook: u32) -> Self {
+        self.on_held = Some((every, Hook::Wasm(hook)));
+        self
+    }
+
     pub(crate) fn on_pressed_wasm(mut self, hook: u32) -> Self {
         self.on_pressed = Some(Hook::Wasm(hook));
         self
@@ -104,7 +121,7 @@ impl<'r, 'a> KeyBuilder<'r, 'a> {
 
     /// Adds the key, `<mod id>:<name>`.
     pub fn register(self) -> ModKey {
-        let Self { reg, key, name, default, on_pressed, on_released } = self;
+        let Self { reg, key, name, default, on_pressed, on_released, on_held } = self;
         let id = Identifier::new(reg.owner().to_owned(), key.clone());
         let mut errors = Vec::new();
         if !super::menus::valid_name(&key) {
@@ -116,6 +133,11 @@ impl<'r, 'a> KeyBuilder<'r, 'a> {
         if name.trim().is_empty() || name.chars().count() > MAX_NAME {
             errors.push(format!("name: \"{name}\" is not 1 to {MAX_NAME} characters"));
         }
+        if let Some((every, _)) = &on_held
+            && !(1..=MAX_EVERY).contains(every)
+        {
+            errors.push(format!("on_held: every {every} ticks is not 1 to {MAX_EVERY}"));
+        }
         if !valid_key(&default) {
             errors.push(format!("default_key: \"{default}\" is not a key name (as `key.keyboard.k`)"));
         }
@@ -126,7 +148,7 @@ impl<'r, 'a> KeyBuilder<'r, 'a> {
             return ModKey(None);
         }
         let owner = ModRef::of(reg.owner());
-        reg.out.keys.push(Arc::new(KeyDef { id, name, default, owner, on_pressed, on_released }));
+        reg.out.keys.push(Arc::new(KeyDef { id, name, default, owner, on_pressed, on_released, on_held }));
         ModKey(Some(reg.out.keys.len() - 1))
     }
 }
@@ -163,7 +185,7 @@ pub(crate) fn valid_key(name: &str) -> bool {
 
 // ---- What key hooks get ----
 
-/// What a key's `on_pressed` and `on_released` get: the player who pressed it.
+/// What a key's hooks get: the player who pressed it.
 pub struct KeyContext<'a> {
     pub(crate) player: &'a Player,
     pub(crate) world: &'a Arc<SteelWorld>,
@@ -215,6 +237,17 @@ impl KeyContext<'_> {
 struct KeyState {
     held: bool,
     queued: VecDeque<bool>,
+    /// Ticks since it was pressed, while held (`on_held`).
+    ticks: u32,
+}
+
+/// What happened to a key this tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Event {
+    Pressed,
+    Released,
+    /// Still held, this many ticks after its press.
+    Held(u32),
 }
 
 impl KeyState {
@@ -236,6 +269,7 @@ impl KeyState {
     fn next(&mut self) -> Option<bool> {
         let pressed = self.queued.pop_front()?;
         self.held = pressed;
+        self.ticks = 0;
         Some(pressed)
     }
 
@@ -298,13 +332,24 @@ fn received(all: &mut Players, player: Uuid, index: usize, pressed: bool) {
     all.entry(player).or_default().entry(index).or_default().push(pressed);
 }
 
-/// The changes to run this tick: one per key; all held keys released while the player is dead.
-fn changes(all: &mut Players, player: Uuid, dead: bool) -> Vec<(usize, bool)> {
+/// What to run this tick: one change per key, else a held key's tick; all held keys released while the
+/// player is dead.
+fn changes(all: &mut Players, player: Uuid, dead: bool) -> Vec<(usize, Event)> {
     let Some(keys) = all.get_mut(&player) else { return Vec::new() };
-    let mut out: Vec<(usize, bool)> = if dead {
-        keys.iter_mut().filter_map(|(i, k)| k.release().then_some((*i, false))).collect()
+    let mut out: Vec<(usize, Event)> = if dead {
+        keys.iter_mut().filter_map(|(i, k)| k.release().then_some((*i, Event::Released))).collect()
     } else {
-        keys.iter_mut().filter_map(|(i, k)| k.next().map(|p| (*i, p))).collect()
+        keys.iter_mut()
+            .filter_map(|(i, k)| match k.next() {
+                Some(true) => Some((*i, Event::Pressed)),
+                Some(false) => Some((*i, Event::Released)),
+                None if k.held => {
+                    k.ticks = k.ticks.saturating_add(1);
+                    Some((*i, Event::Held(k.ticks)))
+                }
+                None => None,
+            })
+            .collect()
     };
     keys.retain(|_, k| k.held || !k.queued.is_empty());
     if keys.is_empty() {
@@ -314,15 +359,19 @@ fn changes(all: &mut Players, player: Uuid, dead: bool) -> Vec<(usize, bool)> {
     out
 }
 
-/// Runs a key's hook for a change, through its mod's one way in.
-fn run(player: &Player, index: usize, pressed: bool) {
+/// Runs a key's hook for what happened, through its mod's one way in.
+fn run(player: &Player, index: usize, event: Event) {
     if let Some(def) = defs().get(index) {
-        run_def(def, player, pressed);
+        run_def(def, player, event);
     }
 }
 
-pub(crate) fn run_def(def: &KeyDef, player: &Player, pressed: bool) {
-    let (hook, name) = if pressed { (&def.on_pressed, "on_pressed") } else { (&def.on_released, "on_released") };
+pub(crate) fn run_def(def: &KeyDef, player: &Player, event: Event) {
+    let (hook, name) = match event {
+        Event::Pressed => (def.on_pressed.as_ref(), "on_pressed"),
+        Event::Released => (def.on_released.as_ref(), "on_released"),
+        Event::Held(ticks) => (def.on_held.as_ref().filter(|(every, _)| ticks % every == 0).map(|(_, h)| h), "on_held"),
+    };
     let Some(hook) = hook else { return };
     if def.owner.is_off() {
         return;
@@ -347,8 +396,8 @@ pub fn tick_keys(player: &Player, _: &mut ()) {
         return;
     }
     let changes = changes(&mut super::lock(players()), player.gameprofile.id(), player.is_dead_or_dying());
-    for (index, pressed) in changes {
-        run(player, index, pressed);
+    for (index, event) in changes {
+        run(player, index, event);
     }
 }
 
@@ -359,7 +408,7 @@ pub(crate) fn forget_player(player: &Player) {
         .map(|keys| keys.into_iter().filter(|(_, k)| k.held).map(|(i, _)| i).collect())
         .unwrap_or_default();
     for index in held {
-        run(player, index, false);
+        run(player, index, Event::Released);
     }
 }
 

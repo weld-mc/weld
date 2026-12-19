@@ -617,9 +617,10 @@ the name defaults to one made from the id (`show_time` is "Show time"), the defa
 
 - Content list: `"hud": [{"id", "kind", "sprite" | "max_chars", "anchor", "x", "y"}]` and `"keys": [{"id",
   "name", "default", "category"}]`, written only when there are any (format 6). A key's category is its mod's
-  creative tab name, else its id in title case. The names reach the game through a language file of the
-  bundle's own, `assets/weld/lang/en_us.json` (`key.<mod>.<name>`, `key.category.weld_client.<mod>`): the
-  game merges every pack's language files, so a mod's own `en_us.json` is left alone.
+  creative tab name, else its id in title case. Weld Client names them itself in its content pack's language
+  files (`key.<mod>.<name>`, `key.category.weld_client.<mod>`), as it does blocks and items. (A first try put
+  them in the bundle under a `weld` namespace; the content pack only offers its mods' namespaces, so the
+  Controls screen showed the raw keys.)
 - **Sprites (H4)** are checked in the start check, not when the bundle is built: a mod's sprite in its own
   namespace needs its `assets/<mod>/textures/gui/sprites/<path>.png`, or the server doesn't start. Vanilla's
   sprites aren't checked.
@@ -641,6 +642,18 @@ the name defaults to one made from the id (`show_time` is "Show time"), the defa
   called (a wrong kind or number is misuse and fails the hook), applied when the hook returns.
 - A package's HUD numbers count its own elements (`hud::of_mod`), as its screens do.
 - Tested: `a_packages_key_runs_its_hooks_in_the_package` (hello_wasm's key gives an emerald and sets its bar).
+
+### As built: 8d-5, ruby sense, and what the in-game test changed
+
+- Example Gems: hold K to sense ruby ore within 8 blocks (a bar for the nearest, a line counting them).
+- **`on_held(every, hook)`** (WIT 0.1.11): the test showed a reading taken only at the press feels stuck, so
+  keys gained a hook that runs every `every` ticks while held (1 to 1200; the first `every` ticks after the
+  press). Ruby sense refreshes every 10 ticks.
+- **Relog bug:** leaving with a key held showed its HUD again at the next join. The leave event forgot the
+  player's Weld Client before releasing their keys, so `on_released`'s `hide` wasn't recorded. Keys are now
+  released first.
+- Tested in game by Sjims (2026-12-19): the HUD, holding and releasing, screens releasing keys, the names and
+  category in Controls, a rebind kept across a restart, and a relog with the key held.
 
 ### Keys: chosen design (r1, r2)
 

@@ -3,6 +3,23 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.14 (2026-12-19): Phase 2 step 8d, HUD elements and keys
+
+Design: `docs/design/client.md` 8d (with its "As built" notes). Needs Weld Client 0.1.5 (bundle format 6) on
+servers whose mods have HUD elements or keys.
+- `reg.hud("bar").bar(sprite)` / `.text(max_chars)` / `.icon(sprite)`, placed with `.at(Anchor, x, y)`. Any hook
+  with a player sets them for that player: `ctx.hud().set(bar, 0.4)`, `set_text`, `show`, `hide`. The server
+  keeps each player's values, sends only changes, and sends them again when the player rejoins.
+- `reg.key("sense").name(..).default_key("key.keyboard.k")` with `on_pressed`, `on_released` and
+  `on_held(every, ..)` (every so many ticks while held). Weld Client sends held states; the server ignores
+  repeats, runs one change per key per tick, and releases held keys at death and when the player leaves.
+- Bundle format 6: the HUD elements and keys in the content list. A mod's HUD sprite that it doesn't ship stops
+  the server at start.
+- WebAssembly mods have the same API (WIT `weld:api@0.1.11`: `hud-builder`, `key-builder`, `key-context`,
+  `set-hud` on every context with a player, `call-key`); `weld-mod` gains the `hud` and `keys` modules.
+- Example Gems: **ruby sense**: hold K to see how many ruby ores are within 8 blocks, with a bar that fills the
+  closer the nearest one is.
+
 ## 0.2.13 (2026-12-19): Phase 2 step 8c, mod screens described by data
 
 Design: `docs/design/client.md` 8c (with its "As built" notes). Needs Weld Client 0.1.4 (bundle format 5) on servers

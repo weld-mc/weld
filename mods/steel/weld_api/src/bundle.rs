@@ -106,11 +106,6 @@ pub fn build(registered: &Registered, patches: &Patches, assets: &[(&str, &[u8])
     for (namespace, lang) in missing_names(registered, &files) {
         files.insert(format!("assets/{namespace}/lang/en_us.json"), lang.into_bytes());
     }
-    // The keys' and their categories' names (Weld Client's `Keys`): a language file of its own, which the
-    // game merges with every other.
-    if !registered.keys.is_empty() {
-        files.insert("assets/weld/lang/en_us.json".into(), key_names(registered).into_bytes());
-    }
     let bytes = zip_stored(&files);
     let sha256 = Sha256::digest(&bytes).into();
     Bundle { bytes, sha256, format: registered.bundle_format() }
@@ -281,17 +276,6 @@ fn key_json(registered: &Registered, k: &super::keys::KeyDef) -> serde_json::Val
     let owner = k.owner.id();
     let category = registered.tabs.iter().find(|t| t.owner == owner).map_or_else(|| super::title_case(owner), |t| t.name.clone());
     serde_json::json!({ "id": k.id.to_string(), "name": k.name, "default": k.default, "category": category })
-}
-
-/// `key.<mod>.<name>` for each key, `key.category.weld_client.<mod>` for each mod's category.
-fn key_names(registered: &Registered) -> String {
-    let mut names = serde_json::Map::new();
-    for k in &registered.keys {
-        let json = key_json(registered, k);
-        names.insert(format!("key.{}.{}", k.id.namespace, k.id.path), json["name"].clone());
-        names.insert(format!("key.category.weld_client.{}", k.id.namespace), json["category"].clone());
-    }
-    serde_json::to_string_pretty(&serde_json::Value::Object(names)).unwrap_or_default()
 }
 
 /// The HUD sprites a mod names in its own namespace but doesn't ship (bug H4): each would draw as a
@@ -648,8 +632,6 @@ mod tests {
         assert_eq!(c["hud"][1], serde_json::json!({ "id": "gems:note", "kind": "text", "max_chars": 64, "anchor": "bottom_center", "x": 0, "y": -60 }));
         assert_eq!(c["hud"][2]["anchor"], "top_left");
         assert_eq!(c["keys"], serde_json::json!([{ "id": "gems:show_time", "name": "Show polishing time", "default": "key.keyboard.k", "category": "Gems" }]));
-        let lang: serde_json::Value = serde_json::from_slice(&read_zip(&b.bytes)["assets/weld/lang/en_us.json"]).unwrap();
-        assert_eq!(lang, serde_json::json!({ "key.gems.show_time": "Show polishing time", "key.category.weld_client.gems": "Gems" }));
 
         let missing = missing_sprites(&r, &[]);
         assert_eq!(missing, ["hud \"gems:polish_bar\": its sprite gems:hud/polish_bar has no assets/gems/textures/gui/sprites/hud/polish_bar.png"], "vanilla's sprites aren't checked");

@@ -59,7 +59,7 @@ use weld::api::log::Level;
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 10;
+pub const API_PATCH: u32 = 11;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -354,6 +354,8 @@ pub struct KeySpec {
     default: Option<String>,
     on_pressed: Option<u32>,
     on_released: Option<u32>,
+    /// Every how many ticks, and the hook (0.1.11).
+    on_held: Option<(u32, u32)>,
 }
 
 /// A mod screen being built by a package (the `menu-builder` resource): its calls, replayed onto
@@ -815,6 +817,9 @@ impl weld::api::registrar::HostKeyBuilder for State {
     fn on_released(&mut self, r: Resource<KeySpec>, hook: u32) {
         self.key_step(&r, |s| s.on_released = Some(hook));
     }
+    fn on_held(&mut self, r: Resource<KeySpec>, every: u32, hook: u32) {
+        self.key_step(&r, |s| s.on_held = Some((every, hook)));
+    }
     fn register(&mut self, r: Resource<KeySpec>) -> u32 {
         let spec = self.table.get(&r).cloned().unwrap_or_default();
         self.ops.push(Op::Key(spec));
@@ -855,6 +860,9 @@ fn replay_key(reg: &mut Registrar<'_>, spec: KeySpec) {
     }
     if let Some(h) = spec.on_released {
         b = b.on_released_wasm(h);
+    }
+    if let Some((every, h)) = spec.on_held {
+        b = b.on_held_wasm(every, h);
     }
     let _ = b.register();
 }
@@ -2714,7 +2722,7 @@ mod tests {
         assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.10"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.11"));
         // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
         let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
         assert_eq!(reg.out.drops[0].loot, glow);
@@ -2870,8 +2878,8 @@ mod tests {
         *crate::mods::weld_api::lock(&hud::TEST_DEFS) = Some(Box::leak(std::mem::take(&mut reg.out.huds).into_boxed_slice()));
         let fixture = crate::test_support::fresh_test_world("wasm_key");
         let player = crate::test_support::TestPlayerBuilder::new(Arc::clone(&fixture.world), "Waver", 1).build();
-        keys::run_def(&key, &player, true);
-        keys::run_def(&key, &player, false);
+        keys::run_def(&key, &player, keys::Event::Pressed);
+        keys::run_def(&key, &player, keys::Event::Released);
         *crate::mods::weld_api::lock(&hud::TEST_DEFS) = None;
         let inv = player.inventory.lock();
         let emeralds: i32 = (0..36).map(|i| inv.get_item(i)).filter(|s| s.item.key.to_string() == "minecraft:emerald").map(ItemStack::count).sum();
