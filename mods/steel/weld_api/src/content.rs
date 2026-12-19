@@ -280,6 +280,10 @@ impl ContentList {
              # you know the world has none of an entry's content left (back the save up first).\n\n{}",
             toml::to_string_pretty(self).map_err(|e| e.to_string())?
         );
+        // A new server's save folder doesn't exist yet when the list is first written.
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+        }
         // synced, then renamed (removal.md §6: a crash leaves the old list or the new one)
         super::swap::write_atomic(path, text.as_bytes()).map_err(|e| format!("can't write {}: {e}", path.display()))
     }
@@ -326,6 +330,17 @@ pub(super) static SAVE_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 #[cfg(test)]
 mod tests {
     use super::{BlockContent, ContentList, ItemContent, Migrations, ModContent};
+
+    /// A new server's first start: the save folder doesn't exist yet (SteelMC's server tests start this way).
+    #[test]
+    fn the_list_is_written_into_a_save_folder_that_doesnt_exist_yet() {
+        let root = std::env::temp_dir().join(format!("weld-content-new-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let path = root.join("saves").join("weld-content.toml");
+        gems(&[]).write(&path).unwrap();
+        assert_eq!(ContentList::read(&path).unwrap(), gems(&[]));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn gems(properties: &[(&str, &[&str])]) -> ContentList {
         let mut m = ModContent { version: "0.1.0".into(), ..ModContent::default() };
