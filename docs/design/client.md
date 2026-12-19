@@ -1026,6 +1026,49 @@ it matters (a crash is a bug, unlike a "no", which is a choice).
   built by the real crate. Tests: the checks on hand-built modules, `[client]`'s own rules, the woven embedding
   (building the crate for real), a package's client part read, refused and collected, the bundle's format 7.
 
+### As built: 8f-2, the question
+
+- Content format 7 in Weld Client (`ContentList.Code`, `codeProblems`); the bundle reader checks each listed
+  module's size and hash in the zip.
+- `CodeTrust` (`config/weld-client/code-trust.json`, written atomically; unreadable means nothing is trusted).
+- `ConnectionTarget` and `ConnectScreenMixin` (`ConnectScreen.connect`): the address really connected to and the
+  `TransferState`, taken over at configuration `INIT`, dropped at disconnect. `BundleStore.offeredBy` is keyed by
+  it, moving an entry under the old key.
+- `DisconnectScreenMixin` (`createDisconnectScreen`) shows `CodeScreens`: the question at the join (Run it saves
+  and reconnects, Leave goes back; no recorded address: Leave only) and the install screen ("Installing…", then
+  the refusal, or "installed" with the question). Downloads and *Cached* switches leave at once and install on a
+  thread; a join for a bundle being installed is told to wait.
+- Tested in game (Sjims, 2026-12-19): the question at install and at the join, a "no" asked again, Run it.
+
+### As built: 8f-3, running parts
+
+- Chicory 1.7.5 (`wasm`, `runtime`, `compiler`, bundled as jar-in-jar; ASM is the one Fabric Loader ships, 9.10.1
+  in the game's libraries, the version Chicory is built against).
+- `CodeCheck`: the build's checks again in Java, plus each import's and export's core signature (all `i32`, the
+  counts wit-bindgen lowers to; a module built for another `weld-client-mod` is refused); the feature allowlist
+  as a scan for instructions of other features. `checkAndCompile` is all or nothing, 256 MiB of declared memory
+  in all, `InterpreterFallback.FAIL`.
+- `CodeCache`: `code-cache/chicory-1.7.5-fail/<module sha256>/`, entries written by move; a failed load deletes
+  the entries it read and compiles again; pruned to the modules of stored bundles (`state.json`'s `code`, recorded
+  before compiling, so a bundle stored before 8f keeps its code).
+- Paths: the download checks and compiles before the move (a refusal keeps nothing); *Cached* runs
+  `BundleStore.prepare` (a refusal deletes the bundle); game start runs `ClientCode.load` on a loader thread
+  (checks every start). A refusal at start isn't set aside, unlike the design: the content is fine and a refusal
+  can't crash the game, so that server plays without the client code, checked again next start.
+- `GuestAbi`: the canonical layouts (`element` 28 bytes: the case at 0, the payload at 4; `player-state` 64
+  bytes; `option<u32>` 8), everything read checked (lengths, bounds, UTF-8, ids, 128 elements, 256 characters).
+- `PartRunner`: a platform worker per part, instantiating and running `init` there; key and screen events always
+  queued, one pending tick, 256 messages at most; 8 drawing changes per event, 16 sends a tick, 20 log lines a
+  second. Only a stopped part is interrupted, and it makes no more calls (C19).
+- `Watchdog`: every 10 ms, on `ThreadMXBean` CPU time; the design's limits, warm-up ×10 for `init` and the first
+  second; abandoned workers counted, two turn client code off until a restart.
+- `ClientParts`: parts start when play begins after a *Ready* (configuration has no play connection), get the
+  snapshot and ticks each client tick, key changes of their keys, screen opens and closes (`WeldScreen`); HUD
+  groups are placed by their elements' extent at the group's anchor; screen lists are tagged by opening and
+  cleared on close; all end at disconnect. A stopped part loses its drawings; a chat line, `weld:code_off`.
+- Example Gems' client part, for the test: K shows the position from the snapshot (every 5 ticks), the polisher
+  a line over its screen. Tested in game (Sjims, 2026-12-19).
+
 ### Build order (8f)
 
 0. ✅ **8f-0** spike (2026-12-19, throwaway, in a scratch folder), settling what the r2 review couldn't on paper:
