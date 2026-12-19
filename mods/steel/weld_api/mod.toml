@@ -40,6 +40,13 @@ call = "Registry::new_vanilla"
 count = 1
 hook = "steel_registry::weld::run_register_hook"
 
+# A modded block's own light (`light`, `light_when`; client.md 8a): every light lookup goes through here.
+[[inject]]
+file = "steel-registry/src/blocks/mod.rs"
+target = "BlockRegistry::get_light_properties"
+at = "head"
+hook = "steel_registry::weld::light_override"
+
 # Behaviours for modded blocks and items: the hooks get SteelMC's behaviour registries as they're filled
 # (before vanilla's own entries, which only touch vanilla blocks and items) and add the mods' ones.
 [[inject]]

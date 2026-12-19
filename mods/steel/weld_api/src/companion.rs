@@ -20,7 +20,7 @@ use serde::Deserialize;
 use steel_utils::codec::VarInt;
 use steel_utils::serial::{ReadFrom as _, WriteTo as _};
 
-use super::bundle::{BUNDLE_FORMAT, Bundle};
+use super::bundle::Bundle;
 use super::weld;
 
 /// The handshake's own version: both sides must speak the same one.
@@ -86,7 +86,7 @@ pub fn install_message(s: &Settings) -> String {
 pub fn hello(bundle: &Bundle) -> Vec<u8> {
     let mut out = Vec::new();
     write_varint(&mut out, PROTOCOL);
-    write_varint(&mut out, i32::try_from(BUNDLE_FORMAT).unwrap_or(i32::MAX));
+    write_varint(&mut out, i32::try_from(bundle.format).unwrap_or(i32::MAX));
     out.extend_from_slice(&bundle.sha256);
     write_varint(&mut out, i32::try_from(bundle.bytes.len()).unwrap_or(i32::MAX));
     write_string(&mut out, steel_utils::MC_VERSION);
@@ -197,14 +197,14 @@ mod tests {
     use super::*;
 
     fn bundle(size: usize) -> Bundle {
-        Bundle { bytes: (0..size).map(|i| i as u8).collect(), sha256: [7; 32] }
+        Bundle { bytes: (0..size).map(|i| i as u8).collect(), sha256: [7; 32], format: 3 }
     }
 
     #[test]
     fn hello_is_laid_out_the_way_a_friendly_byte_buf_reads_it() {
         let hello = hello(&bundle(300));
         let mc = steel_utils::MC_VERSION;
-        let mut expected = vec![1, u8::try_from(BUNDLE_FORMAT).unwrap()]; // protocol, bundle format (VarInts)
+        let mut expected = vec![1, 3]; // protocol, bundle format (VarInts)
         expected.extend([7; 32]); // sha256
         expected.extend([0xAC, 0x02]); // size 300 as a VarInt
         expected.push(u8::try_from(mc.len()).unwrap());

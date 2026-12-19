@@ -3,7 +3,7 @@
 // Versions (wasm.md §1): additions go in a patch version while on 0.1 (a mod built for 0.1.0 runs on a
 // 0.1.1 server); the server reads a mod's version from its imports. Builders and contexts are resources,
 // not records, so they can grow without breaking older mods.
-package weld:api@0.1.6;
+package weld:api@0.1.7;
 
 /// Declared drops (`loot_model.rs`): a mod's `Loot` as a flat list of nodes. Children come before their
 /// parent, the root is last, and a node only points back (the server refuses a list that doesn't). Added in
@@ -264,6 +264,9 @@ interface registrar {
         on-neighbor-changed: func(hook: u32);
         on-scheduled-tick: func(hook: u32);
         on-random-tick: func(hook: u32);
+        /// The light it gives in every state (0.1.7), and in states where a property has a value.
+        light: func(level: u8);
+        light-when: func(property: string, value: string, level: u8);
         /// 0.1.0's, kept so packages built for it still run; `weld-mod` uses the three above instead.
         requires-tool: func(value: bool);
         drops-like: func(key: string);
@@ -280,6 +283,11 @@ interface registrar {
         name: func(display: string);
         /// The model it's drawn with (0.1.6).
         model: func(key: string);
+        /// Its settings beyond copy-of's (0.1.7): stack size, durability, food, fire resistance.
+        stack-size: func(count: u32);
+        durability: func(uses: u32);
+        food: func(nutrition: u32, saturation: f32);
+        fire-resistant: func();
         register: func() -> u32;
     }
 

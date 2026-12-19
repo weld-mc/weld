@@ -55,3 +55,27 @@ pub fn note_item_compound<R>(compound: &mut &NbtCompound<'_, '_>) -> Option<R> {
     }
     None
 }
+
+/// Light overrides of modded block states (design, client.md 8a: `light` and `light_when`), from the
+/// first overridden state on. Set once, when registration ends; vanilla states never reach the table.
+static LIGHT: OnceLock<(u16, Box<[Option<crate::blocks::BlockLightProperties>]>)> = OnceLock::new();
+
+/// Sets the overrides (by state id). Only the first call counts: the registry is built once.
+pub fn set_light_overrides(overrides: &[(steel_utils::BlockStateId, crate::blocks::BlockLightProperties)]) {
+    let Some(first) = overrides.iter().map(|(s, _)| s.0).min() else { return };
+    let last = overrides.iter().map(|(s, _)| s.0).max().unwrap_or(first);
+    let mut table = vec![None; usize::from(last - first) + 1].into_boxed_slice();
+    for (state, light) in overrides {
+        table[usize::from(state.0 - first)] = Some(*light);
+    }
+    let _ = LIGHT.set((first, table));
+}
+
+/// Hook (`head` on `BlockRegistry::get_light_properties`): a modded state's own light.
+pub fn light_override(
+    _blocks: &crate::blocks::BlockRegistry,
+    state: &mut steel_utils::BlockStateId,
+) -> Option<crate::blocks::BlockLightProperties> {
+    let (first, table) = LIGHT.get()?;
+    *table.get(usize::from(state.0.checked_sub(*first)?))?
+}

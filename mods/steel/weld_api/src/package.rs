@@ -54,7 +54,7 @@ use weld::api::log::Level;
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 6;
+pub const API_PATCH: u32 = 7;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -334,6 +334,7 @@ pub struct BlockSpec {
     looks_like: Option<String>,
     display: Option<String>,
     settings: Vec<Setting>,
+    light: Vec<LightRule>,
     drops: Option<DeclaredDrops>,
     mined: Option<(super::loot::Tool, super::loot::Tier)>,
     vanilla: bool,
@@ -347,6 +348,13 @@ enum Setting {
     BlastResistance(f32),
     Friction(f32),
     RequiresTool(bool),
+}
+
+/// A block's light (0.1.7), in the order the package set it.
+#[derive(Debug, Clone)]
+enum LightRule {
+    Every(u8),
+    When(String, String, u8),
 }
 
 #[derive(Debug, Clone)]
@@ -367,6 +375,7 @@ pub struct ItemSpec {
     looks_like: Option<String>,
     display: Option<String>,
     model: Option<String>,
+    settings: super::settings::ItemSettings,
 }
 
 /// A package's store data.
@@ -449,6 +458,16 @@ impl weld::api::registrar::HostBlockBuilder for State {
     fn friction(&mut self, r: Resource<BlockSpec>, value: f32) {
         if let Some(s) = self.block_spec(&r) {
             s.settings.push(Setting::Friction(value));
+        }
+    }
+    fn light(&mut self, r: Resource<BlockSpec>, level: u8) {
+        if let Some(s) = self.block_spec(&r) {
+            s.light.push(LightRule::Every(level));
+        }
+    }
+    fn light_when(&mut self, r: Resource<BlockSpec>, property: String, value: String, level: u8) {
+        if let Some(s) = self.block_spec(&r) {
+            s.light.push(LightRule::When(property, value, level));
         }
     }
     fn mined_with(&mut self, r: Resource<BlockSpec>, tool: weld::api::loot::Tool, tier: weld::api::loot::Tier) {
@@ -551,6 +570,26 @@ impl weld::api::registrar::HostItemBuilder for State {
     fn model(&mut self, r: Resource<ItemSpec>, key: String) {
         if let Some(s) = self.item_spec(&r) {
             s.model = Some(key);
+        }
+    }
+    fn stack_size(&mut self, r: Resource<ItemSpec>, count: u32) {
+        if let Some(s) = self.item_spec(&r) {
+            s.settings.stack_size = Some(i32::try_from(count).unwrap_or(i32::MAX));
+        }
+    }
+    fn durability(&mut self, r: Resource<ItemSpec>, uses: u32) {
+        if let Some(s) = self.item_spec(&r) {
+            s.settings.durability = Some(i32::try_from(uses).unwrap_or(i32::MAX));
+        }
+    }
+    fn food(&mut self, r: Resource<ItemSpec>, nutrition: u32, saturation: f32) {
+        if let Some(s) = self.item_spec(&r) {
+            s.settings.food = Some((i32::try_from(nutrition).unwrap_or(i32::MAX), saturation));
+        }
+    }
+    fn fire_resistant(&mut self, r: Resource<ItemSpec>) {
+        if let Some(s) = self.item_spec(&r) {
+            s.settings.fire_resistant = true;
         }
     }
     fn register(&mut self, r: Resource<ItemSpec>) -> u32 {
@@ -1736,6 +1775,12 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                         Setting::RequiresTool(v) => b.configure(move |c| c.requires_correct_tool_for_drops = v),
                     };
                 }
+                for rule in spec.light {
+                    b = match rule {
+                        LightRule::Every(level) => b.light(level),
+                        LightRule::When(p, v, level) => b.light_when(&p, &v, level),
+                    };
+                }
                 if let Some((tool, tier)) = spec.mined {
                     b = b.mined_with(tool, tier);
                 }
@@ -1765,7 +1810,7 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 if let Some(m) = &spec.model {
                     b = b.model(m);
                 }
-                items.push(b.register());
+                items.push(b.settings(spec.settings).register());
             }
             Op::BlockItem(h) => {
                 let b = block(reg, &blocks, h);
@@ -2057,6 +2102,7 @@ mod tests {
             looks_like: Some("minecraft:redstone_block".into()),
             display: None,
             settings: vec![Setting::Strength(3.0)],
+            light: Vec::new(),
             drops: Some(DeclaredDrops::Loot(Loot::ore("minecraft:diamond"))),
             mined: Some((Tool::Pickaxe, Tier::Iron)),
             vanilla: false,
@@ -2102,7 +2148,7 @@ mod tests {
         assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.6"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.7"));
         // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
         let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
         assert_eq!(reg.out.drops[0].loot, glow);

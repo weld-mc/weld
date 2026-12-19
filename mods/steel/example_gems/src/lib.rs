@@ -1,4 +1,4 @@
-//! Example Gems: a ruby ore, a ruby and a ruby lamp. Written against `weld_mod` only (`mode = "api"`), so
+//! Example Gems: a ruby ore, a ruby, a ruby lamp and a ruby candy. Written against `weld_mod` only (`mode = "api"`), so
 //! the same source is woven into the server or built as a WebAssembly package (`weld mod build`); Weld's tests
 //! check the two give the same content and pass the same Flint test. With Weld Client players see them as they
 //! are (textures in `assets/`); without it, the server requires Weld Client by default.
@@ -21,15 +21,18 @@ pub fn register(reg: &mut Registrar) {
     reg.block_item(ore);
     // An ore like any other: mods that work on ores (Ore Pieces) find it by this tag.
     reg.block_tag("c:ores", ore);
-    reg.item("ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").register();
+    // Settings beyond the copy's (players with Weld Client get them too): rubies stack to 16 and survive lava.
+    reg.item("ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").stack_size(16).fire_resistant().register();
 
     // A migration example: say an earlier version had `old_ruby_lamp`, a copy of glowstone (no properties).
     // Now it's `ruby_lamp`, a copy of the redstone lamp, which has `lit`: old saves still load, unlit.
-    // It lights from redstone like the lamp it copies, and drops itself. Right-clicking it with a stick
+    // It lights from redstone like the lamp it copies, and glows a little while dark; it drops itself. Right-clicking it with a stick
     // tells you whether it's lit, and counts the checks (a hook); with anything else, it's used as usual.
     let lamp = reg
         .block("ruby_lamp")
         .copy_of("minecraft:redstone_lamp")
+        .light(6)
+        .light_when("lit", "true", 15)
         .vanilla_behavior()
         .drops(Loot::itself())
         .on_used(|ctx| {
@@ -56,6 +59,9 @@ pub fn register(reg: &mut Registrar) {
     reg.block_item(lamp);
     reg.migrate_rename("old_ruby_lamp", lamp);
     reg.migrate_property(lamp, "lit", "false");
+
+    // Sugar you can eat: a food setting on an item that isn't food, drawn with sugar's model.
+    reg.item("ruby_candy").copy_of("minecraft:sugar").model("minecraft:item/sugar").food(3, 0.4).register();
 
     // The loot event (step 7c): dungeon chests sometimes hold one to three rubies.
     reg.on_loot(|ev| {

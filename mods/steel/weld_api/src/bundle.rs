@@ -18,17 +18,39 @@ use steel_utils::version::RESOURCE_PACK_VERSION;
 
 use crate::mods::ASSETS;
 
+use super::settings::PatchEntry;
 use super::{Kind, Registered};
 
-/// The bundle layout's version. A client that only knows older formats asks for an update
-/// instead of downloading.
-pub const BUNDLE_FORMAT: u32 = 2;
+/// The component values each modded item's client copy needs (`settings::item_patch`), by item id.
+pub type Patches = BTreeMap<Identifier, Vec<PatchEntry>>;
+
+static PATCHES: OnceLock<Result<Patches, String>> = OnceLock::new();
+
+/// Encodes every item's changed components, once (they need the finished registry). The start check calls
+/// it, so a failure stops the server at start, with the item named; `None` until the registry is built.
+pub fn patches() -> Option<&'static Result<Patches, String>> {
+    let registered = super::registered()?;
+    Some(PATCHES.get_or_init(|| {
+        use steel_registry::{REGISTRY, RegistryExt as _};
+        let mut out = Patches::new();
+        for e in registered.client.iter().filter(|e| !e.components.is_empty()) {
+            let item = REGISTRY.items.by_key(&e.id).ok_or_else(|| format!("item \"{}\" isn't registered", e.id))?;
+            let patch = super::settings::item_patch(item, &e.components, &REGISTRY.data_components)
+                .map_err(|why| format!("item \"{}\": {why}", e.id))?;
+            out.insert(e.id.clone(), patch);
+        }
+        Ok(out)
+    }))
+}
 
 /// A built bundle: its bytes and their SHA-256.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bundle {
     pub bytes: Vec<u8>,
     pub sha256: [u8; 32],
+    /// The layout's version (`Registered::bundle_format`). A client that only reads older formats asks
+    /// for an update instead of downloading.
+    pub format: u32,
 }
 
 impl Bundle {
@@ -55,20 +77,25 @@ pub fn bundle() -> Option<&'static Bundle> {
         for p in &registered.packages {
             assets.extend(p.assets.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())));
         }
-        build(registered, &assets)
+        let patches = match patches() {
+            Some(Ok(p)) => p,
+            Some(Err(why)) => panic!("Weld: the content bundle can't be built: {why}"),
+            None => unreachable!("the registry is built"),
+        };
+        build(registered, patches, &assets)
     }))
 }
 
 /// Builds the bundle from a registration and the mods' assets (paths like
 /// `assets/<mod>/textures/block/x.png`).
 #[must_use]
-pub fn build(registered: &Registered, assets: &[(&str, &[u8])]) -> Bundle {
+pub fn build(registered: &Registered, patches: &Patches, assets: &[(&str, &[u8])]) -> Bundle {
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for (path, bytes) in assets {
         files.insert((*path).to_owned(), bytes.to_vec());
     }
     files.insert("pack.mcmeta".into(), pack_mcmeta().into_bytes());
-    files.insert("weld/content.json".into(), content_json(registered).into_bytes());
+    files.insert("weld/content.json".into(), content_json(registered, patches).into_bytes());
     // Item definitions for items that name their model, where the mod ships none.
     for e in registered.client.iter().filter(|e| e.kind == Kind::Item) {
         let Some(model) = &e.model else { continue };
@@ -81,7 +108,7 @@ pub fn build(registered: &Registered, assets: &[(&str, &[u8])]) -> Bundle {
     }
     let bytes = zip_stored(&files);
     let sha256 = Sha256::digest(&bytes).into();
-    Bundle { bytes, sha256 }
+    Bundle { bytes, sha256, format: registered.bundle_format() }
 }
 
 /// An item definition drawing the item with one model, as vanilla's own simple items do.
@@ -134,10 +161,10 @@ fn missing_names(registered: &Registered, files: &BTreeMap<String, Vec<u8>>) -> 
 /// order, so the client gets the same ids, plus vanilla's counts and the game version, so a
 /// client whose ids would differ can tell.
 #[must_use]
-pub fn content_json(registered: &Registered) -> String {
+pub fn content_json(registered: &Registered, patches: &Patches) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "{{");
-    let _ = writeln!(out, "  \"bundle_format\": {BUNDLE_FORMAT},");
+    let _ = writeln!(out, "  \"bundle_format\": {},", registered.bundle_format());
     let _ = writeln!(out, "  \"minecraft\": {},", json_text(steel_utils::MC_VERSION));
     let _ = writeln!(out, "  \"vanilla_blocks\": {},", registered.vanilla_blocks);
     let _ = writeln!(out, "  \"vanilla_states\": {},", registered.vanilla_states);
@@ -160,9 +187,24 @@ pub fn content_json(registered: &Registered) -> String {
                 b.requires_tool
             )
         });
+        // Format 3: an item's components beyond its copy_of's, and a block's own light.
+        let components = match patches.get(&e.id).filter(|p| !p.is_empty()) {
+            None => String::new(),
+            Some(patch) => {
+            let list = patch.iter().map(|(key, value)| match value {
+                Some(bytes) => format!("{}: {}", json_text(&key.to_string()), json_text(&base64(bytes))),
+                None => format!("{}: null", json_text(&key.to_string())),
+            });
+            format!(", \"components\": {{ {} }}", list.collect::<Vec<_>>().join(", "))
+            }
+        };
+        let light = e.light.as_ref().map_or_else(String::new, |l| {
+            let when = l.when.iter().map(|(p, v, level)| format!("[{}, {}, {level}]", json_text(p), json_text(v)));
+            format!(", \"light\": {{ \"base\": {}, \"when\": [{}] }}", l.base, when.collect::<Vec<_>>().join(", "))
+        });
         let _ = writeln!(
             out,
-            "    {{ \"kind\": \"{kind}\", \"id\": {}, \"copy_of\": {}, \"looks_like\": {}, \"name\": {}{block} }}{comma}",
+            "    {{ \"kind\": \"{kind}\", \"id\": {}, \"copy_of\": {}, \"looks_like\": {}, \"name\": {}{block}{light}{components} }}{comma}",
             json_text(&e.id.to_string()),
             json_text(&e.copy_of.to_string()),
             json_text(&e.looks_like.to_string()),
@@ -192,6 +234,19 @@ fn json_text(s: &str) -> String {
         }
     }
     out.push('"');
+    out
+}
+
+/// Standard base64 with padding (RFC 4648), as Java's `Base64.getDecoder()` reads it.
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { char::from(ABC[(n >> (18 - 6 * i) & 63) as usize]) } else { '=' });
+        }
+    }
     out
 }
 
@@ -279,6 +334,8 @@ mod tests {
                 friction: 0.6,
                 requires_tool: true,
             }),
+            light: None,
+            components: Vec::new(),
         };
         Registered {
             vanilla_blocks: 10,
@@ -316,13 +373,13 @@ mod tests {
     #[test]
     fn the_same_content_gives_the_same_bundle() {
         let assets: &[(&str, &[u8])] = &[("assets/gems/textures/item/ruby.png", b"png"), ("assets/gems/models/item/ruby.json", b"{}")];
-        let a = build(&registered(), assets);
+        let a = build(&registered(), &Patches::new(), assets);
         let mut reversed = assets.to_vec();
         reversed.reverse();
-        assert_eq!(a, build(&registered(), &reversed), "the order assets are listed in doesn't matter");
+        assert_eq!(a, build(&registered(), &Patches::new(), &reversed), "the order assets are listed in doesn't matter");
         let mut other = registered();
         other.client.swap(1, 2);
-        assert_ne!(a.sha256, build(&other, assets).sha256, "the registration order is part of the identity");
+        assert_ne!(a.sha256, build(&other, &Patches::new(), assets).sha256, "the registration order is part of the identity");
     }
 
     /// `ItemBuilder::model`: the bundle writes the item's definition, unless the mod ships its own.
@@ -331,17 +388,17 @@ mod tests {
         let mut r = registered();
         let model = Some(Identifier::new_static("gems", "item/shard"));
         r.client.iter_mut().filter(|e| e.kind == Kind::Item && !e.block_item).for_each(|e| e.model.clone_from(&model));
-        let files = read_zip(&build(&r, &[]).bytes);
+        let files = read_zip(&build(&r, &Patches::new(), &[]).bytes);
         let def: serde_json::Value = serde_json::from_slice(&files["assets/gems/items/ruby.json"]).unwrap();
         assert_eq!(def["model"]["type"], "minecraft:model");
         assert_eq!(def["model"]["model"], "gems:item/shard");
         let own: &[(&str, &[u8])] = &[("assets/gems/items/ruby.json", b"{\"mine\": 1}")];
-        assert_eq!(read_zip(&build(&r, own).bytes)["assets/gems/items/ruby.json"], b"{\"mine\": 1}", "the mod's own file wins");
+        assert_eq!(read_zip(&build(&r, &Patches::new(), own).bytes)["assets/gems/items/ruby.json"], b"{\"mine\": 1}", "the mod's own file wins");
     }
 
     #[test]
     fn it_holds_the_content_list_the_assets_and_a_pack_mcmeta() {
-        let b = build(&registered(), &[("assets/gems/textures/item/ruby.png", b"png")]);
+        let b = build(&registered(), &Patches::new(), &[("assets/gems/textures/item/ruby.png", b"png")]);
         let files = read_zip(&b.bytes);
         assert_eq!(
             files.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -359,16 +416,44 @@ mod tests {
         assert!(pack["pack"]["min_format"][0].as_u64().unwrap() > 0);
     }
 
+    /// Format 3 (client.md 8a): only a server whose content uses item settings or light sends it.
+    #[test]
+    fn settings_and_light_are_written_and_raise_the_format() {
+        let content = |r: &Registered, p: &Patches| -> serde_json::Value {
+            serde_json::from_slice(&read_zip(&build(r, p, &[]).bytes)["weld/content.json"]).unwrap()
+        };
+        let mut r = registered();
+        assert_eq!((content(&r, &Patches::new())["bundle_format"].as_u64(), build(&r, &Patches::new(), &[]).format), (Some(2), 2), "no settings: format 2, as before");
+        let keys = ["max_stack_size", "food", "damage"].map(Identifier::vanilla_static);
+        r.client[1].components = keys.to_vec();
+        let patch = vec![(keys[0].clone(), Some(vec![16])), (keys[1].clone(), Some(vec![0xFB, 0xFF, 0x10])), (keys[2].clone(), None)];
+        let patches = Patches::from([(r.client[1].id.clone(), patch)]);
+        r.client[0].light = Some(crate::mods::weld_api::settings::Light { base: 0, when: vec![("lit".into(), "true".into(), 15)] });
+        let c = content(&r, &patches);
+        assert_eq!((c["bundle_format"].as_u64(), build(&r, &patches, &[]).format), (Some(3), 3));
+        let item = &c["entries"][1]["components"];
+        assert_eq!(item["minecraft:max_stack_size"], "EA==");
+        assert_eq!(item["minecraft:food"], "+/8Q");
+        assert!(item["minecraft:damage"].is_null(), "a removed component is null");
+        assert_eq!(c["entries"][0]["light"], serde_json::json!({ "base": 0, "when": [["lit", "true", 15]] }));
+        assert!(c["entries"][2].get("components").is_none() && c["entries"][2].get("light").is_none());
+    }
+
+    #[test]
+    fn base64_is_rfc_4648() {
+        assert_eq!([base64(b""), base64(b"f"), base64(b"fo"), base64(b"foo"), base64(b"foob")], ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg=="]);
+    }
+
     #[test]
     fn names_are_filled_in_only_where_a_mod_has_none() {
-        let files = read_zip(&build(&registered(), &[]).bytes);
+        let files = read_zip(&build(&registered(), &Patches::new(), &[]).bytes);
         let lang: serde_json::Value = serde_json::from_slice(&files["assets/gems/lang/en_us.json"]).unwrap();
         assert_eq!(lang["block.gems.ruby_ore"], "Ruby Ore");
         assert_eq!(lang["item.gems.ruby"], "Ruby \"red\"");
         assert!(lang.get("item.gems.ruby_ore").is_none(), "a block item uses its block's name");
 
         let own: &[(&str, &[u8])] = &[("assets/gems/lang/en_us.json", b"{\"item.gems.ruby\": \"Rubin\"}")];
-        let files = read_zip(&build(&registered(), own).bytes);
+        let files = read_zip(&build(&registered(), &Patches::new(), own).bytes);
         assert_eq!(files["assets/gems/lang/en_us.json"], own[0].1, "the mod's own file is kept");
     }
 }

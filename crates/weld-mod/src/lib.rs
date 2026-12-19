@@ -932,6 +932,17 @@ impl BlockBuilder {
         self.inner.friction(value);
         self
     }
+    /// The light it gives in every state (0 to 15), instead of `copy_of`'s. `light_when` rules win over it.
+    pub fn light(self, level: u8) -> Self {
+        self.inner.light(level);
+        self
+    }
+    /// The light it gives (0 to 15) in the states where `property` is `value`, as `light_when("lit", "true",
+    /// 15)`; the last rule that matches wins, and other states give `light`'s level (none without it).
+    pub fn light_when(self, property: &str, value: &str, level: u8) -> Self {
+        self.inner.light_when(property, value, level);
+        self
+    }
     /// The tool and tier it needs: slower to mine with anything less, and `correct_tool()` in its drops
     /// holds only with it (all the presets use it).
     pub fn mined_with(self, tool: loot::Tool, tier: loot::Tier) -> Self {
@@ -1173,6 +1184,27 @@ impl ItemBuilder {
     /// bundle writes the item's definition unless the mod ships `assets/<mod>/items/<name>.json`.
     pub fn model(self, key: &str) -> Self {
         self.inner.model(key);
+        self
+    }
+    /// How many fit in a stack (1 to 99).
+    pub fn stack_size(self, count: u32) -> Self {
+        self.inner.stack_size(count);
+        self
+    }
+    /// Wears out after this many uses; it then stacks to 1, as any item with durability (vanilla's rule).
+    pub fn durability(self, uses: u32) -> Self {
+        self.inner.durability(uses);
+        self
+    }
+    /// Eaten for this much food and saturation (vanilla's bread: 5 and 0.6), as any food, unless `copy_of`
+    /// is eaten its own way already.
+    pub fn food(self, nutrition: u32, saturation: f32) -> Self {
+        self.inner.food(nutrition, saturation);
+        self
+    }
+    /// Lava and fire don't destroy it when dropped, as netherite.
+    pub fn fire_resistant(self) -> Self {
+        self.inner.fire_resistant();
         self
     }
     /// Adds the item.

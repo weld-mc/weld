@@ -3,6 +3,20 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.11 (2026-12-19): Phase 2 step 8a, item settings and block light players' clients know
+
+Design: `docs/design/client.md` (all of step 8; 8a is built). Needs Weld Client 0.1.2 when a mod uses it.
+- **Item settings**, both forms (WIT `weld:api@0.1.7`): `stack_size`, `durability`, `food`, `fire_resistant`.
+  Vanilla's rules are checked at start with the mod and item named (no durability on a stacking item, stacks 1 to
+  99, a real saturation).
+- **Block light**, both forms: `light(level)` for every state and `light_when(property, value, level)`, checked
+  against the copied block's properties; the server's light lookups use it (a hook in steel-registry).
+- **Bundle format 3**: per item, the values of the components its settings changed (vanilla's network form,
+  base64), and per block its light rules. Only a server whose mods use these sends format 3; others still send
+  format 2, byte for byte as before. The values are encoded at start, so a failure stops the start.
+- Example Gems: rubies stack to 16 and survive lava, the ruby lamp glows at 6 while dark, and a new Ruby Candy
+  (sugar that can be eaten).
+
 ## 0.2.10 (2026-12-19): Phase 2 step 7f, removing a mod's content from a world
 
 Design: `docs/design/removal.md`. Before, a world played with a mod that's gone couldn't start; now the start can
