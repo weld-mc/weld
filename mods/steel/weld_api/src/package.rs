@@ -29,6 +29,9 @@ wasmtime::component::bindgen!({
         "weld:api/registrar.block-builder": BlockSpec,
         "weld:api/registrar.item-builder": ItemSpec,
         "weld:api/registrar.menu-builder": MenuSpec,
+        "weld:api/registrar.hud-builder": HudSpec,
+        "weld:api/registrar.key-builder": KeySpec,
+        "weld:api/hooks.key-context": KeyCall,
         "weld:api/hooks.menu-context": MenuCall,
         "weld:api/hooks.held-item": Held,
         "weld:api/hooks.block-state": BlockView,
@@ -56,7 +59,7 @@ use weld::api::log::Level;
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 9;
+pub const API_PATCH: u32 = 10;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -323,6 +326,34 @@ enum Op {
     Each(Option<String>, u32),
     /// A mod screen (0.1.9).
     Menu(MenuSpec),
+    /// A HUD element and a key (0.1.10).
+    Hud(HudSpec),
+    Key(KeySpec),
+}
+
+/// A HUD element being built by a package (the `hud-builder` resource), replayed onto `Registrar::hud`.
+#[derive(Debug, Clone, Default)]
+pub struct HudSpec {
+    name: String,
+    steps: Vec<HudStep>,
+}
+
+#[derive(Debug, Clone)]
+enum HudStep {
+    Bar(String),
+    Text(u32),
+    Icon(String),
+    At(super::hud::Anchor, i32, i32),
+}
+
+/// A key being built by a package (the `key-builder` resource), replayed onto `Registrar::key`.
+#[derive(Debug, Clone, Default)]
+pub struct KeySpec {
+    name: String,
+    display: Option<String>,
+    default: Option<String>,
+    on_pressed: Option<u32>,
+    on_released: Option<u32>,
 }
 
 /// A mod screen being built by a package (the `menu-builder` resource): its calls, replayed onto
@@ -427,6 +458,8 @@ struct State {
     blocks: u32,
     items: u32,
     menus: u32,
+    huds: u32,
+    keys: u32,
     /// A mistake in how the mod used the interface (not a registration mistake), reported after.
     misuse: Vec<String>,
     /// What it prints, to the log line by line.
@@ -723,6 +756,109 @@ impl weld::api::registrar::HostMenuBuilder for State {
     }
 }
 
+impl State {
+    fn hud_step(&mut self, r: &Resource<HudSpec>, step: HudStep) {
+        match self.table.get_mut(r) {
+            Ok(s) => s.steps.push(step),
+            Err(e) => self.misuse.push(format!("a HUD builder: {e}")),
+        }
+    }
+    fn key_step(&mut self, r: &Resource<KeySpec>, f: impl FnOnce(&mut KeySpec)) {
+        match self.table.get_mut(r) {
+            Ok(s) => f(s),
+            Err(e) => self.misuse.push(format!("a key builder: {e}")),
+        }
+    }
+}
+
+impl weld::api::registrar::HostHudBuilder for State {
+    fn new(&mut self, name: String) -> Resource<HudSpec> {
+        self.table.push(HudSpec { name, steps: Vec::new() }).expect("the resource table has room")
+    }
+    fn bar(&mut self, r: Resource<HudSpec>, sprite: String) {
+        self.hud_step(&r, HudStep::Bar(sprite));
+    }
+    fn text(&mut self, r: Resource<HudSpec>, max_chars: u32) {
+        self.hud_step(&r, HudStep::Text(max_chars));
+    }
+    fn icon(&mut self, r: Resource<HudSpec>, sprite: String) {
+        self.hud_step(&r, HudStep::Icon(sprite));
+    }
+    fn at(&mut self, r: Resource<HudSpec>, anchor: weld::api::registrar::Anchor, x: i32, y: i32) {
+        self.hud_step(&r, HudStep::At(wire::anchor(anchor), x, y));
+    }
+    fn register(&mut self, r: Resource<HudSpec>) -> u32 {
+        let spec = self.table.get(&r).cloned().unwrap_or_default();
+        self.ops.push(Op::Hud(spec));
+        self.huds += 1;
+        self.huds - 1
+    }
+    fn drop(&mut self, r: Resource<HudSpec>) -> wasmtime::Result<()> {
+        self.table.delete(r)?;
+        Ok(())
+    }
+}
+
+impl weld::api::registrar::HostKeyBuilder for State {
+    fn new(&mut self, name: String) -> Resource<KeySpec> {
+        self.table.push(KeySpec { name, ..KeySpec::default() }).expect("the resource table has room")
+    }
+    fn name(&mut self, r: Resource<KeySpec>, display: String) {
+        self.key_step(&r, |s| s.display = Some(display));
+    }
+    fn default_key(&mut self, r: Resource<KeySpec>, key: String) {
+        self.key_step(&r, |s| s.default = Some(key));
+    }
+    fn on_pressed(&mut self, r: Resource<KeySpec>, hook: u32) {
+        self.key_step(&r, |s| s.on_pressed = Some(hook));
+    }
+    fn on_released(&mut self, r: Resource<KeySpec>, hook: u32) {
+        self.key_step(&r, |s| s.on_released = Some(hook));
+    }
+    fn register(&mut self, r: Resource<KeySpec>) -> u32 {
+        let spec = self.table.get(&r).cloned().unwrap_or_default();
+        self.ops.push(Op::Key(spec));
+        self.keys += 1;
+        self.keys - 1
+    }
+    fn drop(&mut self, r: Resource<KeySpec>) -> wasmtime::Result<()> {
+        self.table.delete(r)?;
+        Ok(())
+    }
+}
+
+/// Builds a package's HUD element with the woven builder.
+fn replay_hud(reg: &mut Registrar<'_>, spec: HudSpec) {
+    let mut b = reg.hud(&spec.name);
+    for step in spec.steps {
+        b = match step {
+            HudStep::Bar(s) => b.bar(&s),
+            HudStep::Text(n) => b.text(n),
+            HudStep::Icon(s) => b.icon(&s),
+            HudStep::At(a, x, y) => b.at(a, x, y),
+        };
+    }
+    let _ = b.register();
+}
+
+/// Builds a package's key with the woven builder.
+fn replay_key(reg: &mut Registrar<'_>, spec: KeySpec) {
+    let mut b = reg.key(&spec.name);
+    if let Some(d) = &spec.display {
+        b = b.name(d);
+    }
+    if let Some(k) = &spec.default {
+        b = b.default_key(k);
+    }
+    if let Some(h) = spec.on_pressed {
+        b = b.on_pressed_wasm(h);
+    }
+    if let Some(h) = spec.on_released {
+        b = b.on_released_wasm(h);
+    }
+    let _ = b.register();
+}
+
 /// Builds a package's screen with the woven builder.
 fn replay_menu(reg: &mut Registrar<'_>, spec: MenuSpec) {
     use super::menus::Fill;
@@ -831,6 +967,22 @@ impl weld::api::loot::Host for State {}
 mod wire {
     use super::super::loot::{Count, Node, NodeBonus, Tier, Tool};
     use super::weld::api::loot as w;
+
+    pub(super) const fn anchor(a: super::weld::api::registrar::Anchor) -> super::super::hud::Anchor {
+        use super::super::hud::Anchor as A;
+        use super::weld::api::registrar::Anchor as W;
+        match a {
+            W::TopLeft => A::TopLeft,
+            W::TopCenter => A::TopCenter,
+            W::TopRight => A::TopRight,
+            W::CenterLeft => A::CenterLeft,
+            W::Center => A::Center,
+            W::CenterRight => A::CenterRight,
+            W::BottomLeft => A::BottomLeft,
+            W::BottomCenter => A::BottomCenter,
+            W::BottomRight => A::BottomRight,
+        }
+    }
 
     pub(super) const fn tier_out(t: Tier) -> w::Tier {
         match t {
@@ -1111,6 +1263,8 @@ fn run_register(package: &Package, owner: &'static str) -> Result<(Vec<Op>, Stri
         blocks: 0,
         items: 0,
         menus: 0,
+        huds: 0,
+        keys: 0,
         misuse: Vec::new(),
         stdout: stdout.clone(),
         stderr: stderr.clone(),
@@ -1181,6 +1335,8 @@ pub struct UseCall {
     /// Whether the player has Weld Client (mod screens open only for them), and the screen to open after.
     has_client: bool,
     open: Option<(u32, String)>,
+    /// HUD changes for the player (0.1.10), applied after.
+    hud: Vec<(super::hud::ModHud, super::hud::Change)>,
 }
 
 /// What a WebAssembly screen hook is lent (0.1.9): a copy of the slots and progress values, put back
@@ -1195,6 +1351,7 @@ pub struct MenuCall {
     slots: Vec<steel_registry::item_stack::ItemStack>,
     data: Vec<i32>,
     messages: Vec<String>,
+    hud: Vec<(super::hud::ModHud, super::hud::Change)>,
 }
 
 /// What a WebAssembly game event handler is lent (`events.rs`): copies of what the event has, and the chat lines
@@ -1209,6 +1366,7 @@ pub struct EventCall {
     tool: steel_registry::item_stack::ItemStack,
     messages: Vec<String>,
     gifts: Vec<(String, i32)>,
+    hud: Vec<(super::hud::ModHud, super::hud::Change)>,
 }
 
 impl EventCall {
@@ -1223,6 +1381,7 @@ impl EventCall {
             tool: steel_registry::item_stack::ItemStack::empty(),
             messages: Vec::new(),
             gifts: Vec::new(),
+            hud: Vec::new(),
         }
     }
 }
@@ -1531,6 +1690,13 @@ impl weld::api::hooks::HostUseContext for State {
     fn world(&mut self, r: Resource<UseCall>) -> Resource<WorldCall> {
         lend_world!(self, r)
     }
+    fn set_hud(&mut self, r: Resource<UseCall>, hud: u32, value: weld::api::hooks::HudValue) {
+        if let Some(change) = self.hud_change(hud, value)
+            && let Ok(c) = self.table.get_mut(&r)
+        {
+            c.hud.push(change);
+        }
+    }
     fn open_menu(&mut self, r: Resource<UseCall>, menu: u32, title: String) -> bool {
         let owner = self.owner;
         let Ok(c) = self.table.get_mut(&r) else { return false };
@@ -1638,6 +1804,7 @@ pub(crate) fn call_used(live: Option<&mut Live>, n: u32, ctx: &super::hooks::Use
         messages: Vec::new(),
         has_client: super::menus::has_client(ctx.player),
         open: None,
+        hud: Vec::new(),
     };
     let ((used,), call): ((weld::api::hooks::Used,), UseCall) = call_hook(live, "call-used", call, |c| (n, c))?;
     for m in &call.messages {
@@ -1645,6 +1812,9 @@ pub(crate) fn call_used(live: Option<&mut Live>, n: u32, ctx: &super::hooks::Use
     }
     if let Some((menu, title)) = &call.open {
         ctx.open_menu(super::menus::of_mod(ctx.owner, *menu), title);
+    }
+    for (h, change) in call.hud {
+        ctx.hud().apply(h, change);
     }
     Ok(hook_wire::used(used))
 }
@@ -1663,6 +1833,7 @@ pub(crate) fn call_menu(live: Option<&mut Live>, n: u32, button: Option<&str>, c
         slots,
         data,
         messages: Vec::new(),
+        hud: Vec::new(),
     };
     let ((), call): ((), MenuCall) = match button {
         Some(b) => call_hook(live, "call-menu-button", call, |c| (n, b.to_owned(), c))?,
@@ -1671,6 +1842,9 @@ pub(crate) fn call_menu(live: Option<&mut Live>, n: u32, button: Option<&str>, c
     ctx.write_back(call.slots, &call.data);
     for m in &call.messages {
         ctx.tell_player(m);
+    }
+    for (h, change) in call.hud {
+        ctx.hud().apply(h, change);
     }
     Ok(())
 }
@@ -1699,6 +1873,13 @@ impl State {
 impl weld::api::hooks::HostMenuContext for State {
     fn player_name(&mut self, r: Resource<MenuCall>) -> String {
         self.lent(&r).map(|c| c.player_name.clone()).unwrap_or_default()
+    }
+    fn set_hud(&mut self, r: Resource<MenuCall>, hud: u32, value: weld::api::hooks::HudValue) {
+        if let Some(change) = self.hud_change(hud, value)
+            && let Ok(c) = self.table.get_mut(&r)
+        {
+            c.hud.push(change);
+        }
     }
     fn tell_player(&mut self, r: Resource<MenuCall>, message: String) {
         if let Ok(c) = self.table.get_mut(&r) {
@@ -1880,6 +2061,17 @@ macro_rules! event_tell {
         }
     };
 }
+macro_rules! event_hud {
+    ($ty:ident) => {
+        fn set_hud(&mut self, r: Resource<$ty>, hud: u32, value: weld::api::hooks::HudValue) {
+            if let Some(change) = self.hud_change(hud, value)
+                && let Ok(c) = self.table.get_mut(&r)
+            {
+                c.0.hud.push(change);
+            }
+        }
+    };
+}
 macro_rules! event_world {
     ($ty:ident) => {
         fn world(&mut self, r: Resource<$ty>) -> Resource<WorldCall> {
@@ -1889,11 +2081,18 @@ macro_rules! event_world {
     };
 }
 
-event_host!(HostBreakEvent, BreakCall { event_state!(BreakCall); event_tool!(BreakCall); event_tell!(BreakCall); });
-event_host!(HostBrokenEvent, BrokenCall { event_state!(BrokenCall); event_tool!(BrokenCall); event_tell!(BrokenCall); event_world!(BrokenCall); });
-event_host!(HostPlacedEvent, PlacedEventCall { event_state!(PlacedEventCall); event_tell!(PlacedEventCall); event_world!(PlacedEventCall); });
+event_host!(HostBreakEvent, BreakCall { event_state!(BreakCall); event_tool!(BreakCall); event_tell!(BreakCall); event_hud!(BreakCall); });
+event_host!(HostBrokenEvent, BrokenCall {
+    event_state!(BrokenCall);
+    event_tool!(BrokenCall);
+    event_tell!(BrokenCall);
+    event_world!(BrokenCall);
+    event_hud!(BrokenCall);
+});
+event_host!(HostPlacedEvent, PlacedEventCall { event_state!(PlacedEventCall); event_tell!(PlacedEventCall); event_world!(PlacedEventCall); event_hud!(PlacedEventCall); });
 event_host!(HostJoinedEvent, JoinedCall {
     event_tell!(JoinedCall);
+    event_hud!(JoinedCall);
     event_world!(JoinedCall);
     fn give(&mut self, r: Resource<JoinedCall>, item: String, count: i32) {
         if let Ok(c) = self.table.get_mut(&r) {
@@ -1911,6 +2110,54 @@ fn deliver(player: &crate::player::Player, owner: &'static str, call: EventCall)
     for stack in super::hooks::stacks(owner, call.gifts) {
         player.add_item_or_drop(stack, crate::player::player_inventory::Prediction::ServerOnly);
     }
+    for (h, change) in call.hud {
+        super::hud::Hud { player }.apply(h, change);
+    }
+}
+
+impl State {
+    /// A package's `set-hud`: its element and the change, or the misuse noted (the hook fails).
+    fn hud_change(&mut self, hud: u32, value: weld::api::hooks::HudValue) -> Option<(super::hud::ModHud, super::hud::Change)> {
+        use super::hud::Change;
+        use weld::api::hooks::HudValue;
+        let change = match value {
+            HudValue::Hide => Change::Hide,
+            HudValue::Bar(v) => Change::Bar(v),
+            HudValue::Text(t) => Change::Text(t),
+            HudValue::Show => Change::Show,
+        };
+        let Some(h) = super::hud::of_mod(self.owner, hud) else {
+            self.misuse.push(format!("set-hud: the mod has no HUD element {hud}"));
+            return None;
+        };
+        if let Some(why) = super::hud::misfit(h, &change) {
+            self.misuse.push(why);
+            return None;
+        }
+        Some((h, change))
+    }
+}
+
+/// What a WebAssembly key hook is lent (0.1.10): a copy of who pressed it, and what it asks for them.
+pub struct KeyCall(EventCall);
+
+event_host!(HostKeyContext, KeyCall {
+    event_tell!(KeyCall);
+    event_world!(KeyCall);
+    event_hud!(KeyCall);
+    fn give(&mut self, r: Resource<KeyCall>, item: String, count: i32) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.0.gifts.push((item, count));
+        }
+    }
+});
+
+/// A WebAssembly mod's key hook number `n` (pressed or released).
+pub(crate) fn call_key(live: Option<&mut Live>, n: u32, ctx: &super::keys::KeyContext<'_>) -> Result<(), String> {
+    let call = EventCall::new(ctx.world, ctx.owner, ctx.player, ctx.pos());
+    let ((), KeyCall(call)): ((), KeyCall) = call_hook(live, "call-key", KeyCall(call), |c| (n, c))?;
+    deliver(ctx.player, ctx.owner, call);
+    Ok(())
 }
 
 /// A WebAssembly mod's `on_block_break` handler number `n`.
@@ -2162,6 +2409,8 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             }
             Op::ChangeDrops(block, loot) => reg.change_drops(block, loot),
             Op::Menu(spec) => replay_menu(reg, spec),
+            Op::Hud(spec) => replay_hud(reg, spec),
+            Op::Key(spec) => replay_key(reg, spec),
             Op::Each(tag, n) => {
                 let owner = reg.owner;
                 reg.note_order();
@@ -2465,7 +2714,7 @@ mod tests {
         assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.9"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.10"));
         // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
         let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
         assert_eq!(reg.out.drops[0].loot, glow);
@@ -2595,6 +2844,39 @@ mod tests {
         let emeralds: i32 = (0..36).map(|i| inv.get_item(i)).filter(|s| s.item.key.to_string() == "minecraft:emerald").map(ItemStack::count).sum();
         assert_eq!(emeralds, 3, "polished in the package, put back, returned on close");
         assert!(!ModRef::of("hello_wasm").is_off());
+    }
+
+    /// A package's key hooks run in the package (8d-4): pressing gives an emerald and sets its HUD bar, which
+    /// fits the element (a misfit would fail the hook and switch the mod off).
+    #[test]
+    fn a_packages_key_runs_its_hooks_in_the_package() {
+        use steel_registry::item_stack::ItemStack;
+
+        use crate::inventory::container::Container as _;
+        use crate::mods::weld_api::hooks::ModRef;
+        use crate::mods::weld_api::{hud, keys};
+
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        crate::behavior::init_behaviors();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let key = Arc::clone(&reg.out.keys[0]);
+        assert_eq!((key.id.to_string().as_str(), key.name.as_str(), key.default.as_str()), ("hello_wasm:wave", "Wave", "key.keyboard.g"));
+        assert_eq!(reg.out.huds[0].layout.id.to_string(), "hello_wasm:wave_bar");
+        *crate::mods::weld_api::lock(&hud::TEST_DEFS) = Some(Box::leak(std::mem::take(&mut reg.out.huds).into_boxed_slice()));
+        let fixture = crate::test_support::fresh_test_world("wasm_key");
+        let player = crate::test_support::TestPlayerBuilder::new(Arc::clone(&fixture.world), "Waver", 1).build();
+        keys::run_def(&key, &player, true);
+        keys::run_def(&key, &player, false);
+        *crate::mods::weld_api::lock(&hud::TEST_DEFS) = None;
+        let inv = player.inventory.lock();
+        let emeralds: i32 = (0..36).map(|i| inv.get_item(i)).filter(|s| s.item.key.to_string() == "minecraft:emerald").map(ItemStack::count).sum();
+        assert_eq!(emeralds, 1, "given in the package's on_pressed");
+        assert!(!ModRef::of("hello_wasm").is_off(), "set and hide fit the bar");
     }
 
     /// A world tick's random ticks on a package's blocks run in one call at the flush, each seeing its block as it

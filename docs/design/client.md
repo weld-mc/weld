@@ -613,6 +613,35 @@ the name defaults to one made from the id (`show_time` is "Show time"), the defa
 - Tested (`keys/tests.rs`): registration and its errors, key names, the payload, the queue and the tick's
   changes. Not yet: real presses (8d-3 and 8d-5).
 
+### As built: 8d-3, bundle format 6 and Weld Client
+
+- Content list: `"hud": [{"id", "kind", "sprite" | "max_chars", "anchor", "x", "y"}]` and `"keys": [{"id",
+  "name", "default", "category"}]`, written only when there are any (format 6). A key's category is its mod's
+  creative tab name, else its id in title case. The names reach the game through a language file of the
+  bundle's own, `assets/weld/lang/en_us.json` (`key.<mod>.<name>`, `key.category.weld_client.<mod>`): the
+  game merges every pack's language files, so a mod's own `en_us.json` is left alone.
+- **Sprites (H4)** are checked in the start check, not when the bundle is built: a mod's sprite in its own
+  namespace needs its `assets/<mod>/textures/gui/sprites/<path>.png`, or the server doesn't start. Vanilla's
+  sprites aren't checked.
+- Weld Client: both Fabric modules exist for 26.3, as `fabric-rendering-v1` (`HudElementRegistry.addLast`)
+  and **`fabric-key-mapping-api-v1`** (`KeyMappingHelper`, the module's 26.3 name), so no mixins were needed
+  for them. `HudOverlay` reads `weld:hud` strictly (H3) and draws; `Keys` registers at startup, sends held
+  states each client tick, releases what it sent when the player object changes (respawn, dimension), and
+  keeps bindings in `config/weld-client/keys.json`, written after every options save (an `Options.save`
+  mixin) and applied once the game has loaded (K4). A default on a vanilla key logs a warning.
+- Tested: the bundle test (`huds_and_keys_are_written_and_raise_the_format`), Weld Client's JUnit
+  (`HudKeysTest`: checks, payload reading, placement, held states).
+
+### As built: 8d-4, the WebAssembly form (WIT 0.1.10)
+
+- `registrar.hud-builder` (bar, text, icon, `at(anchor, x, y)`, register) and `registrar.key-builder` (name,
+  default-key, on-pressed, on-released, register); `hooks.key-context` and the export `call-key`.
+- **One `set-hud(hud, hud-value)` per context** (use, menu, key, break, broken, placed, joined), with
+  `variant hud-value { hide, bar(f32), text(string), show }`, instead of a lent HUD resource: checked when
+  called (a wrong kind or number is misuse and fails the hook), applied when the hook returns.
+- A package's HUD numbers count its own elements (`hud::of_mod`), as its screens do.
+- Tested: `a_packages_key_runs_its_hooks_in_the_package` (hello_wasm's key gives an emerald and sets its bar).
+
 ### Keys: chosen design (r1, r2)
 
 ```rust

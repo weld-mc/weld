@@ -7,6 +7,17 @@ use weld_mod::prelude::*;
 
 pub fn register(reg: &mut Registrar) {
     weld_mod::log::info(&format!("registering as {}", reg.owner()));
+    // A HUD element and a key (step 8d-4): pressing it gives an emerald and fills the bar; letting go hides it.
+    let bar = reg.hud("wave_bar").bar("minecraft:hud/experience_bar_progress").at(Anchor::BottomCenter, 0, -40).register();
+    reg.key("wave")
+        .name("Wave")
+        .default_key("key.keyboard.g")
+        .on_pressed(move |ctx| {
+            ctx.give("minecraft:emerald", 1);
+            ctx.hud().set(bar, 0.75);
+        })
+        .on_released(move |ctx| ctx.hud().hide(bar))
+        .register();
     // A screen (step 8c-3): "polish" turns the input into as many emeralds in the output; the bar runs down.
     let polisher = reg
         .menu("polisher")

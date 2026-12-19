@@ -3,7 +3,7 @@
 // Versions (wasm.md §1): additions go in a patch version while on 0.1 (a mod built for 0.1.0 runs on a
 // 0.1.1 server); the server reads a mod's version from its imports. Builders and contexts are resources,
 // not records, so they can grow without breaking older mods.
-package weld:api@0.1.9;
+package weld:api@0.1.10;
 
 /// Declared drops (`loot_model.rs`): a mod's `Loot` as a flat list of nodes. Children come before their
 /// parent, the root is last, and a node only points back (the server refuses a list that doesn't). Added in
@@ -113,6 +113,24 @@ interface hooks {
         /// Opens one of the mod's screens (0.1.9; the number `register` gave) from this block, titled `title`,
         /// when the hook returns. False when it can't: the player has no Weld Client, or no such screen.
         open-menu: func(menu: u32, title: string) -> bool;
+        /// Sets one of the mod's HUD elements for the player (0.1.10; the number `register` gave).
+        set-hud: func(hud: u32, value: hud-value);
+    }
+
+    /// A HUD element's new value (0.1.10): hidden, a bar's fill (0 to 1), a text, or an icon shown. The
+    /// wrong one for the element fails the hook.
+    variant hud-value { hide, bar(f32), text(string), show }
+
+    /// What a key's hooks get (0.1.10): the player who pressed or released it.
+    resource key-context {
+        player-name: func() -> string;
+        player-id: func() -> string;
+        pos: func() -> pos;
+        tell-player: func(message: string);
+        /// Gives the player items; what doesn't fit drops at their feet.
+        give: func(item: string, count: s32);
+        %world: func() -> %world;
+        set-hud: func(hud: u32, value: hud-value);
     }
 
     /// What a mod screen's hooks get (0.1.9): its slots and progress bars by name. Slot changes are applied
@@ -134,6 +152,8 @@ interface hooks {
         data: func(name: string) -> s32;
         /// Kept within 0 and the bar's max.
         set-data: func(name: string, value: s32);
+        /// Sets one of the mod's HUD elements for the player (0.1.10; the number `register` gave).
+        set-hud: func(hud: u32, value: hud-value);
     }
 
     /// What `on-placed` gets: the block's state changed, placed or while staying this block (0.1.2).
@@ -178,6 +198,8 @@ interface hooks {
         /// What's in the player's main hand.
         tool: func() -> held-item;
         tell-player: func(message: string);
+        /// Sets one of the mod's HUD elements for the player (0.1.10; the number `register` gave).
+        set-hud: func(hud: u32, value: hud-value);
     }
 
     /// What `on-block-broken` gets: a player broke a block (removed; its loot comes right after).
@@ -189,6 +211,8 @@ interface hooks {
         tool: func() -> held-item;
         tell-player: func(message: string);
         %world: func() -> %world;
+        /// Sets one of the mod's HUD elements for the player (0.1.10; the number `register` gave).
+        set-hud: func(hud: u32, value: hud-value);
     }
 
     /// What `on-block-placed` gets: a player placed a block.
@@ -199,6 +223,8 @@ interface hooks {
         state: func() -> block-state;
         tell-player: func(message: string);
         %world: func() -> %world;
+        /// Sets one of the mod's HUD elements for the player (0.1.10; the number `register` gave).
+        set-hud: func(hud: u32, value: hud-value);
     }
 
     /// What `on-player-joined` gets: a player is fully in the world.
@@ -210,6 +236,8 @@ interface hooks {
         /// Gives the player items; what doesn't fit drops at their feet.
         give: func(item: string, count: s32);
         %world: func() -> %world;
+        /// Sets one of the mod's HUD elements for the player (0.1.10; the number `register` gave).
+        set-hud: func(hud: u32, value: hud-value);
     }
 
     /// What `on-player-left` gets: a player leaving (their data is already saved; world changes count).
@@ -345,6 +373,30 @@ interface registrar {
         register: func() -> u32;
     }
 
+    /// A HUD element being built (0.1.10): one of `bar`, `text` or `icon`, then `at`; finish with `register`.
+    enum anchor { top-left, top-center, top-right, center-left, center, center-right, bottom-left, bottom-center, bottom-right }
+    resource hud-builder {
+        constructor(name: string);
+        /// A GUI sprite drawn from the left as far as its value.
+        bar: func(sprite: string);
+        text: func(max-chars: u32);
+        icon: func(sprite: string);
+        at: func(anchor: anchor, x: s32, y: s32);
+        /// Adds the element; the number for `set-hud`.
+        register: func() -> u32;
+    }
+
+    /// A key being built (0.1.10); finish with `register`. Its hooks are the mod's numbers, run through
+    /// `call-key`.
+    resource key-builder {
+        constructor(name: string);
+        name: func(display: string);
+        default-key: func(key: string);
+        on-pressed: func(hook: u32);
+        on-released: func(hook: u32);
+        register: func() -> u32;
+    }
+
     /// The item form of one of this mod's blocks.
     block-item: func(block: u32) -> u32;
     block-tag: func(tag: string, block: u32);
@@ -391,7 +443,7 @@ world weld-mod {
     import log;
     import hooks;
     use hooks.{use-context, drops-context, placed-context, neighbor-context, tick-context, used, drops};
-    use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event, menu-context};
+    use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event, menu-context, key-context};
     use registrar.{other-block};
 
     /// Runs once, in the registration window.
@@ -422,4 +474,6 @@ world weld-mod {
     /// A mod screen's hooks (0.1.9), by number: a button press (the button's name), and each tick.
     export call-menu-button: func(hook: u32, button: string, ctx: borrow<menu-context>);
     export call-menu-tick: func(hook: u32, ctx: borrow<menu-context>);
+    /// A key's hooks (0.1.10), by number: pressed or released.
+    export call-key: func(hook: u32, ctx: borrow<key-context>);
 }

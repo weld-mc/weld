@@ -79,6 +79,11 @@ pub mod events {
     pub struct BreakEvent<'a>(&'a host::BreakEvent);
     impl BreakEvent<'_> {
         player!();
+        /// The player's HUD: the mod's elements (`Registrar::hud`).
+        #[must_use]
+        pub fn hud(&self) -> super::hud::Hud<'_> {
+            super::hud::Hud(self.0)
+        }
         /// The block.
         #[must_use]
         pub fn state(&self) -> State {
@@ -99,6 +104,11 @@ pub mod events {
     pub struct BrokenEvent<'a>(&'a host::BrokenEvent);
     impl BrokenEvent<'_> {
         player!();
+        /// The player's HUD: the mod's elements (`Registrar::hud`).
+        #[must_use]
+        pub fn hud(&self) -> super::hud::Hud<'_> {
+            super::hud::Hud(self.0)
+        }
         /// The block that was broken.
         #[must_use]
         pub fn state(&self) -> State {
@@ -124,6 +134,11 @@ pub mod events {
     pub struct PlacedEvent<'a>(&'a host::PlacedEvent);
     impl PlacedEvent<'_> {
         player!();
+        /// The player's HUD: the mod's elements (`Registrar::hud`).
+        #[must_use]
+        pub fn hud(&self) -> super::hud::Hud<'_> {
+            super::hud::Hud(self.0)
+        }
         /// The block as placed.
         #[must_use]
         pub fn state(&self) -> State {
@@ -144,6 +159,11 @@ pub mod events {
     pub struct JoinedEvent<'a>(&'a host::JoinedEvent);
     impl JoinedEvent<'_> {
         player!();
+        /// The player's HUD: the mod's elements (`Registrar::hud`).
+        #[must_use]
+        pub fn hud(&self) -> super::hud::Hud<'_> {
+            super::hud::Hud(self.0)
+        }
         /// Sends the player a chat message.
         pub fn tell_player(&self, message: &str) {
             self.0.tell_player(message);
@@ -488,6 +508,11 @@ pub mod menus {
     pub struct MenuContext<'a>(&'a host_hooks::MenuContext);
 
     impl MenuContext<'_> {
+        /// The player's HUD: the mod's elements (`Registrar::hud`).
+        #[must_use]
+        pub fn hud(&self) -> super::hud::Hud<'_> {
+            super::hud::Hud(self.0)
+        }
         #[must_use]
         pub fn player_name(&self) -> String {
             self.0.player_name()
@@ -551,8 +576,221 @@ pub mod menus {
     }
 }
 
+/// HUD elements (client.md 8d): a bar, a line of text or an icon, placed on the screen; a hook with a player
+/// sets them for that player (`ctx.hud()`). Weld Client draws them.
+pub mod hud {
+    use super::bindings::weld::api::{hooks as host_hooks, registrar as host};
+
+    /// Where on the screen an element is placed from: `x` and `y` are its offset from that point.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub enum Anchor {
+        #[default]
+        TopLeft,
+        TopCenter,
+        TopRight,
+        CenterLeft,
+        Center,
+        CenterRight,
+        BottomLeft,
+        BottomCenter,
+        BottomRight,
+    }
+
+    /// A HUD element a mod registered.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ModHud(pub(crate) u32);
+
+    /// An element being built: one of `bar`, `text` or `icon`, then `at`.
+    pub struct HudBuilder {
+        pub(crate) inner: host::HudBuilder,
+    }
+
+    impl HudBuilder {
+        /// A bar: a GUI sprite (`assets/<mod>/textures/gui/sprites/<path>.png`) drawn as far as its value.
+        pub fn bar(self, sprite: &str) -> Self {
+            self.inner.bar(sprite);
+            self
+        }
+        /// A line of text, up to `max_chars` characters (longer text is cut).
+        pub fn text(self, max_chars: u32) -> Self {
+            self.inner.text(max_chars);
+            self
+        }
+        /// An icon: a GUI sprite, shown or hidden.
+        pub fn icon(self, sprite: &str) -> Self {
+            self.inner.icon(sprite);
+            self
+        }
+        /// Where it's drawn: `x`, `y` GUI pixels from the anchor (top left until set).
+        pub fn at(self, anchor: Anchor, x: i32, y: i32) -> Self {
+            let a = match anchor {
+                Anchor::TopLeft => host::Anchor::TopLeft,
+                Anchor::TopCenter => host::Anchor::TopCenter,
+                Anchor::TopRight => host::Anchor::TopRight,
+                Anchor::CenterLeft => host::Anchor::CenterLeft,
+                Anchor::Center => host::Anchor::Center,
+                Anchor::CenterRight => host::Anchor::CenterRight,
+                Anchor::BottomLeft => host::Anchor::BottomLeft,
+                Anchor::BottomCenter => host::Anchor::BottomCenter,
+                Anchor::BottomRight => host::Anchor::BottomRight,
+            };
+            self.inner.at(a, x, y);
+            self
+        }
+        /// Adds the element; mistakes are reported when registration ends.
+        pub fn register(self) -> ModHud {
+            ModHud(self.inner.register())
+        }
+    }
+
+    /// A context that can set the player's HUD.
+    #[doc(hidden)]
+    pub trait SetHud {
+        fn set(&self, hud: u32, value: &host_hooks::HudValue);
+    }
+
+    macro_rules! sets_hud {
+        ($($ty:ident),*) => {$(
+            impl SetHud for host_hooks::$ty {
+                fn set(&self, hud: u32, value: &host_hooks::HudValue) {
+                    self.set_hud(hud, value);
+                }
+            }
+        )*};
+    }
+    sets_hud!(UseContext, MenuContext, KeyContext, BreakEvent, BrokenEvent, PlacedEvent, JoinedEvent);
+
+    /// A player's HUD, from a hook that has one (`ctx.hud()`). Changes are sent when the hook returns; the
+    /// wrong setter for an element fails the hook.
+    pub struct Hud<'a>(pub(crate) &'a dyn SetHud);
+
+    impl Hud<'_> {
+        /// Shows a bar filled to `value` (0 to 1).
+        pub fn set(&self, hud: ModHud, value: f32) {
+            self.0.set(hud.0, &host_hooks::HudValue::Bar(value));
+        }
+        /// Shows a text, cut to the element's length.
+        pub fn set_text(&self, hud: ModHud, text: &str) {
+            self.0.set(hud.0, &host_hooks::HudValue::Text(text.to_owned()));
+        }
+        /// Shows an icon.
+        pub fn show(&self, hud: ModHud) {
+            self.0.set(hud.0, &host_hooks::HudValue::Show);
+        }
+        /// Hides an element.
+        pub fn hide(&self, hud: ModHud) {
+            self.0.set(hud.0, &host_hooks::HudValue::Hide);
+        }
+    }
+}
+
+/// Keys (client.md 8d): key bindings in the Controls screen under the mod's name, with hooks for when a
+/// player presses and releases them. Weld Client sends the presses.
+pub mod keys {
+    use std::cell::RefCell;
+
+    use super::bindings::weld::api::{hooks as host_hooks, registrar as host};
+    use super::hooks::{Pos, World};
+
+    /// A key a mod registered.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ModKey(pub(crate) u32);
+
+    type KeyHook = Box<dyn Fn(&KeyContext<'_>) + Send + Sync>;
+
+    thread_local! {
+        static HOOKS: RefCell<Vec<KeyHook>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn store(hook: impl Fn(&KeyContext<'_>) + Send + Sync + 'static) -> u32 {
+        HOOKS.with_borrow_mut(|v| {
+            v.push(Box::new(hook));
+            u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
+        })
+    }
+
+    /// A key being built.
+    pub struct KeyBuilder {
+        pub(crate) inner: host::KeyBuilder,
+    }
+
+    impl KeyBuilder {
+        /// Its name in the Controls screen (else made from its id: `show_time` is "Show time").
+        pub fn name(self, name: &str) -> Self {
+            self.inner.name(name);
+            self
+        }
+        /// The key it's on until the player changes it, as vanilla names keys: `key.keyboard.k`. None until set.
+        pub fn default_key(self, key: &str) -> Self {
+            self.inner.default_key(key);
+            self
+        }
+        /// Runs when the player presses the key (outside screens: opening a screen releases every key).
+        pub fn on_pressed(self, hook: impl Fn(&KeyContext<'_>) + Send + Sync + 'static) -> Self {
+            self.inner.on_pressed(store(hook));
+            self
+        }
+        /// Runs when the player lets go of the key, or it's let go for them (a screen opened, they died or left).
+        pub fn on_released(self, hook: impl Fn(&KeyContext<'_>) + Send + Sync + 'static) -> Self {
+            self.inner.on_released(store(hook));
+            self
+        }
+        /// Adds the key; mistakes are reported when registration ends.
+        pub fn register(self) -> ModKey {
+            ModKey(self.inner.register())
+        }
+    }
+
+    /// What a key's hooks get: the player who pressed or released it.
+    pub struct KeyContext<'a>(&'a host_hooks::KeyContext);
+
+    impl KeyContext<'_> {
+        /// The player's HUD: the mod's elements (`Registrar::hud`).
+        #[must_use]
+        pub fn hud(&self) -> super::hud::Hud<'_> {
+            super::hud::Hud(self.0)
+        }
+        /// The player's name.
+        #[must_use]
+        pub fn player_name(&self) -> String {
+            self.0.player_name()
+        }
+        /// The player's id (a UUID).
+        #[must_use]
+        pub fn player_id(&self) -> String {
+            self.0.player_id()
+        }
+        /// Where the player is.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            super::hooks::pos(self.0.pos())
+        }
+        /// Sends the player a chat message (when the hook returns).
+        pub fn tell_player(&self, message: &str) {
+            self.0.tell_player(message);
+        }
+        /// Gives the player `count` of an item; what doesn't fit drops at their feet.
+        pub fn give(&self, item: &str, count: i32) {
+            self.0.give(item, count);
+        }
+        /// The player's world, to change it (applied when the hook returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn __call_key(n: u32, ctx: &host_hooks::KeyContext) {
+        let ran = HOOKS.with_borrow(|v| v.get(n as usize).map(|h| h(&KeyContext(ctx))));
+        ran.unwrap_or_else(|| panic!("the server asked for key hook {n}, which this mod never registered"));
+    }
+}
+
 pub mod prelude {
     pub use super::events::Verdict;
+    pub use super::hud::{Anchor, ModHud};
+    pub use super::keys::{KeyContext, ModKey};
     pub use super::menus::{Fill, MenuContext, ModMenu};
     pub use super::hooks::{Drops, Pos, State, Used};
     pub use super::loot::{Loot, Tier, Tool};
@@ -726,6 +964,11 @@ pub mod hooks {
     pub struct UseContext<'a>(&'a host::UseContext);
 
     impl UseContext<'_> {
+        /// The player's HUD: the mod's elements (`Registrar::hud`).
+        #[must_use]
+        pub fn hud(&self) -> super::hud::Hud<'_> {
+            super::hud::Hud(self.0)
+        }
         /// The player's name.
         #[must_use]
         pub fn player_name(&self) -> String {
@@ -1094,6 +1337,16 @@ impl Registrar {
     /// Starts a mod screen, `<mod id>:<name>`.
     pub fn menu(&mut self, name: &str) -> menus::MenuBuilder {
         menus::MenuBuilder { inner: host::MenuBuilder::new(name) }
+    }
+
+    /// Starts a HUD element, `<mod id>:<name>`: a bar, a line of text or an icon, placed on the screen.
+    pub fn hud(&mut self, name: &str) -> hud::HudBuilder {
+        hud::HudBuilder { inner: host::HudBuilder::new(name) }
+    }
+
+    /// Starts a key binding, `<mod id>:<name>`, with hooks for when a player presses and releases it.
+    pub fn key(&mut self, name: &str) -> keys::KeyBuilder {
+        keys::KeyBuilder { inner: host::KeyBuilder::new(name) }
     }
 
     /// Adds the item form of a block (what's held and placed).
@@ -1547,6 +1800,9 @@ macro_rules! export {
             }
             fn call_menu_tick(hook: u32, ctx: &$crate::bindings::weld::api::hooks::MenuContext) {
                 $crate::menus::__call_tick(hook, ctx)
+            }
+            fn call_key(hook: u32, ctx: &$crate::bindings::weld::api::hooks::KeyContext) {
+                $crate::keys::__call_key(hook, ctx)
             }
         }
         $crate::bindings::__export_world!(__WeldMod with_types_in $crate::bindings);

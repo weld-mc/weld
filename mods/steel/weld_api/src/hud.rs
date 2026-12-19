@@ -193,7 +193,15 @@ fn values() -> &'static Mutex<HashMap<Uuid, HashMap<usize, Value>>> {
     VALUES.get_or_init(Mutex::default)
 }
 
+/// For tests without the server's registration: the templates `defs` gives.
+#[cfg(test)]
+pub(crate) static TEST_DEFS: Mutex<Option<&'static [Arc<HudDef>]>> = Mutex::new(None);
+
 fn defs() -> &'static [Arc<HudDef>] {
+    #[cfg(test)]
+    if let Some(d) = *super::lock(&TEST_DEFS) {
+        return d;
+    }
     super::registered().map_or(&[], |r| r.huds.as_slice())
 }
 
@@ -310,6 +318,42 @@ impl Hud<'_> {
     /// Hides an element.
     pub fn hide(&self, hud: ModHud) {
         change(self.player, hud, None);
+    }
+}
+
+/// A change a package asked for (`set-hud`), checked when asked and applied when its hook returns.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Change {
+    Hide,
+    Bar(f32),
+    Text(String),
+    Show,
+}
+
+/// A mod's `n`th HUD element (a package's numbers count its own).
+pub(crate) fn of_mod(owner: &str, n: u32) -> Option<ModHud> {
+    defs().iter().enumerate().filter(|(_, d)| d.owner.id() == owner).nth(n as usize).map(|(i, _)| ModHud(Some(i)))
+}
+
+/// Why a change doesn't fit the element, if it doesn't (the hook fails, as a wrong kind does for woven mods).
+pub(crate) fn misfit(hud: ModHud, change: &Change) -> Option<String> {
+    let d = hud.0.and_then(|i| defs().get(i))?;
+    let fits = match (&d.layout.kind, change) {
+        (_, Change::Hide) | (HudKind::Bar { .. }, Change::Bar(_)) | (HudKind::Text { .. }, Change::Text(_)) | (HudKind::Icon { .. }, Change::Show) => true,
+        _ => false,
+    };
+    (!fits).then(|| format!("hud {}: that value is for another kind of element", d.layout.id))
+}
+
+impl Hud<'_> {
+    /// Applies a package's change (already checked with `misfit`).
+    pub(crate) fn apply(&self, hud: ModHud, change: Change) {
+        match change {
+            Change::Hide => self.hide(hud),
+            Change::Bar(v) => self.set(hud, v),
+            Change::Text(t) => self.set_text(hud, &t),
+            Change::Show => self.show(hud),
+        }
     }
 }
 

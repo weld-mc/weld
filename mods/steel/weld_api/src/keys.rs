@@ -92,13 +92,11 @@ impl<'r, 'a> KeyBuilder<'r, 'a> {
         self
     }
 
-    #[expect(dead_code, reason = "used by package mods (8d-4)")]
     pub(crate) fn on_pressed_wasm(mut self, hook: u32) -> Self {
         self.on_pressed = Some(Hook::Wasm(hook));
         self
     }
 
-    #[expect(dead_code, reason = "used by package mods (8d-4)")]
     pub(crate) fn on_released_wasm(mut self, hook: u32) -> Self {
         self.on_released = Some(Hook::Wasm(hook));
         self
@@ -318,7 +316,12 @@ fn changes(all: &mut Players, player: Uuid, dead: bool) -> Vec<(usize, bool)> {
 
 /// Runs a key's hook for a change, through its mod's one way in.
 fn run(player: &Player, index: usize, pressed: bool) {
-    let Some(def) = defs().get(index) else { return };
+    if let Some(def) = defs().get(index) {
+        run_def(def, player, pressed);
+    }
+}
+
+pub(crate) fn run_def(def: &KeyDef, player: &Player, pressed: bool) {
     let (hook, name) = if pressed { (&def.on_pressed, "on_pressed") } else { (&def.on_released, "on_released") };
     let Some(hook) = hook else { return };
     if def.owner.is_off() {
@@ -326,12 +329,12 @@ fn run(player: &Player, index: usize, pressed: bool) {
     }
     let world = player.get_world();
     let ctx = KeyContext { player, world: &world, owner: def.owner.id() };
-    let done = def.owner.enter_writing(name, Limits::from_settings(), |_live| match hook {
+    let done = def.owner.enter_writing(name, Limits::from_settings(), |live| match hook {
         Hook::Native(f) => {
             f(&ctx);
             Ok(())
         }
-        Hook::Wasm(_) => Err("key hooks in package mods aren't supported yet".to_owned()),
+        Hook::Wasm(n) => super::package::call_key(live, *n, &ctx),
     });
     if let Some(((), writes)) = done {
         writes.apply(def.owner);
