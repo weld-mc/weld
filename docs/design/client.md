@@ -520,6 +520,18 @@ from 7a/7b); a click costs recording the button in its menu. Measured in the ste
   (`tests/companion/fake_client.py`, new scenario `ready_joins`): only a client that ended the handshake
   *Ready* and joined is marked; one that stops after the handshake, a plain client and a mismatch are not.
 
+### As built: 8c-3, the WebAssembly form (WIT 0.1.9)
+
+- `registrar.menu-builder` records the calls; the server replays them onto the woven `reg.menu(..)`, so both
+  forms get the same checks. `register` returns the mod's own screen number (its n-th screen), which
+  `use-context.open-menu` takes; the screen opens when the hook returns (false at once without Weld Client).
+- `hooks.menu-context` and the exports `call-menu-button` / `call-menu-tick`. A hook works on a copy of the
+  screen's slots and progress values, put back when it returns (the menu's container stays locked during the
+  call, so nothing else can change them meanwhile). A slot or bar name the screen lacks fails the hook.
+- `weld-mod` has the same `menus` module as woven mods (`MenuBuilder`, `MenuContext`, `ModMenu`, `Fill`).
+- Tested: `hello_wasm` has a polisher screen, opened with an emerald; a package test presses its button and
+  ticks it through WebAssembly (the emeralds come back on close, the bar's value is right).
+
 ---
 
 ## 8d. HUD elements and keys

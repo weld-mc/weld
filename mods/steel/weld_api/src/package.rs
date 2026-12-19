@@ -28,6 +28,8 @@ wasmtime::component::bindgen!({
     with: {
         "weld:api/registrar.block-builder": BlockSpec,
         "weld:api/registrar.item-builder": ItemSpec,
+        "weld:api/registrar.menu-builder": MenuSpec,
+        "weld:api/hooks.menu-context": MenuCall,
         "weld:api/hooks.held-item": Held,
         "weld:api/hooks.block-state": BlockView,
         "weld:api/hooks.use-context": UseCall,
@@ -54,7 +56,7 @@ use weld::api::log::Level;
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 8;
+pub const API_PATCH: u32 = 9;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -319,6 +321,38 @@ enum Op {
     ChangeDrops(String, super::loot::Loot),
     /// A `blocks-each` handler (0.1.5): the tag, if any, and the handler number.
     Each(Option<String>, u32),
+    /// A mod screen (0.1.9).
+    Menu(MenuSpec),
+}
+
+/// A mod screen being built by a package (the `menu-builder` resource): its calls, replayed onto
+/// `Registrar::menu` in order (the same builder a woven mod uses, so the same checks).
+#[derive(Debug, Clone, Default)]
+pub struct MenuSpec {
+    name: String,
+    steps: Vec<MenuStep>,
+}
+
+#[derive(Debug, Clone)]
+enum MenuStep {
+    Size(i32, i32),
+    Background(String),
+    TitleAt(i32, i32),
+    Slot(String, i32, i32),
+    Accepts(String),
+    AcceptsTag(String),
+    TakeOnly,
+    PlayerInventory(i32, i32),
+    ShiftClick(String, Vec<String>, bool),
+    Fallback,
+    Progress(String, i32, i32, i32, i32, String),
+    Max(i32),
+    Towards(weld::api::registrar::Towards),
+    Button(String, i32, i32, i32, i32),
+    Label(String),
+    Reach,
+    OnButton(u32),
+    OnTick(u32),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -392,6 +426,7 @@ struct State {
     ops: Vec<Op>,
     blocks: u32,
     items: u32,
+    menus: u32,
     /// A mistake in how the mod used the interface (not a registration mistake), reported after.
     misuse: Vec<String>,
     /// What it prints, to the log line by line.
@@ -607,6 +642,121 @@ impl weld::api::registrar::HostItemBuilder for State {
         self.table.delete(r)?;
         Ok(())
     }
+}
+
+impl State {
+    fn menu_step(&mut self, r: &Resource<MenuSpec>, step: MenuStep) {
+        match self.table.get_mut(r) {
+            Ok(s) => s.steps.push(step),
+            Err(e) => self.misuse.push(format!("a menu builder: {e}")),
+        }
+    }
+}
+
+impl weld::api::registrar::HostMenuBuilder for State {
+    fn new(&mut self, name: String) -> Resource<MenuSpec> {
+        self.table.push(MenuSpec { name, steps: Vec::new() }).expect("the resource table has room")
+    }
+    fn size(&mut self, r: Resource<MenuSpec>, width: i32, height: i32) {
+        self.menu_step(&r, MenuStep::Size(width, height));
+    }
+    fn background(&mut self, r: Resource<MenuSpec>, texture: String) {
+        self.menu_step(&r, MenuStep::Background(texture));
+    }
+    fn title_at(&mut self, r: Resource<MenuSpec>, x: i32, y: i32) {
+        self.menu_step(&r, MenuStep::TitleAt(x, y));
+    }
+    fn slot(&mut self, r: Resource<MenuSpec>, name: String, x: i32, y: i32) {
+        self.menu_step(&r, MenuStep::Slot(name, x, y));
+    }
+    fn accepts(&mut self, r: Resource<MenuSpec>, item: String) {
+        self.menu_step(&r, MenuStep::Accepts(item));
+    }
+    fn accepts_tag(&mut self, r: Resource<MenuSpec>, tag: String) {
+        self.menu_step(&r, MenuStep::AcceptsTag(tag));
+    }
+    fn take_only(&mut self, r: Resource<MenuSpec>) {
+        self.menu_step(&r, MenuStep::TakeOnly);
+    }
+    fn player_inventory(&mut self, r: Resource<MenuSpec>, x: i32, y: i32) {
+        self.menu_step(&r, MenuStep::PlayerInventory(x, y));
+    }
+    fn shift_click(&mut self, r: Resource<MenuSpec>, from: String, to: Vec<String>, backward: bool) {
+        self.menu_step(&r, MenuStep::ShiftClick(from, to, backward));
+    }
+    fn inventory_hotbar_fallback(&mut self, r: Resource<MenuSpec>) {
+        self.menu_step(&r, MenuStep::Fallback);
+    }
+    fn progress(&mut self, r: Resource<MenuSpec>, name: String, x: i32, y: i32, width: i32, height: i32, sprite: String) {
+        self.menu_step(&r, MenuStep::Progress(name, x, y, width, height, sprite));
+    }
+    fn max(&mut self, r: Resource<MenuSpec>, max: i32) {
+        self.menu_step(&r, MenuStep::Max(max));
+    }
+    fn towards(&mut self, r: Resource<MenuSpec>, direction: weld::api::registrar::Towards) {
+        self.menu_step(&r, MenuStep::Towards(direction));
+    }
+    fn button(&mut self, r: Resource<MenuSpec>, name: String, x: i32, y: i32, width: i32, height: i32) {
+        self.menu_step(&r, MenuStep::Button(name, x, y, width, height));
+    }
+    fn label(&mut self, r: Resource<MenuSpec>, text: String) {
+        self.menu_step(&r, MenuStep::Label(text));
+    }
+    fn reach_from_block(&mut self, r: Resource<MenuSpec>) {
+        self.menu_step(&r, MenuStep::Reach);
+    }
+    fn on_button(&mut self, r: Resource<MenuSpec>, hook: u32) {
+        self.menu_step(&r, MenuStep::OnButton(hook));
+    }
+    fn on_tick(&mut self, r: Resource<MenuSpec>, hook: u32) {
+        self.menu_step(&r, MenuStep::OnTick(hook));
+    }
+    fn register(&mut self, r: Resource<MenuSpec>) -> u32 {
+        let spec = self.table.get(&r).cloned().unwrap_or_default();
+        self.ops.push(Op::Menu(spec));
+        self.menus += 1;
+        self.menus - 1
+    }
+    fn drop(&mut self, r: Resource<MenuSpec>) -> wasmtime::Result<()> {
+        self.table.delete(r)?;
+        Ok(())
+    }
+}
+
+/// Builds a package's screen with the woven builder.
+fn replay_menu(reg: &mut Registrar<'_>, spec: MenuSpec) {
+    use super::menus::Fill;
+    use weld::api::registrar::Towards;
+    let mut b = reg.menu(&spec.name);
+    for step in spec.steps {
+        b = match step {
+            MenuStep::Size(w, h) => b.size(w, h),
+            MenuStep::Background(t) => b.background(&t),
+            MenuStep::TitleAt(x, y) => b.title_at(x, y),
+            MenuStep::Slot(n, x, y) => b.slot(&n, x, y),
+            MenuStep::Accepts(i) => b.accepts(&i),
+            MenuStep::AcceptsTag(t) => b.accepts_tag(&t),
+            MenuStep::TakeOnly => b.take_only(),
+            MenuStep::PlayerInventory(x, y) => b.player_inventory(x, y),
+            MenuStep::ShiftClick(from, to, backward) => {
+                let to: Vec<&str> = to.iter().map(String::as_str).collect();
+                b.shift_click_any(&from, &to, if backward { Fill::Backward } else { Fill::Forward })
+            }
+            MenuStep::Fallback => b.inventory_hotbar_fallback(),
+            MenuStep::Progress(n, x, y, w, h, s) => b.progress(&n, x, y, w, h, &s),
+            MenuStep::Max(m) => b.max(m),
+            MenuStep::Towards(Towards::Right) => b.towards_right(),
+            MenuStep::Towards(Towards::Left) => b.towards_left(),
+            MenuStep::Towards(Towards::Up) => b.towards_up(),
+            MenuStep::Towards(Towards::Down) => b.towards_down(),
+            MenuStep::Button(n, x, y, w, h) => b.button(&n, x, y, w, h),
+            MenuStep::Label(t) => b.label(&t),
+            MenuStep::Reach => b.reach_from_block(),
+            MenuStep::OnButton(h) => b.on_button_wasm(h),
+            MenuStep::OnTick(h) => b.on_tick_wasm(h),
+        };
+    }
+    let _ = b.register();
 }
 
 impl weld::api::registrar::Host for State {
@@ -960,6 +1110,7 @@ fn run_register(package: &Package, owner: &'static str) -> Result<(Vec<Op>, Stri
         ops: Vec::new(),
         blocks: 0,
         items: 0,
+        menus: 0,
         misuse: Vec::new(),
         stdout: stdout.clone(),
         stderr: stderr.clone(),
@@ -1026,6 +1177,23 @@ pub struct UseCall {
     pos: super::hooks::Pos,
     state: BlockView,
     face: super::hooks::Face,
+    messages: Vec<String>,
+    /// Whether the player has Weld Client (mod screens open only for them), and the screen to open after.
+    has_client: bool,
+    open: Option<(u32, String)>,
+}
+
+/// What a WebAssembly screen hook is lent (0.1.9): a copy of the slots and progress values, put back
+/// when it returns (the screen's container stays locked meanwhile, so nothing else changes them).
+pub struct MenuCall {
+    world: Arc<crate::world::World>,
+    owner: &'static str,
+    block: Option<steel_registry::blocks::BlockRef>,
+    def: Arc<super::menus::MenuDef>,
+    player_name: String,
+    pos: Option<super::hooks::Pos>,
+    slots: Vec<steel_registry::item_stack::ItemStack>,
+    data: Vec<i32>,
     messages: Vec<String>,
 }
 
@@ -1363,6 +1531,15 @@ impl weld::api::hooks::HostUseContext for State {
     fn world(&mut self, r: Resource<UseCall>) -> Resource<WorldCall> {
         lend_world!(self, r)
     }
+    fn open_menu(&mut self, r: Resource<UseCall>, menu: u32, title: String) -> bool {
+        let owner = self.owner;
+        let Ok(c) = self.table.get_mut(&r) else { return false };
+        if !c.has_client || super::menus::of_mod(owner, menu).def().is_none() {
+            return false;
+        }
+        c.open = Some((menu, title));
+        true
+    }
     fn drop(&mut self, r: Resource<UseCall>) -> wasmtime::Result<()> {
         // Lent for the call; Weld deletes it after (`call_used`).
         let _ = r;
@@ -1459,12 +1636,133 @@ pub(crate) fn call_used(live: Option<&mut Live>, n: u32, ctx: &super::hooks::Use
         state: ctx.state,
         face: ctx.face,
         messages: Vec::new(),
+        has_client: super::menus::has_client(ctx.player),
+        open: None,
     };
     let ((used,), call): ((weld::api::hooks::Used,), UseCall) = call_hook(live, "call-used", call, |c| (n, c))?;
     for m in &call.messages {
         ctx.tell_player(m);
     }
+    if let Some((menu, title)) = &call.open {
+        ctx.open_menu(super::menus::of_mod(ctx.owner, *menu), title);
+    }
     Ok(hook_wire::used(used))
+}
+
+/// A WebAssembly mod's screen hook number `n`: `on_button` with the button's name, or `on_tick`.
+pub(crate) fn call_menu(live: Option<&mut Live>, n: u32, button: Option<&str>, ctx: &super::menus::MenuContext<'_>) -> Result<(), String> {
+    let def = ctx.def();
+    let (slots, data) = ctx.snapshot();
+    let call = MenuCall {
+        world: Arc::clone(ctx.world_arc()),
+        owner: def.owner.id(),
+        block: ctx.from_block(),
+        def: Arc::clone(def),
+        player_name: ctx.player_name(),
+        pos: ctx.pos(),
+        slots,
+        data,
+        messages: Vec::new(),
+    };
+    let ((), call): ((), MenuCall) = match button {
+        Some(b) => call_hook(live, "call-menu-button", call, |c| (n, b.to_owned(), c))?,
+        None => call_hook(live, "call-menu-tick", call, |c| (n, c))?,
+    };
+    ctx.write_back(call.slots, &call.data);
+    for m in &call.messages {
+        ctx.tell_player(m);
+    }
+    Ok(())
+}
+
+impl State {
+    /// A screen slot's index in a menu call, or the misuse noted.
+    fn menu_slot(&mut self, r: &Resource<MenuCall>, slot: &str) -> Option<usize> {
+        let i = self.lent(r)?.def.layout.slot(slot);
+        if i.is_none() {
+            let id = self.lent(r).map(|c| c.def.layout.id.to_string()).unwrap_or_default();
+            self.misuse.push(format!("menu {id} has no slot \"{slot}\""));
+        }
+        i
+    }
+    fn menu_bar(&mut self, r: &Resource<MenuCall>, name: &str) -> Option<(usize, i32)> {
+        let c = self.lent(r)?;
+        let found = c.def.layout.progress.iter().position(|p| p.name == name).map(|i| (i, c.def.layout.progress[i].max));
+        if found.is_none() {
+            let id = c.def.layout.id.to_string();
+            self.misuse.push(format!("menu {id} has no progress \"{name}\""));
+        }
+        found
+    }
+}
+
+impl weld::api::hooks::HostMenuContext for State {
+    fn player_name(&mut self, r: Resource<MenuCall>) -> String {
+        self.lent(&r).map(|c| c.player_name.clone()).unwrap_or_default()
+    }
+    fn tell_player(&mut self, r: Resource<MenuCall>, message: String) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.messages.push(message);
+        }
+    }
+    fn pos(&mut self, r: Resource<MenuCall>) -> Option<weld::api::hooks::Pos> {
+        self.lent(&r).and_then(|c| c.pos).map(hook_wire::pos)
+    }
+    fn world(&mut self, r: Resource<MenuCall>) -> Resource<WorldCall> {
+        let world = self.lent(&r).map(|c| (Arc::clone(&c.world), c.owner, c.block));
+        self.lend(WorldCall(world))
+    }
+    fn item(&mut self, r: Resource<MenuCall>, slot: String) -> Resource<Held> {
+        let stack = self.menu_slot(&r, &slot).and_then(|i| self.lent(&r).map(|c| c.slots[i].clone()));
+        self.lend(Held::new(stack.unwrap_or_else(steel_registry::item_stack::ItemStack::empty)))
+    }
+    fn count(&mut self, r: Resource<MenuCall>, slot: String) -> i32 {
+        self.menu_slot(&r, &slot).and_then(|i| self.lent(&r).map(|c| c.slots[i].count())).unwrap_or(0)
+    }
+    fn remove(&mut self, r: Resource<MenuCall>, slot: String, n: i32) -> i32 {
+        let Some(i) = self.menu_slot(&r, &slot) else { return 0 };
+        self.table.get_mut(&r).map_or(0, |c| c.slots[i].split(n.max(0)).count())
+    }
+    fn insert(&mut self, r: Resource<MenuCall>, slot: String, item: String, n: i32) -> i32 {
+        let Some(i) = self.menu_slot(&r, &slot) else { return n };
+        let Ok(c) = self.table.get_mut(&r) else { return n };
+        match super::menus::insert_into(&mut c.slots[i], &item, n) {
+            Ok(left) => left,
+            Err(e) => {
+                self.misuse.push(e);
+                n
+            }
+        }
+    }
+    fn move_items(&mut self, r: Resource<MenuCall>, from: String, to: String, n: i32) -> bool {
+        let (Some(a), Some(b)) = (self.menu_slot(&r, &from), self.menu_slot(&r, &to)) else { return false };
+        if a == b || n <= 0 {
+            return n == 0;
+        }
+        let Ok(c) = self.table.get_mut(&r) else { return false };
+        let (mut source, mut target) = (c.slots[a].clone(), c.slots[b].clone());
+        if !super::menus::move_between(&mut source, &mut target, n) {
+            return false;
+        }
+        c.slots[a] = source;
+        c.slots[b] = target;
+        true
+    }
+    fn data(&mut self, r: Resource<MenuCall>, name: String) -> i32 {
+        self.menu_bar(&r, &name).and_then(|(i, _)| self.lent(&r).map(|c| c.data[i])).unwrap_or(0)
+    }
+    fn set_data(&mut self, r: Resource<MenuCall>, name: String, value: i32) {
+        if let Some((i, max)) = self.menu_bar(&r, &name)
+            && let Ok(c) = self.table.get_mut(&r)
+        {
+            c.data[i] = value.clamp(0, max);
+        }
+    }
+    fn drop(&mut self, r: Resource<MenuCall>) -> wasmtime::Result<()> {
+        // Lent for the call; Weld deletes it after (`call_menu`).
+        let _ = r;
+        Ok(())
+    }
 }
 
 /// A WebAssembly mod's `on_drops` hook number `n`.
@@ -1863,6 +2161,7 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 }
             }
             Op::ChangeDrops(block, loot) => reg.change_drops(block, loot),
+            Op::Menu(spec) => replay_menu(reg, spec),
             Op::Each(tag, n) => {
                 let owner = reg.owner;
                 reg.note_order();
@@ -2166,7 +2465,7 @@ mod tests {
         assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.8"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.9"));
         // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
         let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
         assert_eq!(reg.out.drops[0].loot, glow);
@@ -2259,6 +2558,42 @@ mod tests {
         assert!(world.set_block(placed, lamp, UpdateFlags::UPDATE_NONE));
         adapter.on_place(lamp, world, placed, steel_registry::vanilla_blocks::AIR.default_state(), false);
         assert_eq!(world.get_block_state(placed).get_property_str("lit"), Some("true"), "on_placed lit it");
+        assert!(!ModRef::of("hello_wasm").is_off());
+    }
+
+    /// A package's screen (8c-3): registered with the woven builder, its button and tick hooks run in the
+    /// package on a copy of the slots that's put back after (`call_menu`).
+    #[test]
+    fn a_packages_screen_runs_its_hooks_in_the_package() {
+        use steel_registry::item_stack::ItemStack;
+        use steel_registry::vanilla_items::DIAMOND;
+
+        use crate::inventory::container::Container as _;
+        use crate::mods::weld_api::hooks::ModRef;
+        use crate::mods::weld_api::menus;
+
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        crate::behavior::init_behaviors();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let def = Arc::clone(&reg.out.menus[0]);
+        assert_eq!(def.layout.id.to_string(), "hello_wasm:polisher");
+        assert_eq!(def.menu_type.slot_count, 2 + 36);
+        let fixture = crate::test_support::fresh_test_world("wasm_menu");
+        let player = crate::test_support::TestPlayerBuilder::new(Arc::clone(&fixture.world), "Polisher", 1).build();
+        let mut menu = menus::build(def, &player.inventory, 1, None);
+        menus::test_put(&menu, 0, ItemStack::with_count(&DIAMOND, 3));
+        assert!(menu.click_menu_button(0, &player));
+        menu.on_tick(&player);
+        assert_eq!(menus::test_data(&menu, 0), 59, "on_button set it to its max 60, then on_tick took one");
+        menu.removed(&player);
+        let inv = player.inventory.lock();
+        let emeralds: i32 = (0..36).map(|i| inv.get_item(i)).filter(|s| s.item.key.to_string() == "minecraft:emerald").map(ItemStack::count).sum();
+        assert_eq!(emeralds, 3, "polished in the package, put back, returned on close");
         assert!(!ModRef::of("hello_wasm").is_off());
     }
 

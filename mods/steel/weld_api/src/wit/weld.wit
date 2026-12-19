@@ -3,7 +3,7 @@
 // Versions (wasm.md §1): additions go in a patch version while on 0.1 (a mod built for 0.1.0 runs on a
 // 0.1.1 server); the server reads a mod's version from its imports. Builders and contexts are resources,
 // not records, so they can grow without breaking older mods.
-package weld:api@0.1.8;
+package weld:api@0.1.9;
 
 /// Declared drops (`loot_model.rs`): a mod's `Loot` as a flat list of nodes. Children come before their
 /// parent, the root is last, and a node only points back (the server refuses a list that doesn't). Added in
@@ -110,6 +110,30 @@ interface hooks {
         tell-player: func(message: string);
         /// The world, to change it (0.1.2).
         %world: func() -> %world;
+        /// Opens one of the mod's screens (0.1.9; the number `register` gave) from this block, titled `title`,
+        /// when the hook returns. False when it can't: the player has no Weld Client, or no such screen.
+        open-menu: func(menu: u32, title: string) -> bool;
+    }
+
+    /// What a mod screen's hooks get (0.1.9): its slots and progress bars by name. Slot changes are applied
+    /// when the hook returns, with its world changes; a name the screen doesn't have fails the hook.
+    resource menu-context {
+        player-name: func() -> string;
+        tell-player: func(message: string);
+        /// Where its block is, for `reach-from-block` screens.
+        pos: func() -> option<pos>;
+        %world: func() -> %world;
+        item: func(slot: string) -> held-item;
+        count: func(slot: string) -> s32;
+        /// Removes up to `n`; returns how many went.
+        remove: func(slot: string, n: s32) -> s32;
+        /// Puts up to `n` of `item` in; returns how many didn't fit.
+        insert: func(slot: string, item: string, n: s32) -> s32;
+        /// Moves `n`, all or nothing.
+        move-items: func(%from: string, to: string, n: s32) -> bool;
+        data: func(name: string) -> s32;
+        /// Kept within 0 and the bar's max.
+        set-data: func(name: string, value: s32);
     }
 
     /// What `on-placed` gets: the block's state changed, placed or while staying this block (0.1.2).
@@ -291,6 +315,36 @@ interface registrar {
         register: func() -> u32;
     }
 
+    /// A mod screen being built (0.1.9); finish with `register`. Positions are where items are drawn, as in
+    /// vanilla's menus. `accepts`, `accepts-tag` and `take-only` apply to the last slot, `max` and `towards` to
+    /// the last progress bar, `label` to the last button.
+    enum towards { right, left, up, down }
+    resource menu-builder {
+        constructor(name: string);
+        size: func(width: s32, height: s32);
+        background: func(texture: string);
+        title-at: func(x: s32, y: s32);
+        slot: func(name: string, x: s32, y: s32);
+        accepts: func(item: string);
+        accepts-tag: func(tag: string);
+        take-only: func();
+        player-inventory: func(x: s32, y: s32);
+        /// From a slot (or "player") to the first of `to` that takes anything; `backward` fills from the end.
+        shift-click: func(%from: string, to: list<string>, backward: bool);
+        inventory-hotbar-fallback: func();
+        progress: func(name: string, x: s32, y: s32, width: s32, height: s32, sprite: string);
+        max: func(max: s32);
+        towards: func(direction: towards);
+        button: func(name: string, x: s32, y: s32, width: s32, height: s32);
+        label: func(text: string);
+        reach-from-block: func();
+        /// Its hooks: the mod's numbers, passed back to `call-menu-button` and `call-menu-tick`.
+        on-button: func(hook: u32);
+        on-tick: func(hook: u32);
+        /// Adds the screen; the number for `open-menu`. Mistakes are reported when registration ends.
+        register: func() -> u32;
+    }
+
     /// The item form of one of this mod's blocks.
     block-item: func(block: u32) -> u32;
     block-tag: func(tag: string, block: u32);
@@ -337,7 +391,7 @@ world weld-mod {
     import log;
     import hooks;
     use hooks.{use-context, drops-context, placed-context, neighbor-context, tick-context, used, drops};
-    use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event};
+    use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event, menu-context};
     use registrar.{other-block};
 
     /// Runs once, in the registration window.
@@ -365,4 +419,7 @@ world weld-mod {
     export call-loot: func(hook: u32, ev: borrow<loot-event>);
     /// A `blocks-each` handler (0.1.5), in the late registration pass.
     export call-each: func(hook: u32, block: other-block);
+    /// A mod screen's hooks (0.1.9), by number: a button press (the button's name), and each tick.
+    export call-menu-button: func(hook: u32, button: string, ctx: borrow<menu-context>);
+    export call-menu-tick: func(hook: u32, ctx: borrow<menu-context>);
 }

@@ -144,7 +144,7 @@ impl Layout {
         self.slots.len() + if self.player_inventory.is_some() { 36 } else { 0 }
     }
 
-    fn slot(&self, name: &str) -> Option<usize> {
+    pub(crate) fn slot(&self, name: &str) -> Option<usize> {
         self.slots.iter().position(|s| s.name == name)
     }
 
@@ -500,6 +500,17 @@ impl<'r, 'a> MenuBuilder<'r, 'a> {
         self
     }
 
+    /// A WebAssembly mod's hooks, by number.
+    pub(crate) fn on_button_wasm(mut self, hook: u32) -> Self {
+        self.on_button = Some(Hook::Wasm(hook));
+        self
+    }
+
+    pub(crate) fn on_tick_wasm(mut self, hook: u32) -> Self {
+        self.on_tick = Some(Hook::Wasm(hook));
+        self
+    }
+
     /// Runs every tick while the screen is open, for each player who has it open.
     pub fn on_tick(mut self, hook: impl Fn(&MenuContext<'_>) + Send + Sync + 'static) -> Self {
         self.on_tick = Some(Hook::Native(Arc::new(hook)));
@@ -579,7 +590,7 @@ pub(crate) fn open(menu: ModMenu, title: &str, player: &Player, from: Option<(Bl
 
 /// The menu: the screen's slots over a container of its own, the player's inventory, the routes, a data slot
 /// per progress bar.
-fn build(
+pub(crate) fn build(
     def: Arc<MenuDef>,
     inventory: &steel_utils::locks::Shared<crate::player::player_inventory::PlayerInventory>,
     container_id: u8,
@@ -676,21 +687,21 @@ impl WeldMenuKind {
         for button in pending {
             let Some(hook) = &def.on_button else { break };
             let name = &def.layout.buttons[button].name;
-            call(&def, "on_button", |_live| match hook {
+            call(&def, "on_button", |live| match hook {
                 Hook::Native(f) => {
                     f(&ctx, name);
                     Ok(())
                 }
-                Hook::Wasm(_) => Err("WebAssembly menu hooks come in 8c-3".to_owned()),
+                Hook::Wasm(n) => super::package::call_menu(live, *n, Some(name), &ctx),
             });
         }
         if tick && let Some(hook) = &def.on_tick {
-            call(&def, "on_menu_tick", |_live| match hook {
+            call(&def, "on_menu_tick", |live| match hook {
                 Hook::Native(f) => {
                     f(&ctx);
                     Ok(())
                 }
-                Hook::Wasm(_) => Err("WebAssembly menu hooks come in 8c-3".to_owned()),
+                Hook::Wasm(n) => super::package::call_menu(live, *n, None, &ctx),
             });
         }
     }
@@ -762,7 +773,7 @@ pub fn menu_removed(menu: &mut Menu, player: &mut &Player) -> Option<()> {
 pub struct MenuContext<'a> {
     player: &'a Player,
     world: &'a Arc<SteelWorld>,
-    def: &'a MenuDef,
+    def: &'a Arc<MenuDef>,
     storage: ContainerId,
     data: &'a [DataSlot],
     from: Option<(BlockPos, BlockRef)>,
@@ -827,28 +838,7 @@ impl MenuContext<'_> {
     /// Puts up to `n` of `item` in a slot (on what's there, if it's the same item); returns how many didn't
     /// fit. The slot's `accepts` is for the player, not for the mod.
     pub fn insert(&self, slot: &str, item: &str, n: i32) -> i32 {
-        let Some(item) = item.parse::<Identifier>().ok().and_then(|id| REGISTRY.items.by_key(&id)) else {
-            panic!("\"{item}\" is not an item");
-        };
-        let n = n.max(0);
-        self.with_slot(slot, |s| {
-            let room = if s.is_empty() {
-                ItemStack::new(item).max_stack_size()
-            } else if ItemStack::is_same_item_same_components(s, &ItemStack::new(item)) {
-                s.max_stack_size() - s.count()
-            } else {
-                0
-            };
-            let put = n.min(room.max(0));
-            if put > 0 {
-                if s.is_empty() {
-                    *s = ItemStack::with_count(item, put);
-                } else {
-                    s.set_count(s.count() + put);
-                }
-            }
-            n - put
-        })
+        self.with_slot(slot, |s| insert_into(s, item, n)).unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// Moves `n` items from one slot to another, all or nothing: `false` (and nothing moved) when `from` has
@@ -860,21 +850,61 @@ impl MenuContext<'_> {
         }
         let mut guard = self.guard.borrow_mut();
         let container = guard.get_mut(self.storage).expect("the menu's own container is locked with it");
-        let source = container.get_item(a).clone();
-        let target = container.get_item(b).clone();
-        let fits = source.count() >= n
-            && (target.is_empty() || ItemStack::is_same_item_same_components(&source, &target))
-            && target.count() + n <= source.max_stack_size();
-        if !fits {
+        let mut source = container.get_item(a).clone();
+        let mut target = container.get_item(b).clone();
+        if !move_between(&mut source, &mut target, n) {
             return false;
         }
-        let mut source = source;
-        let moved = source.split(n);
-        let target = if target.is_empty() { moved } else { target.copy_with_count(target.count() + n) };
         container.set_item(a, source);
         container.set_item(b, target);
         container.set_changed();
         true
+    }
+
+    /// The screen's slots and progress values, for a WebAssembly hook to work on (`write_back` after).
+    pub(crate) fn snapshot(&self) -> (Vec<ItemStack>, Vec<i32>) {
+        let mut guard = self.guard.borrow_mut();
+        let container = guard.get_mut(self.storage).expect("the menu's own container is locked with it");
+        let slots = (0..self.def.layout.slots.len()).map(|i| container.get_item(i).clone()).collect();
+        let behavior = self.behavior.borrow();
+        (slots, self.data.iter().map(|d| i32::from(d.get(&behavior))).collect())
+    }
+
+    /// Puts back what a WebAssembly hook changed in its `snapshot`.
+    pub(crate) fn write_back(&self, slots: Vec<ItemStack>, data: &[i32]) {
+        {
+            let mut guard = self.guard.borrow_mut();
+            let container = guard.get_mut(self.storage).expect("the menu's own container is locked with it");
+            let mut changed = false;
+            for (i, s) in slots.into_iter().enumerate() {
+                let old = container.get_item(i);
+                if old.count() != s.count() || !ItemStack::is_same_item_same_components(old, &s) {
+                    container.set_item(i, s);
+                    changed = true;
+                }
+            }
+            if changed {
+                container.set_changed();
+            }
+        }
+        let mut behavior = self.behavior.borrow_mut();
+        for (slot, &v) in self.data.iter().zip(data) {
+            if i32::from(slot.get(&behavior)) != v {
+                slot.set(&mut behavior, i16::try_from(v).unwrap_or(i16::MAX));
+            }
+        }
+    }
+
+    pub(crate) fn def(&self) -> &Arc<MenuDef> {
+        self.def
+    }
+
+    pub(crate) fn world_arc(&self) -> &Arc<SteelWorld> {
+        self.world
+    }
+
+    pub(crate) fn from_block(&self) -> Option<BlockRef> {
+        self.from.map(|(_, b)| b)
     }
 
     fn data_slot(&self, name: &str) -> (usize, i32) {
@@ -896,6 +926,68 @@ impl MenuContext<'_> {
         let value = i16::try_from(value.clamp(0, max)).expect("max is checked to fit an i16");
         self.data[i].set(&mut self.behavior.borrow_mut(), value);
     }
+}
+
+/// Puts up to `n` of `item` on a stack (empty, or the same item); returns how many didn't fit.
+pub(crate) fn insert_into(s: &mut ItemStack, item: &str, n: i32) -> Result<i32, String> {
+    let Some(item) = item.parse::<Identifier>().ok().and_then(|id| REGISTRY.items.by_key(&id)) else {
+        return Err(format!("\"{item}\" is not an item"));
+    };
+    let n = n.max(0);
+    let room = if s.is_empty() {
+        ItemStack::new(item).max_stack_size()
+    } else if ItemStack::is_same_item_same_components(s, &ItemStack::new(item)) {
+        s.max_stack_size() - s.count()
+    } else {
+        0
+    };
+    let put = n.min(room.max(0));
+    if put > 0 {
+        if s.is_empty() {
+            *s = ItemStack::with_count(item, put);
+        } else {
+            s.set_count(s.count() + put);
+        }
+    }
+    Ok(n - put)
+}
+
+/// Moves `n` from one stack to another, all or nothing.
+pub(crate) fn move_between(source: &mut ItemStack, target: &mut ItemStack, n: i32) -> bool {
+    let fits = n > 0
+        && source.count() >= n
+        && (target.is_empty() || ItemStack::is_same_item_same_components(source, target))
+        && target.count() + n <= source.max_stack_size();
+    if !fits {
+        return false;
+    }
+    let moved = source.split(n);
+    *target = if target.is_empty() { moved } else { target.copy_with_count(target.count() + n) };
+    true
+}
+
+/// A WebAssembly mod's screen number `n` (as its `register` returned it): its `n`-th screen.
+pub(crate) fn of_mod(owner: &str, n: u32) -> ModMenu {
+    let Some(registered) = super::registered() else { return ModMenu(None) };
+    let i = registered.menus.iter().enumerate().filter(|(_, d)| d.owner.id() == owner).nth(n as usize).map(|(i, _)| i);
+    ModMenu(i)
+}
+
+/// A progress bar's value in an open menu, for tests elsewhere.
+#[cfg(test)]
+pub(crate) fn test_data(menu: &Menu, bar: usize) -> i32 {
+    use steel_utils::Downcast as _;
+    let kind = menu.kind().downcast_ref::<WeldMenuKind>().expect("a Weld menu");
+    i32::from(kind.data[bar].get(menu.behavior()))
+}
+
+/// Puts a stack in a menu's screen slot, for tests elsewhere.
+#[cfg(test)]
+pub(crate) fn test_put(menu: &Menu, slot: usize, stack: ItemStack) {
+    use steel_utils::Downcast as _;
+    let storage = menu.kind().downcast_ref::<WeldMenuKind>().expect("a Weld menu").storage;
+    let mut guard = menu.behavior().lock_all_containers().unwrap();
+    guard.get_mut(storage).unwrap().set_item(slot, stack);
 }
 
 #[cfg(test)]

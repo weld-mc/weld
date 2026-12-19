@@ -330,8 +330,230 @@ pub mod events {
 }
 
 /// The names a mod uses (the conditions are in `loot`: `use weld_mod::loot::*;`).
+/// Mod screens (Weld's client.md 8c): `reg.menu(..)` describes one, `UseContext::open_menu` opens it. The same
+/// names and methods as woven mods'.
+pub mod menus {
+    use std::cell::RefCell;
+
+    use super::bindings::weld::api::{hooks as host_hooks, registrar as host};
+    use super::hooks::{Held, Pos, World};
+
+    /// Which end of the target a shift-click fills first.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Fill {
+        Forward,
+        Backward,
+    }
+
+    /// A screen a mod registered.
+    #[derive(Debug, Clone, Copy)]
+    pub struct ModMenu(pub(crate) u32);
+
+    type ButtonHook = Box<dyn Fn(&MenuContext<'_>, &str) + Send + Sync>;
+    type TickHook = Box<dyn Fn(&MenuContext<'_>) + Send + Sync>;
+
+    thread_local! {
+        static BUTTON: RefCell<Vec<ButtonHook>> = const { RefCell::new(Vec::new()) };
+        static TICK: RefCell<Vec<TickHook>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// A screen being built: positions are where items are drawn, as in vanilla's menus.
+    pub struct MenuBuilder {
+        pub(crate) inner: host::MenuBuilder,
+    }
+
+    impl MenuBuilder {
+        /// Its size in pixels (176 by 166, vanilla's, until set).
+        pub fn size(self, width: i32, height: i32) -> Self {
+            self.inner.size(width, height);
+            self
+        }
+        /// A texture drawn at the screen's corner, as "<mod>:textures/gui/polisher.png".
+        pub fn background(self, texture: &str) -> Self {
+            self.inner.background(texture);
+            self
+        }
+        /// Where the title is drawn.
+        pub fn title_at(self, x: i32, y: i32) -> Self {
+            self.inner.title_at(x, y);
+            self
+        }
+        /// A slot, its item drawn at `x`, `y`.
+        pub fn slot(self, name: &str, x: i32, y: i32) -> Self {
+            self.inner.slot(name, x, y);
+            self
+        }
+        /// The last slot takes only this item.
+        pub fn accepts(self, item: &str) -> Self {
+            self.inner.accepts(item);
+            self
+        }
+        /// The last slot takes only items in this tag.
+        pub fn accepts_tag(self, tag: &str) -> Self {
+            self.inner.accepts_tag(tag);
+            self
+        }
+        /// The last slot takes nothing from the player (an output).
+        pub fn take_only(self) -> Self {
+            self.inner.take_only();
+            self
+        }
+        /// The player's inventory, its first item at `x`, `y` (vanilla's: 8, 84).
+        pub fn player_inventory(self, x: i32, y: i32) -> Self {
+            self.inner.player_inventory(x, y);
+            self
+        }
+        /// Shift-clicking `from` (a slot, or "player") moves into `to`.
+        pub fn shift_click(self, from: &str, to: &str, fill: Fill) -> Self {
+            self.shift_click_any(from, &[to], fill)
+        }
+        /// Shift-clicking `from` moves into the first of `to` that takes anything.
+        pub fn shift_click_any(self, from: &str, to: &[&str], fill: Fill) -> Self {
+            let to: Vec<String> = to.iter().map(|s| (*s).to_owned()).collect();
+            self.inner.shift_click(from, &to, fill == Fill::Backward);
+            self
+        }
+        /// Shift-clicks between the inventory and the hotbar where no route says otherwise.
+        pub fn inventory_hotbar_fallback(self) -> Self {
+            self.inner.inventory_hotbar_fallback();
+            self
+        }
+        /// A progress bar drawn with a sprite, as "minecraft:container/furnace/burn_progress".
+        pub fn progress(self, name: &str, x: i32, y: i32, width: i32, height: i32, sprite: &str) -> Self {
+            self.inner.progress(name, x, y, width, height, sprite);
+            self
+        }
+        /// The last bar's full value (100 until set).
+        pub fn max(self, max: i32) -> Self {
+            self.inner.max(max);
+            self
+        }
+        pub fn towards_right(self) -> Self {
+            self.inner.towards(host::Towards::Right);
+            self
+        }
+        pub fn towards_left(self) -> Self {
+            self.inner.towards(host::Towards::Left);
+            self
+        }
+        pub fn towards_up(self) -> Self {
+            self.inner.towards(host::Towards::Up);
+            self
+        }
+        pub fn towards_down(self) -> Self {
+            self.inner.towards(host::Towards::Down);
+            self
+        }
+        /// A button; a press runs `on_button` with its name.
+        pub fn button(self, name: &str, x: i32, y: i32, width: i32, height: i32) -> Self {
+            self.inner.button(name, x, y, width, height);
+            self
+        }
+        /// The last button's text.
+        pub fn label(self, text: &str) -> Self {
+            self.inner.label(text);
+            self
+        }
+        /// Closes the screen when its block is gone or the player walks away.
+        pub fn reach_from_block(self) -> Self {
+            self.inner.reach_from_block();
+            self
+        }
+        /// Runs at the screen's next tick after a button press (before `on_tick`), with the button's name.
+        pub fn on_button(self, hook: impl Fn(&MenuContext<'_>, &str) + Send + Sync + 'static) -> Self {
+            let n = BUTTON.with_borrow_mut(|v| {
+                v.push(Box::new(hook));
+                u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
+            });
+            self.inner.on_button(n);
+            self
+        }
+        /// Runs every tick while the screen is open, for each player who has it open.
+        pub fn on_tick(self, hook: impl Fn(&MenuContext<'_>) + Send + Sync + 'static) -> Self {
+            let n = TICK.with_borrow_mut(|v| {
+                v.push(Box::new(hook));
+                u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
+            });
+            self.inner.on_tick(n);
+            self
+        }
+        /// Adds the screen; mistakes are reported when registration ends.
+        pub fn register(self) -> ModMenu {
+            ModMenu(self.inner.register())
+        }
+    }
+
+    /// What a screen's hooks get: its slots and progress bars by name. A name the screen doesn't have fails
+    /// the hook.
+    pub struct MenuContext<'a>(&'a host_hooks::MenuContext);
+
+    impl MenuContext<'_> {
+        #[must_use]
+        pub fn player_name(&self) -> String {
+            self.0.player_name()
+        }
+        /// Sends the player a line in chat (when the hook returns).
+        pub fn tell_player(&self, message: &str) {
+            self.0.tell_player(message);
+        }
+        /// Where the block the screen was opened from is (`reach_from_block` screens).
+        #[must_use]
+        pub fn pos(&self) -> Option<Pos> {
+            self.0.pos().map(super::hooks::pos)
+        }
+        /// The world, to change it (applied when the hook returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+        /// What's in a slot.
+        #[must_use]
+        pub fn item(&self, slot: &str) -> Held {
+            Held(self.0.item(slot))
+        }
+        #[must_use]
+        pub fn count(&self, slot: &str) -> i32 {
+            self.0.count(slot)
+        }
+        /// Removes up to `n`; returns how many were removed.
+        pub fn remove(&self, slot: &str, n: i32) -> i32 {
+            self.0.remove(slot, n)
+        }
+        /// Puts up to `n` of `item` in; returns how many didn't fit.
+        pub fn insert(&self, slot: &str, item: &str, n: i32) -> i32 {
+            self.0.insert(slot, item, n)
+        }
+        /// Moves `n`, all or nothing.
+        pub fn move_items(&self, from: &str, to: &str, n: i32) -> bool {
+            self.0.move_items(from, to, n)
+        }
+        /// A progress bar's value.
+        #[must_use]
+        pub fn data(&self, name: &str) -> i32 {
+            self.0.data(name)
+        }
+        /// Sets a progress bar's value (kept within 0 and its max).
+        pub fn set_data(&self, name: &str, value: i32) {
+            self.0.set_data(name, value);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn __call_button(n: u32, button: &str, ctx: &host_hooks::MenuContext) {
+        let ran = BUTTON.with_borrow(|v| v.get(n as usize).map(|h| h(&MenuContext(ctx), button)));
+        ran.unwrap_or_else(|| panic!("the server asked for on_button hook {n}, which this mod never registered"));
+    }
+
+    #[doc(hidden)]
+    pub fn __call_tick(n: u32, ctx: &host_hooks::MenuContext) {
+        let ran = TICK.with_borrow(|v| v.get(n as usize).map(|h| h(&MenuContext(ctx))));
+        ran.unwrap_or_else(|| panic!("the server asked for a menu on_tick hook {n}, which this mod never registered"));
+    }
+}
+
 pub mod prelude {
     pub use super::events::Verdict;
+    pub use super::menus::{Fill, MenuContext, ModMenu};
     pub use super::hooks::{Drops, Pos, State, Used};
     pub use super::loot::{Loot, Tier, Tool};
     pub use super::state::ModState;
@@ -557,6 +779,11 @@ pub mod hooks {
         #[must_use]
         pub fn world(&self) -> World {
             World(self.0.world())
+        }
+        /// Opens one of the mod's screens from this block, when the hook returns. False when it can't: the
+        /// player has no Weld Client, or the screen didn't register.
+        pub fn open_menu(&self, menu: super::menus::ModMenu, title: &str) -> bool {
+            self.0.open_menu(menu.0, title)
         }
     }
 
@@ -862,6 +1089,11 @@ impl Registrar {
     /// Starts a new item, `<mod id>:<name>`. Needs `copy_of`; finish with `register()`.
     pub fn item(&mut self, name: &str) -> ItemBuilder {
         ItemBuilder { inner: host::ItemBuilder::new(name) }
+    }
+
+    /// Starts a mod screen, `<mod id>:<name>`.
+    pub fn menu(&mut self, name: &str) -> menus::MenuBuilder {
+        menus::MenuBuilder { inner: host::MenuBuilder::new(name) }
     }
 
     /// Adds the item form of a block (what's held and placed).
@@ -1309,6 +1541,12 @@ macro_rules! export {
             }
             fn call_each(hook: u32, block: $crate::bindings::weld::api::registrar::OtherBlock) {
                 $crate::__call_each(hook, block)
+            }
+            fn call_menu_button(hook: u32, button: ::std::string::String, ctx: &$crate::bindings::weld::api::hooks::MenuContext) {
+                $crate::menus::__call_button(hook, &button, ctx)
+            }
+            fn call_menu_tick(hook: u32, ctx: &$crate::bindings::weld::api::hooks::MenuContext) {
+                $crate::menus::__call_tick(hook, ctx)
             }
         }
         $crate::bindings::__export_world!(__WeldMod with_types_in $crate::bindings);

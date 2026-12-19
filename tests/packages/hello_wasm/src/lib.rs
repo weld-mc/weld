@@ -1,5 +1,5 @@
 //! A test package (steps 6b, 6d, 7a): the same registration a woven mod would do, built as WebAssembly, with
-//! declared drops sent as loot nodes, deciding hooks, and reacting hooks that change the world.
+//! declared drops sent as loot nodes, deciding hooks, reacting hooks that change the world, and a screen (8c-3).
 
 use weld_mod::loot::correct_tool;
 use weld_mod::hooks::Pos;
@@ -7,6 +7,33 @@ use weld_mod::prelude::*;
 
 pub fn register(reg: &mut Registrar) {
     weld_mod::log::info(&format!("registering as {}", reg.owner()));
+    // A screen (step 8c-3): "polish" turns the input into as many emeralds in the output; the bar runs down.
+    let polisher = reg
+        .menu("polisher")
+        .slot("input", 56, 35)
+        .slot("output", 116, 35)
+        .take_only()
+        .player_inventory(8, 84)
+        .shift_click("output", "player", Fill::Backward)
+        .progress("progress", 79, 34, 24, 17, "minecraft:container/furnace/burn_progress")
+        .max(60)
+        .button("polish", 52, 60, 72, 20)
+        .label("Polish")
+        .on_button(|ctx, button| {
+            if button == "polish" {
+                let n = ctx.remove("input", 64);
+                let left = ctx.insert("output", "minecraft:emerald", n);
+                ctx.set_data("progress", 1000);
+                ctx.tell_player(&format!("Polished {n}, {left} didn't fit."));
+            }
+        })
+        .on_tick(|ctx| {
+            let p = ctx.data("progress");
+            if p > 0 {
+                ctx.set_data("progress", p - 1);
+            }
+        })
+        .register();
     let block = reg
         .block("glow_block")
         .copy_of("minecraft:glowstone")
@@ -15,7 +42,11 @@ pub fn register(reg: &mut Registrar) {
         .mined_with(Tool::Pickaxe, Tier::Wood)
         .drops(Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1)))
         // Right-clicked with a stick: says so in chat, with what's around it (step 6d's hooks).
-        .on_used(|ctx| {
+        .on_used(move |ctx| {
+            if ctx.held().is("minecraft:emerald") {
+                ctx.open_menu(polisher, "Polisher");
+                return Used::Handled;
+            }
             if !ctx.held().is("minecraft:stick") {
                 return Used::Pass;
             }
