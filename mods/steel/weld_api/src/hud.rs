@@ -242,7 +242,12 @@ impl ClientPacket for WeldPayload {
 }
 
 fn send(player: &Player, index: usize, value: Option<&Value>) {
-    player.send_packet(WeldPayload(super::companion::custom_payload("hud", &payload(index, value))));
+    send_weld(player, "hud", &payload(index, value));
+}
+
+/// Sends a play-phase `weld:<channel>` payload.
+pub(crate) fn send_weld(player: &Player, channel: &str, payload: &[u8]) {
+    player.send_packet(WeldPayload(super::companion::custom_payload(channel, payload)));
 }
 
 /// Sets one element for a player, sending it only if it changed. Players without Weld Client get nothing.

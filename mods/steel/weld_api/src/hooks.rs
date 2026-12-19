@@ -300,6 +300,17 @@ pub struct UseContext<'a> {
 }
 
 impl UseContext<'_> {
+    /// Sends `data` to the mod's client part in this player's game, on `channel` (client.md 8f); dropped
+    /// for a player whose game doesn't run it (`has_client_code`).
+    pub fn send_to_client(&self, channel: &str, data: &[u8]) {
+        super::messages::send(self.player, self.owner, channel, data);
+    }
+    /// Whether the mod's client code runs in this player's game: they have Weld Client and it hasn't been
+    /// switched off. Without it the mod still works, without its client extras.
+    #[must_use]
+    pub fn has_client_code(&self) -> bool {
+        super::messages::has_code(self.player, self.owner)
+    }
     /// The player's HUD: the mod's elements (`Registrar::hud`).
     #[must_use]
     pub fn hud(&self) -> super::hud::Hud<'_> {

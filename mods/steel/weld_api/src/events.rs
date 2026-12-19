@@ -114,6 +114,17 @@ pub struct BrokenEvent<'a> {
 }
 
 impl BrokenEvent<'_> {
+    /// Sends `data` to the mod's client part in this player's game, on `channel` (client.md 8f); dropped
+    /// for a player whose game doesn't run it (`has_client_code`).
+    pub fn send_to_client(&self, channel: &str, data: &[u8]) {
+        super::messages::send(self.player, self.owner, channel, data);
+    }
+    /// Whether the mod's client code runs in this player's game: they have Weld Client and it hasn't been
+    /// switched off. Without it the mod still works, without its client extras.
+    #[must_use]
+    pub fn has_client_code(&self) -> bool {
+        super::messages::has_code(self.player, self.owner)
+    }
     /// The player's HUD: the mod's elements (`Registrar::hud`).
     #[must_use]
     pub fn hud(&self) -> super::hud::Hud<'_> {
@@ -167,6 +178,17 @@ pub struct PlacedEvent<'a> {
 }
 
 impl PlacedEvent<'_> {
+    /// Sends `data` to the mod's client part in this player's game, on `channel` (client.md 8f); dropped
+    /// for a player whose game doesn't run it (`has_client_code`).
+    pub fn send_to_client(&self, channel: &str, data: &[u8]) {
+        super::messages::send(self.player, self.owner, channel, data);
+    }
+    /// Whether the mod's client code runs in this player's game: they have Weld Client and it hasn't been
+    /// switched off. Without it the mod still works, without its client extras.
+    #[must_use]
+    pub fn has_client_code(&self) -> bool {
+        super::messages::has_code(self.player, self.owner)
+    }
     /// The player's HUD: the mod's elements (`Registrar::hud`).
     #[must_use]
     pub fn hud(&self) -> super::hud::Hud<'_> {
@@ -212,6 +234,17 @@ pub struct JoinedEvent<'a> {
 }
 
 impl JoinedEvent<'_> {
+    /// Sends `data` to the mod's client part in this player's game, on `channel` (client.md 8f); dropped
+    /// for a player whose game doesn't run it (`has_client_code`).
+    pub fn send_to_client(&self, channel: &str, data: &[u8]) {
+        super::messages::send(self.player, self.owner, channel, data);
+    }
+    /// Whether the mod's client code runs in this player's game: they have Weld Client and it hasn't been
+    /// switched off. Without it the mod still works, without its client extras.
+    #[must_use]
+    pub fn has_client_code(&self) -> bool {
+        super::messages::has_code(self.player, self.owner)
+    }
     /// The player's HUD: the mod's elements (`Registrar::hud`).
     #[must_use]
     pub fn hud(&self) -> super::hud::Hud<'_> {
@@ -521,6 +554,7 @@ pub fn player_left_event<S>(_server: &S, player: &mut &Player) -> Option<()> {
     // Keys first: their `on_released` may hide HUD elements, which needs the player still marked as having
     // Weld Client (else the hide isn't recorded, and the element comes back at the next join).
     super::keys::forget_player(player);
+    super::messages::forget_player(player);
     super::menus::forget_player(player.gameprofile.id());
     if let Some(events) = events().filter(|e| !e.player_left.is_empty()) {
         events.player_left(player, &player.get_world());

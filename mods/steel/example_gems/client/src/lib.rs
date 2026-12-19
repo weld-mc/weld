@@ -1,36 +1,43 @@
 //! Example Gems' client part (step 8f): runs in the player's game, in Weld Client, once they say it may.
 //!
-//! For 8f-3's test, it uses each thing a part can do: while the ruby sense key (K) is held, the player's position
-//! from the snapshot, refreshed every 5 ticks; over the Ruby Polisher's screen, a line saying it's there. (The
-//! polisher's sparkle replaces this in 8f-5.)
+//! When the Ruby Polisher finishes a ruby, its server part sends `polished`; this part plays a sparkle over the
+//! output slot for a second (five frames, out and back), if the polisher's screen is open.
 use std::cell::Cell;
 use weld_client_mod::prelude::*;
 
+/// Where the polisher's output slot is (its layout's `output`, from the screen's top-left).
+const OUTPUT: (i32, i32) = (116, 35);
+/// The frames, two ticks each: grows to the brightest, then fades.
+const FRAMES: [u8; 10] = [0, 1, 2, 3, 4, 4, 3, 2, 1, 0];
+
 thread_local! {
-    static SENSING: Cell<bool> = const { Cell::new(false) };
+    static OPEN: Cell<bool> = const { Cell::new(false) };
+    /// The frame to show next, while sparkling.
+    static FRAME: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-fn show(ctx: &Ctx) {
-    if !SENSING.get() {
-        ctx.hud(0, Anchor::TopCenter, 0, 56, &[]);
+fn step(ctx: &Ctx) {
+    let Some(i) = FRAME.get() else { return };
+    if !OPEN.get() || i >= FRAMES.len() {
+        FRAME.set(None);
+        ctx.screen(&[]);
         return;
     }
-    let p = ctx.player();
-    let line = format!("client code: {:.1} {:.1} {:.1}", p.x, p.y, p.z);
-    ctx.hud(0, Anchor::TopCenter, 0, 56, &[Element::rect(0, 0, 6 * line.len() as i32, 11, 0x80_000000), Element::text(&line, 2, 2, 0xFF_FFFF55)]);
+    let sprite = format!("example_gems:sparkle_{}", FRAMES[i]);
+    ctx.screen(&[Element::sprite(&sprite, OUTPUT.0, OUTPUT.1, 16, 16)]);
+    FRAME.set(Some(i + 1));
 }
 
 fn init(c: &mut Client) {
-    c.on_key("sense", |ctx, pressed| {
-        SENSING.set(pressed);
-        show(ctx);
+    c.on_screen("polisher", |_, open| {
+        OPEN.set(open);
+        FRAME.set(None);
     });
-    c.on_tick(5, show);
-    c.on_screen("polisher", |ctx, open| {
-        if open {
-            ctx.screen(&[Element::text("Example Gems' client code is running", 0, -12, 0xFF_FFFF55)]);
-        }
+    c.on_message("polished", |ctx, _| {
+        FRAME.set(Some(0));
+        step(ctx);
     });
+    c.on_tick(2, step);
 }
 
 weld_client_mod::main!(init);

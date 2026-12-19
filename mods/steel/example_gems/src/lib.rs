@@ -102,6 +102,8 @@ pub fn register(reg: &mut Registrar) {
                 ctx.remove("input", 1);
                 ctx.insert("output", "example_gems:polished_ruby", 1);
                 ctx.set_data("progress", 0);
+                // Players with the client part see a sparkle over the output (step 8f); others just the ruby.
+                ctx.send_to_client("polished", &[]);
             }
         })
         .register();

@@ -58,6 +58,7 @@ pub mod loot_event;
 pub mod hooks;
 pub mod hud;
 pub mod keys;
+pub mod messages;
 pub mod state;
 pub mod load;
 pub mod loot;
@@ -231,6 +232,8 @@ pub struct Registered {
     pub huds: Vec<std::sync::Arc<hud::HudDef>>,
     /// The keys, in registration order (`Registrar::key`); a `weld:key` payload names one by index.
     pub keys: Vec<std::sync::Arc<keys::KeyDef>>,
+    /// The handlers of messages from mods' client parts (8f-4), in registration order.
+    pub messages: Vec<std::sync::Arc<messages::MessageDef>>,
     /// The mods' client parts (8f), in load order, checked (`client_check`).
     pub code: Vec<ClientCode>,
 }
@@ -631,6 +634,12 @@ impl<'a> Registrar<'a> {
     /// name, with hooks for when a player presses and releases it. Weld Client sends the presses.
     pub fn key(&mut self, name: &str) -> keys::KeyBuilder<'_, 'a> {
         keys::KeyBuilder::new(self, name)
+    }
+
+    /// Runs `hook` for each message the mod's client part (`[client]` in `mod.toml`, client.md 8f) sends on
+    /// `channel`, in the sending player's tick. Answer with `ctx.send_to_client(..)`.
+    pub fn on_client_message(&mut self, channel: &str, hook: impl Fn(&messages::MessageContext<'_>, &[u8]) + Send + Sync + 'static) {
+        messages::register(self, channel, hooks::Hook::Native(std::sync::Arc::new(hook)));
     }
 
     /// This mod's creative tab. Every mod with items gets one, named after the mod, with its first item on

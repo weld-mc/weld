@@ -3,7 +3,7 @@
 // Versions (wasm.md §1): additions go in a patch version while on 0.1 (a mod built for 0.1.0 runs on a
 // 0.1.1 server); the server reads a mod's version from its imports. Builders and contexts are resources,
 // not records, so they can grow without breaking older mods.
-package weld:api@0.1.11;
+package weld:api@0.1.12;
 
 /// Declared drops (`loot_model.rs`): a mod's `Loot` as a flat list of nodes. Children come before their
 /// parent, the root is last, and a node only points back (the server refuses a list that doesn't). Added in
@@ -115,6 +115,11 @@ interface hooks {
         open-menu: func(menu: u32, title: string) -> bool;
         /// Sets one of the mod's HUD elements for the player (0.1.10; the number `register` gave).
         set-hud: func(hud: u32, value: hud-value);
+        /// Sends the mod's client part in this player's game a message (0.1.12, client.md 8f), when the hook
+        /// returns; dropped for a player whose game doesn't run it.
+        send-to-client: func(channel: string, data: list<u8>);
+        /// Whether the mod's client code runs in this player's game (0.1.12).
+        has-client-code: func() -> bool;
     }
 
     /// A HUD element's new value (0.1.10): hidden, a bar's fill (0 to 1), a text, or an icon shown. The
@@ -131,6 +136,28 @@ interface hooks {
         give: func(item: string, count: s32);
         %world: func() -> %world;
         set-hud: func(hud: u32, value: hud-value);
+        /// Sends the mod's client part in this player's game a message (0.1.12, client.md 8f), when the hook
+        /// returns; dropped for a player whose game doesn't run it.
+        send-to-client: func(channel: string, data: list<u8>);
+        /// Whether the mod's client code runs in this player's game (0.1.12).
+        has-client-code: func() -> bool;
+    }
+
+    /// What `on-client-message` hooks get (0.1.12): the player whose client part sent the message.
+    resource message-context {
+        player-name: func() -> string;
+        player-id: func() -> string;
+        pos: func() -> pos;
+        tell-player: func(message: string);
+        /// Gives the player items; what doesn't fit drops at their feet.
+        give: func(item: string, count: s32);
+        %world: func() -> %world;
+        set-hud: func(hud: u32, value: hud-value);
+        /// Sends the mod's client part in this player's game a message (0.1.12, client.md 8f), when the hook
+        /// returns; dropped for a player whose game doesn't run it.
+        send-to-client: func(channel: string, data: list<u8>);
+        /// Whether the mod's client code runs in this player's game (0.1.12).
+        has-client-code: func() -> bool;
     }
 
     /// What a mod screen's hooks get (0.1.9): its slots and progress bars by name. Slot changes are applied
@@ -154,6 +181,11 @@ interface hooks {
         set-data: func(name: string, value: s32);
         /// Sets one of the mod's HUD elements for the player (0.1.10; the number `register` gave).
         set-hud: func(hud: u32, value: hud-value);
+        /// Sends the mod's client part in this player's game a message (0.1.12, client.md 8f), when the hook
+        /// returns; dropped for a player whose game doesn't run it.
+        send-to-client: func(channel: string, data: list<u8>);
+        /// Whether the mod's client code runs in this player's game (0.1.12).
+        has-client-code: func() -> bool;
     }
 
     /// What `on-placed` gets: the block's state changed, placed or while staying this block (0.1.2).
@@ -213,6 +245,11 @@ interface hooks {
         %world: func() -> %world;
         /// Sets one of the mod's HUD elements for the player (0.1.10; the number `register` gave).
         set-hud: func(hud: u32, value: hud-value);
+        /// Sends the mod's client part in this player's game a message (0.1.12, client.md 8f), when the hook
+        /// returns; dropped for a player whose game doesn't run it.
+        send-to-client: func(channel: string, data: list<u8>);
+        /// Whether the mod's client code runs in this player's game (0.1.12).
+        has-client-code: func() -> bool;
     }
 
     /// What `on-block-placed` gets: a player placed a block.
@@ -225,6 +262,11 @@ interface hooks {
         %world: func() -> %world;
         /// Sets one of the mod's HUD elements for the player (0.1.10; the number `register` gave).
         set-hud: func(hud: u32, value: hud-value);
+        /// Sends the mod's client part in this player's game a message (0.1.12, client.md 8f), when the hook
+        /// returns; dropped for a player whose game doesn't run it.
+        send-to-client: func(channel: string, data: list<u8>);
+        /// Whether the mod's client code runs in this player's game (0.1.12).
+        has-client-code: func() -> bool;
     }
 
     /// What `on-player-joined` gets: a player is fully in the world.
@@ -238,6 +280,11 @@ interface hooks {
         %world: func() -> %world;
         /// Sets one of the mod's HUD elements for the player (0.1.10; the number `register` gave).
         set-hud: func(hud: u32, value: hud-value);
+        /// Sends the mod's client part in this player's game a message (0.1.12, client.md 8f), when the hook
+        /// returns; dropped for a player whose game doesn't run it.
+        send-to-client: func(channel: string, data: list<u8>);
+        /// Whether the mod's client code runs in this player's game (0.1.12).
+        has-client-code: func() -> bool;
     }
 
     /// What `on-player-left` gets: a player leaving (their data is already saved; world changes count).
@@ -430,6 +477,9 @@ interface registrar {
         /// The tool tier it needs (none: any tool, or a hand).
         tier: option<tier>,
     }
+    /// Messages from the mod's client part (0.1.12) on `channel`: handler number `hook`, run through
+    /// `call-client-message`.
+    on-client-message: func(channel: string, hook: u32);
     /// This mod's id.
     owner: func() -> string;
 }
@@ -445,7 +495,7 @@ world weld-mod {
     import log;
     import hooks;
     use hooks.{use-context, drops-context, placed-context, neighbor-context, tick-context, used, drops};
-    use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event, menu-context, key-context};
+    use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event, menu-context, key-context, message-context};
     use registrar.{other-block};
 
     /// Runs once, in the registration window.
@@ -478,4 +528,6 @@ world weld-mod {
     export call-menu-tick: func(hook: u32, ctx: borrow<menu-context>);
     /// A key's hooks (0.1.10), by number: pressed or released.
     export call-key: func(hook: u32, ctx: borrow<key-context>);
+    /// A message from the mod's client part (0.1.12), by handler number.
+    export call-client-message: func(hook: u32, data: list<u8>, ctx: borrow<message-context>);
 }

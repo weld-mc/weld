@@ -32,6 +32,7 @@ wasmtime::component::bindgen!({
         "weld:api/registrar.hud-builder": HudSpec,
         "weld:api/registrar.key-builder": KeySpec,
         "weld:api/hooks.key-context": KeyCall,
+        "weld:api/hooks.message-context": MessageCall,
         "weld:api/hooks.menu-context": MenuCall,
         "weld:api/hooks.held-item": Held,
         "weld:api/hooks.block-state": BlockView,
@@ -59,7 +60,7 @@ use weld::api::log::Level;
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 11;
+pub const API_PATCH: u32 = 12;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -361,6 +362,8 @@ enum Op {
     /// A HUD element and a key (0.1.10).
     Hud(HudSpec),
     Key(KeySpec),
+    /// A handler of messages from the mod's client part (0.1.12): the channel and the handler number.
+    ClientMessage(String, u32),
 }
 
 /// A HUD element being built by a package (the `hud-builder` resource), replayed onto `Registrar::hud`.
@@ -980,6 +983,9 @@ impl weld::api::registrar::Host for State {
     fn on_loot(&mut self, hook: u32) {
         self.ops.push(Op::Event(EventKind::Loot, hook));
     }
+    fn on_client_message(&mut self, channel: String, hook: u32) {
+        self.ops.push(Op::ClientMessage(channel, hook));
+    }
     fn change_drops(&mut self, block: String, loot: Vec<weld::api::loot::LootNode>, current: Vec<u32>) {
         let mut nodes: Vec<_> = loot.into_iter().map(wire::node).collect();
         for i in current {
@@ -1377,6 +1383,42 @@ pub struct UseCall {
     open: Option<(u32, String)>,
     /// HUD changes for the player (0.1.10), applied after.
     hud: Vec<(super::hud::ModHud, super::hud::Change)>,
+    client: ClientLink,
+}
+
+/// A hook's link to the mod's client part (0.1.12): whether it runs for the player, and the messages to send
+/// it once the hook returns.
+#[derive(Debug, Default)]
+pub struct ClientLink {
+    has_code: bool,
+    sends: Vec<(String, Vec<u8>)>,
+}
+
+/// The most messages one hook may send a player's client part; more fail the hook.
+const MAX_SENDS: usize = 64;
+
+impl ClientLink {
+    fn of(player: &crate::player::Player, owner: &str) -> Self {
+        Self { has_code: super::messages::has_code(player, owner), sends: Vec::new() }
+    }
+    fn deliver(self, player: &crate::player::Player, owner: &str) {
+        for (channel, data) in self.sends {
+            super::messages::send(player, owner, &channel, &data);
+        }
+    }
+}
+
+impl State {
+    /// A hook's `send-to-client`: kept for after the call, or the misuse noted past [`MAX_SENDS`].
+    fn client_send<T: 'static>(&mut self, r: &Resource<T>, link: fn(&mut T) -> &mut ClientLink, channel: String, data: Vec<u8>) {
+        let Ok(c) = self.table.get_mut(r) else { return };
+        let link = link(c);
+        if link.sends.len() >= MAX_SENDS {
+            self.misuse.push(format!("send-to-client: more than {MAX_SENDS} messages in one hook"));
+            return;
+        }
+        link.sends.push((channel, data));
+    }
 }
 
 /// What a WebAssembly screen hook is lent (0.1.9): a copy of the slots and progress values, put back
@@ -1392,6 +1434,7 @@ pub struct MenuCall {
     data: Vec<i32>,
     messages: Vec<String>,
     hud: Vec<(super::hud::ModHud, super::hud::Change)>,
+    client: ClientLink,
 }
 
 /// What a WebAssembly game event handler is lent (`events.rs`): copies of what the event has, and the chat lines
@@ -1407,6 +1450,7 @@ pub struct EventCall {
     messages: Vec<String>,
     gifts: Vec<(String, i32)>,
     hud: Vec<(super::hud::ModHud, super::hud::Change)>,
+    client: ClientLink,
 }
 
 impl EventCall {
@@ -1422,6 +1466,7 @@ impl EventCall {
             messages: Vec::new(),
             gifts: Vec::new(),
             hud: Vec::new(),
+            client: ClientLink::of(player, owner),
         }
     }
 }
@@ -1737,6 +1782,12 @@ impl weld::api::hooks::HostUseContext for State {
             c.hud.push(change);
         }
     }
+    fn send_to_client(&mut self, r: Resource<UseCall>, channel: String, data: Vec<u8>) {
+        self.client_send(&r, |c| &mut c.client, channel, data);
+    }
+    fn has_client_code(&mut self, r: Resource<UseCall>) -> bool {
+        self.lent(&r).is_some_and(|c| c.client.has_code)
+    }
     fn open_menu(&mut self, r: Resource<UseCall>, menu: u32, title: String) -> bool {
         let owner = self.owner;
         let Ok(c) = self.table.get_mut(&r) else { return false };
@@ -1845,6 +1896,7 @@ pub(crate) fn call_used(live: Option<&mut Live>, n: u32, ctx: &super::hooks::Use
         has_client: super::menus::has_client(ctx.player),
         open: None,
         hud: Vec::new(),
+        client: ClientLink::of(ctx.player, ctx.owner),
     };
     let ((used,), call): ((weld::api::hooks::Used,), UseCall) = call_hook(live, "call-used", call, |c| (n, c))?;
     for m in &call.messages {
@@ -1856,6 +1908,7 @@ pub(crate) fn call_used(live: Option<&mut Live>, n: u32, ctx: &super::hooks::Use
     for (h, change) in call.hud {
         ctx.hud().apply(h, change);
     }
+    call.client.deliver(ctx.player, ctx.owner);
     Ok(hook_wire::used(used))
 }
 
@@ -1874,6 +1927,7 @@ pub(crate) fn call_menu(live: Option<&mut Live>, n: u32, button: Option<&str>, c
         data,
         messages: Vec::new(),
         hud: Vec::new(),
+        client: ClientLink::of(ctx.player(), def.owner.id()),
     };
     let ((), call): ((), MenuCall) = match button {
         Some(b) => call_hook(live, "call-menu-button", call, |c| (n, b.to_owned(), c))?,
@@ -1886,6 +1940,7 @@ pub(crate) fn call_menu(live: Option<&mut Live>, n: u32, button: Option<&str>, c
     for (h, change) in call.hud {
         ctx.hud().apply(h, change);
     }
+    call.client.deliver(ctx.player(), def.owner.id());
     Ok(())
 }
 
@@ -1920,6 +1975,12 @@ impl weld::api::hooks::HostMenuContext for State {
         {
             c.hud.push(change);
         }
+    }
+    fn send_to_client(&mut self, r: Resource<MenuCall>, channel: String, data: Vec<u8>) {
+        self.client_send(&r, |c| &mut c.client, channel, data);
+    }
+    fn has_client_code(&mut self, r: Resource<MenuCall>) -> bool {
+        self.lent(&r).is_some_and(|c| c.client.has_code)
     }
     fn tell_player(&mut self, r: Resource<MenuCall>, message: String) {
         if let Ok(c) = self.table.get_mut(&r) {
@@ -2112,6 +2173,16 @@ macro_rules! event_hud {
         }
     };
 }
+macro_rules! event_client {
+    ($ty:ident) => {
+        fn send_to_client(&mut self, r: Resource<$ty>, channel: String, data: Vec<u8>) {
+            self.client_send(&r, |c| &mut c.0.client, channel, data);
+        }
+        fn has_client_code(&mut self, r: Resource<$ty>) -> bool {
+            self.lent(&r).is_some_and(|c| c.0.client.has_code)
+        }
+    };
+}
 macro_rules! event_world {
     ($ty:ident) => {
         fn world(&mut self, r: Resource<$ty>) -> Resource<WorldCall> {
@@ -2128,12 +2199,20 @@ event_host!(HostBrokenEvent, BrokenCall {
     event_tell!(BrokenCall);
     event_world!(BrokenCall);
     event_hud!(BrokenCall);
+    event_client!(BrokenCall);
 });
-event_host!(HostPlacedEvent, PlacedEventCall { event_state!(PlacedEventCall); event_tell!(PlacedEventCall); event_world!(PlacedEventCall); event_hud!(PlacedEventCall); });
+event_host!(HostPlacedEvent, PlacedEventCall {
+    event_state!(PlacedEventCall);
+    event_tell!(PlacedEventCall);
+    event_world!(PlacedEventCall);
+    event_hud!(PlacedEventCall);
+    event_client!(PlacedEventCall);
+});
 event_host!(HostJoinedEvent, JoinedCall {
     event_tell!(JoinedCall);
     event_hud!(JoinedCall);
     event_world!(JoinedCall);
+    event_client!(JoinedCall);
     fn give(&mut self, r: Resource<JoinedCall>, item: String, count: i32) {
         if let Ok(c) = self.table.get_mut(&r) {
             c.0.gifts.push((item, count));
@@ -2153,6 +2232,7 @@ fn deliver(player: &crate::player::Player, owner: &'static str, call: EventCall)
     for (h, change) in call.hud {
         super::hud::Hud { player }.apply(h, change);
     }
+    call.client.deliver(player, owner);
 }
 
 impl State {
@@ -2185,12 +2265,37 @@ event_host!(HostKeyContext, KeyCall {
     event_tell!(KeyCall);
     event_world!(KeyCall);
     event_hud!(KeyCall);
+    event_client!(KeyCall);
     fn give(&mut self, r: Resource<KeyCall>, item: String, count: i32) {
         if let Ok(c) = self.table.get_mut(&r) {
             c.0.gifts.push((item, count));
         }
     }
 });
+
+/// What a WebAssembly `on-client-message` hook is lent (0.1.12): a copy of who sent it, and what it asks for
+/// them.
+pub struct MessageCall(EventCall);
+
+event_host!(HostMessageContext, MessageCall {
+    event_tell!(MessageCall);
+    event_world!(MessageCall);
+    event_hud!(MessageCall);
+    event_client!(MessageCall);
+    fn give(&mut self, r: Resource<MessageCall>, item: String, count: i32) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.0.gifts.push((item, count));
+        }
+    }
+});
+
+/// A WebAssembly mod's `on-client-message` handler number `n`, with the message's bytes.
+pub(crate) fn call_client_message(live: Option<&mut Live>, n: u32, ctx: &super::messages::MessageContext<'_>, bytes: &[u8]) -> Result<(), String> {
+    let call = EventCall::new(ctx.world, ctx.owner, ctx.player, ctx.pos());
+    let ((), MessageCall(call)): ((), MessageCall) = call_hook(live, "call-client-message", MessageCall(call), |c| (n, bytes.to_vec(), c))?;
+    deliver(ctx.player, ctx.owner, call);
+    Ok(())
+}
 
 /// A WebAssembly mod's key hook number `n` (pressed or released).
 pub(crate) fn call_key(live: Option<&mut Live>, n: u32, ctx: &super::keys::KeyContext<'_>) -> Result<(), String> {
@@ -2451,6 +2556,7 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             Op::Menu(spec) => replay_menu(reg, spec),
             Op::Hud(spec) => replay_hud(reg, spec),
             Op::Key(spec) => replay_key(reg, spec),
+            Op::ClientMessage(channel, n) => super::messages::register(reg, &channel, super::hooks::Hook::Wasm(n)),
             Op::Each(tag, n) => {
                 let owner = reg.owner;
                 reg.note_order();
@@ -2759,7 +2865,7 @@ mod tests {
         assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.11"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.12"));
         // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
         let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
         assert_eq!(reg.out.drops[0].loot, glow);

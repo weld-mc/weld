@@ -193,6 +193,17 @@ pub struct KeyContext<'a> {
 }
 
 impl KeyContext<'_> {
+    /// Sends `data` to the mod's client part in this player's game, on `channel` (client.md 8f); dropped
+    /// for a player whose game doesn't run it (`has_client_code`).
+    pub fn send_to_client(&self, channel: &str, data: &[u8]) {
+        super::messages::send(self.player, self.owner, channel, data);
+    }
+    /// Whether the mod's client code runs in this player's game: they have Weld Client and it hasn't been
+    /// switched off. Without it the mod still works, without its client extras.
+    #[must_use]
+    pub fn has_client_code(&self) -> bool {
+        super::messages::has_code(self.player, self.owner)
+    }
     /// The player's HUD: the mod's elements (`Registrar::hud`).
     #[must_use]
     pub fn hud(&self) -> super::hud::Hud<'_> {
@@ -323,6 +334,8 @@ pub fn weld_payload(player: &Player, packet: &mut SCustomPayload) -> Option<()> 
             }
             _ => log::debug!("[Weld API] ignored a malformed weld:key from {}", player.gameprofile.name()),
         },
+        "mod" => super::messages::received(player, &packet.payload.0),
+        "code_off" => super::messages::code_off(player, &packet.payload.0),
         other => log::debug!("[Weld API] ignored weld:{other} from {}", player.gameprofile.name()),
     }
     Some(())
@@ -392,6 +405,8 @@ pub(crate) fn run_def(def: &KeyDef, player: &Player, event: Event) {
 
 /// The player's tick (after `tick_ack_block_changes`): runs the waiting key changes.
 pub fn tick_keys(player: &Player, _: &mut ()) {
+    // Messages from client parts (8f-4) run in the same place.
+    super::messages::tick(player);
     if defs().is_empty() {
         return;
     }

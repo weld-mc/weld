@@ -103,6 +103,17 @@ pub mod events {
     /// What `on_block_broken` handlers get: a block a player broke (its loot comes right after).
     pub struct BrokenEvent<'a>(&'a host::BrokenEvent);
     impl BrokenEvent<'_> {
+        /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
+        /// dropped for a player whose game doesn't run it (`has_client_code`).
+        pub fn send_to_client(&self, channel: &str, data: &[u8]) {
+            self.0.send_to_client(channel, data);
+        }
+        /// Whether the mod's client code runs in this player's game: they have Weld Client and it hasn't been
+        /// switched off. Without it the mod still works, without its client extras.
+        #[must_use]
+        pub fn has_client_code(&self) -> bool {
+            self.0.has_client_code()
+        }
         player!();
         /// The player's HUD: the mod's elements (`Registrar::hud`).
         #[must_use]
@@ -133,6 +144,17 @@ pub mod events {
     /// What `on_block_placed` handlers get: a block a player placed.
     pub struct PlacedEvent<'a>(&'a host::PlacedEvent);
     impl PlacedEvent<'_> {
+        /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
+        /// dropped for a player whose game doesn't run it (`has_client_code`).
+        pub fn send_to_client(&self, channel: &str, data: &[u8]) {
+            self.0.send_to_client(channel, data);
+        }
+        /// Whether the mod's client code runs in this player's game: they have Weld Client and it hasn't been
+        /// switched off. Without it the mod still works, without its client extras.
+        #[must_use]
+        pub fn has_client_code(&self) -> bool {
+            self.0.has_client_code()
+        }
         player!();
         /// The player's HUD: the mod's elements (`Registrar::hud`).
         #[must_use]
@@ -158,6 +180,17 @@ pub mod events {
     /// What `on_player_joined` handlers get: a player who is now fully in the world.
     pub struct JoinedEvent<'a>(&'a host::JoinedEvent);
     impl JoinedEvent<'_> {
+        /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
+        /// dropped for a player whose game doesn't run it (`has_client_code`).
+        pub fn send_to_client(&self, channel: &str, data: &[u8]) {
+            self.0.send_to_client(channel, data);
+        }
+        /// Whether the mod's client code runs in this player's game: they have Weld Client and it hasn't been
+        /// switched off. Without it the mod still works, without its client extras.
+        #[must_use]
+        pub fn has_client_code(&self) -> bool {
+            self.0.has_client_code()
+        }
         player!();
         /// The player's HUD: the mod's elements (`Registrar::hud`).
         #[must_use]
@@ -508,6 +541,17 @@ pub mod menus {
     pub struct MenuContext<'a>(&'a host_hooks::MenuContext);
 
     impl MenuContext<'_> {
+        /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
+        /// dropped for a player whose game doesn't run it (`has_client_code`).
+        pub fn send_to_client(&self, channel: &str, data: &[u8]) {
+            self.0.send_to_client(channel, data);
+        }
+        /// Whether the mod's client code runs in this player's game: they have Weld Client and it hasn't been
+        /// switched off. Without it the mod still works, without its client extras.
+        #[must_use]
+        pub fn has_client_code(&self) -> bool {
+            self.0.has_client_code()
+        }
         /// The player's HUD: the mod's elements (`Registrar::hud`).
         #[must_use]
         pub fn hud(&self) -> super::hud::Hud<'_> {
@@ -658,7 +702,7 @@ pub mod hud {
             }
         )*};
     }
-    sets_hud!(UseContext, MenuContext, KeyContext, BreakEvent, BrokenEvent, PlacedEvent, JoinedEvent);
+    sets_hud!(UseContext, MenuContext, KeyContext, MessageContext, BreakEvent, BrokenEvent, PlacedEvent, JoinedEvent);
 
     /// A player's HUD, from a hook that has one (`ctx.hud()`). Changes are sent when the hook returns; the
     /// wrong setter for an element fails the hook.
@@ -751,6 +795,17 @@ pub mod keys {
     pub struct KeyContext<'a>(&'a host_hooks::KeyContext);
 
     impl KeyContext<'_> {
+        /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
+        /// dropped for a player whose game doesn't run it (`has_client_code`).
+        pub fn send_to_client(&self, channel: &str, data: &[u8]) {
+            self.0.send_to_client(channel, data);
+        }
+        /// Whether the mod's client code runs in this player's game: they have Weld Client and it hasn't been
+        /// switched off. Without it the mod still works, without its client extras.
+        #[must_use]
+        pub fn has_client_code(&self) -> bool {
+            self.0.has_client_code()
+        }
         /// The player's HUD: the mod's elements (`Registrar::hud`).
         #[must_use]
         pub fn hud(&self) -> super::hud::Hud<'_> {
@@ -793,10 +848,89 @@ pub mod keys {
     }
 }
 
+/// Messages from the mod's client part (client.md 8f): `reg.on_client_message(channel, hook)`; answer with
+/// `ctx.send_to_client(..)`.
+pub mod messages {
+    use std::cell::RefCell;
+
+    use super::bindings::weld::api::hooks as host_hooks;
+    use super::hooks::{Pos, World};
+
+    type MessageHook = Box<dyn Fn(&MessageContext<'_>, &[u8]) + Send + Sync>;
+
+    thread_local! {
+        static HOOKS: RefCell<Vec<MessageHook>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn store(hook: impl Fn(&MessageContext<'_>, &[u8]) + Send + Sync + 'static) -> u32 {
+        HOOKS.with_borrow_mut(|v| {
+            v.push(Box::new(hook));
+            u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
+        })
+    }
+
+    /// What `on_client_message` hooks get: the player whose client part sent the message.
+    pub struct MessageContext<'a>(&'a host_hooks::MessageContext);
+
+    impl MessageContext<'_> {
+        /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
+        /// dropped for a player whose game doesn't run it (`has_client_code`).
+        pub fn send_to_client(&self, channel: &str, data: &[u8]) {
+            self.0.send_to_client(channel, data);
+        }
+        /// Whether the mod's client code runs in this player's game: they have Weld Client and it hasn't been
+        /// switched off. Without it the mod still works, without its client extras.
+        #[must_use]
+        pub fn has_client_code(&self) -> bool {
+            self.0.has_client_code()
+        }
+        /// The player's HUD: the mod's elements (`Registrar::hud`).
+        #[must_use]
+        pub fn hud(&self) -> super::hud::Hud<'_> {
+            super::hud::Hud(self.0)
+        }
+        /// The player's name.
+        #[must_use]
+        pub fn player_name(&self) -> String {
+            self.0.player_name()
+        }
+        /// The player's id (a UUID).
+        #[must_use]
+        pub fn player_id(&self) -> String {
+            self.0.player_id()
+        }
+        /// Where the player is.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            super::hooks::pos(self.0.pos())
+        }
+        /// Sends the player a chat message (when the hook returns).
+        pub fn tell_player(&self, message: &str) {
+            self.0.tell_player(message);
+        }
+        /// Gives the player `count` of an item; what doesn't fit drops at their feet.
+        pub fn give(&self, item: &str, count: i32) {
+            self.0.give(item, count);
+        }
+        /// The player's world, to change it (applied when the hook returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn __call_client_message(n: u32, data: &[u8], ctx: &host_hooks::MessageContext) {
+        let ran = HOOKS.with_borrow(|v| v.get(n as usize).map(|h| h(&MessageContext(ctx), data)));
+        ran.unwrap_or_else(|| panic!("the server asked for message hook {n}, which this mod never registered"));
+    }
+}
+
 pub mod prelude {
     pub use super::events::Verdict;
     pub use super::hud::{Anchor, ModHud};
     pub use super::keys::{KeyContext, ModKey};
+    pub use super::messages::MessageContext;
     pub use super::menus::{Fill, MenuContext, ModMenu};
     pub use super::hooks::{Drops, Pos, State, Used};
     pub use super::loot::{Loot, Tier, Tool};
@@ -970,6 +1104,17 @@ pub mod hooks {
     pub struct UseContext<'a>(&'a host::UseContext);
 
     impl UseContext<'_> {
+        /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
+        /// dropped for a player whose game doesn't run it (`has_client_code`).
+        pub fn send_to_client(&self, channel: &str, data: &[u8]) {
+            self.0.send_to_client(channel, data);
+        }
+        /// Whether the mod's client code runs in this player's game: they have Weld Client and it hasn't been
+        /// switched off. Without it the mod still works, without its client extras.
+        #[must_use]
+        pub fn has_client_code(&self) -> bool {
+            self.0.has_client_code()
+        }
         /// The player's HUD: the mod's elements (`Registrar::hud`).
         #[must_use]
         pub fn hud(&self) -> super::hud::Hud<'_> {
@@ -1353,6 +1498,12 @@ impl Registrar {
     /// Starts a key binding, `<mod id>:<name>`, with hooks for when a player presses and releases it.
     pub fn key(&mut self, name: &str) -> keys::KeyBuilder {
         keys::KeyBuilder { inner: host::KeyBuilder::new(name) }
+    }
+
+    /// Runs `hook` for each message the mod's client part (`[client]` in `mod.toml`) sends on `channel`, in
+    /// the sending player's tick. Answer with `ctx.send_to_client(..)`.
+    pub fn on_client_message(&mut self, channel: &str, hook: impl Fn(&messages::MessageContext<'_>, &[u8]) + Send + Sync + 'static) {
+        host::on_client_message(channel, messages::store(hook));
     }
 
     /// Adds the item form of a block (what's held and placed).
@@ -1809,6 +1960,9 @@ macro_rules! export {
             }
             fn call_key(hook: u32, ctx: &$crate::bindings::weld::api::hooks::KeyContext) {
                 $crate::keys::__call_key(hook, ctx)
+            }
+            fn call_client_message(hook: u32, data: ::std::vec::Vec<u8>, ctx: &$crate::bindings::weld::api::hooks::MessageContext) {
+                $crate::messages::__call_client_message(hook, &data, ctx)
             }
         }
         $crate::bindings::__export_world!(__WeldMod with_types_in $crate::bindings);

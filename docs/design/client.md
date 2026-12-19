@@ -1069,6 +1069,37 @@ it matters (a crash is a bug, unlike a "no", which is a choice).
 - Example Gems' client part, for the test: K shows the position from the snapshot (every 5 ticks), the polisher
   a line over its screen. Tested in game (Sjims, 2026-12-19).
 
+### As built: 8f-4, messages
+
+- A `weld:mod` body names the mod by its **id** (a VarInt length and UTF-8, as the channel), not an index: both
+  sides know the ids, and `weld:code_off` already carries one. Read strictly on both sides (`messages.rs`,
+  `ModMessages`): a mod id, a channel of 1 to 64 characters without control characters, the whole body under
+  32,767 bytes.
+- `ctx.send_to_client(..)` and `ctx.has_client_code()` are on every context with a player and a mod: use,
+  screen, key and message hooks, and the broken, placed and joined events (`on_block_break` runs before the
+  break, for every mod, so it has none). A WebAssembly hook's sends go when it returns, as its chat lines; more
+  than 64 in one hook fail it. WIT `weld:api@0.1.12`: those two on each context, `on-client-message`, the
+  `message-context` resource and the `call-client-message` export.
+- `has_client_code` is "has Weld Client, the mod has a client part, and it wasn't switched off". A player who said
+  no isn't on the server (the bundle isn't started). Parts that don't start (code refused at the game's start,
+  or all code off after two abandoned parts) are switched off at the join too: Weld Client sends
+  `weld:code_off` for each.
+- Messages run in the player's tick, with the keys (`tick_keys`), before them.
+- `cabi_realloc` from Java (C10): asked for one buffer per string or list (`(0, 0, 1, len)`), checked to lie in
+  the memory before anything is written; an empty one isn't asked for (pointer 1, the alignment). CodeCheck now
+  checks `cabi_realloc`'s signature (four i32, one i32 back). JUnit: hello.wasm gets an empty message, a 64-emoji
+  channel and the largest body; a guest whose `cabi_realloc` answers 0 or the memory's last bytes is stopped.
+- Messages that arrive between the join and the parts' start (they load meanwhile) wait, at most 256, so a
+  join's `welcome` isn't lost.
+
+### As built: 8f-5, the sparkle
+
+- The Ruby Polisher's screen hook sends `polished` when a ruby is done; the client part plays five sprite frames
+  (`example_gems:sparkle_0` to `_4`, 16 by 16, in the mod's own GUI sprites) over the output slot, two ticks
+  each, out and back: a second. Only while the polisher's screen is open; closing it ends the sparkle. The
+  8f-3/8f-4 test behaviour (coordinates and ping on K, the line over the polisher, `welcome`) is gone. Tested in
+  game 2026-12-20.
+
 ### Build order (8f)
 
 0. ✅ **8f-0** spike (2026-12-19, throwaway, in a scratch folder), settling what the r2 review couldn't on paper:
