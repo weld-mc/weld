@@ -300,6 +300,12 @@ pub struct UseContext<'a> {
 }
 
 impl UseContext<'_> {
+    /// The player's HUD: the mod's elements (`Registrar::hud`).
+    #[must_use]
+    pub fn hud(&self) -> super::hud::Hud<'_> {
+        super::hud::Hud { player: self.player }
+    }
+
     /// The player's name.
     #[must_use]
     pub fn player_name(&self) -> String {

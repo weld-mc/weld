@@ -67,6 +67,12 @@ pub struct BreakEvent<'a> {
 }
 
 impl BreakEvent<'_> {
+    /// The player's HUD: the mod's elements (`Registrar::hud`).
+    #[must_use]
+    pub fn hud(&self) -> super::hud::Hud<'_> {
+        super::hud::Hud { player: self.player }
+    }
+
     /// The player's name.
     #[must_use]
     pub fn player_name(&self) -> String {
@@ -108,6 +114,12 @@ pub struct BrokenEvent<'a> {
 }
 
 impl BrokenEvent<'_> {
+    /// The player's HUD: the mod's elements (`Registrar::hud`).
+    #[must_use]
+    pub fn hud(&self) -> super::hud::Hud<'_> {
+        super::hud::Hud { player: self.player }
+    }
+
     /// The player's name.
     #[must_use]
     pub fn player_name(&self) -> String {
@@ -155,6 +167,12 @@ pub struct PlacedEvent<'a> {
 }
 
 impl PlacedEvent<'_> {
+    /// The player's HUD: the mod's elements (`Registrar::hud`).
+    #[must_use]
+    pub fn hud(&self) -> super::hud::Hud<'_> {
+        super::hud::Hud { player: self.player }
+    }
+
     /// The player's name.
     #[must_use]
     pub fn player_name(&self) -> String {
@@ -194,6 +212,12 @@ pub struct JoinedEvent<'a> {
 }
 
 impl JoinedEvent<'_> {
+    /// The player's HUD: the mod's elements (`Registrar::hud`).
+    #[must_use]
+    pub fn hud(&self) -> super::hud::Hud<'_> {
+        super::hud::Hud { player: self.player }
+    }
+
     /// The player's name.
     #[must_use]
     pub fn player_name(&self) -> String {
@@ -485,6 +509,7 @@ pub fn block_placed<T, E, R>(_item: &T, _event: &E, pos: &BlockPos, ctx: &&GameE
 /// Join: woven `before` the `schedule_domain_restores` call in `Server::finish_prepared_player_join`: the player is
 /// in the world and their inventory sent (events.md: the join message comes too early).
 pub fn player_joined_event<S, T, U, R>(_server: &S, player: &&Arc<Player>, _token: &T, _restores: &U) -> Option<R> {
+    super::hud::resend(player);
     if let Some(events) = events().filter(|e| !e.player_joined.is_empty()) {
         events.player_joined(player, &player.get_world());
     }

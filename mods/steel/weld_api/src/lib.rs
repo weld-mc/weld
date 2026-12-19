@@ -54,6 +54,7 @@ pub mod changes;
 pub mod events;
 pub mod loot_event;
 pub mod hooks;
+pub mod hud;
 pub mod state;
 pub mod load;
 pub mod loot;
@@ -222,6 +223,8 @@ pub struct Registered {
     pub vanilla_menu_types: usize,
     /// The mod screens, in registration order (`Registrar::menu`).
     pub menus: Vec<std::sync::Arc<menus::MenuDef>>,
+    /// The HUD templates, in registration order (`Registrar::hud`); a `weld:hud` payload names one by index.
+    pub huds: Vec<std::sync::Arc<hud::HudDef>>,
 }
 
 /// A mod's creative tab, as Weld Client shows it: the mod's items, in registration order.
@@ -593,6 +596,12 @@ impl<'a> Registrar<'a> {
     /// hooks that run it. Finish with `register()`; open it from a block's `on_used` (`UseContext::open_menu`).
     pub fn menu(&mut self, name: &str) -> menus::MenuBuilder<'_, 'a> {
         menus::MenuBuilder::new(self, name)
+    }
+
+    /// Starts a HUD element, `<mod id>:<name>` (client.md 8d): a bar, a line of text or an icon, placed on the
+    /// screen. A hook with a player sets it for them: `ctx.hud().set(bar, 0.4)`. Weld Client draws it.
+    pub fn hud(&mut self, name: &str) -> hud::HudBuilder<'_, 'a> {
+        hud::HudBuilder::new(self, name)
     }
 
     /// This mod's creative tab. Every mod with items gets one, named after the mod, with its first item on

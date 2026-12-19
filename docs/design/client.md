@@ -577,6 +577,23 @@ ctx.player().hud().hide(note);
 - Kept as alternatives: vanilla's boss bars and action bar (for mods that must work without Weld Client, later);
   client code drawing (8f).
 
+### As built: 8d-1, the HUD on the server
+
+`weld_api/src/hud.rs`. `reg.hud(name).bar(sprite)` / `.text(max_chars)` / `.icon(sprite)`, `.at(Anchor, x, y)`
+(nine anchors, top left by default). Differences from the design:
+- **`ctx.hud()`** on the hooks that have a player (`UseContext`, `MenuContext`, the break, broken, placed and
+  joined events; key hooks in 8d-2), not `ctx.player().hud()`: hooks have no player object.
+- `set(bar, value)` for bars (0 to 1), `set_text(note, text)` for texts (cut to `max_chars`), `show(icon)` for
+  icons, `hide(any)`. Using the wrong one on a template fails the hook, like a wrong slot name.
+- Values are kept per player UUID after they leave (until the server stops), so a relog shows them again (H5);
+  only changes are sent, and nothing goes to a player without Weld Client or for a switched-off mod.
+- `weld:hud`: a VarInt template index (all mods' templates in registration order), then 0 hide, 1 a bar
+  (f32), 2 a text (string), 3 show. Written raw like vanilla's custom payloads.
+- Checked at registration: exactly one kind, a valid name and sprite, text 1 to 256 characters, offsets within
+  4096 pixels. Whether the sprite exists is checked when the bundle is built (8d-3, H4).
+- Tested (`hud/tests.rs`): registration and its errors, the payload bytes, change-only sending and values
+  kept for a relog. Not yet: sending to a real connection (8d-3, with the client).
+
 ### Keys: chosen design (r1, r2)
 
 ```rust

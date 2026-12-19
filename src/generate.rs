@@ -304,6 +304,11 @@ pub mod weld_mod {
         pub use super::super::weld_api::menus::{Fill, MenuBuilder, MenuContext, ModMenu};
     }
 
+    /// HUD elements: their builder, handle, anchors, and a player's HUD (`Registrar::hud`, `ctx.hud()`).
+    pub mod hud {
+        pub use super::super::weld_api::hud::{Anchor, Hud, HudBuilder, ModHud};
+    }
+
     /// Declared drops: the same file the `weld-mod` crate includes (`weld_api/src/loot_model.rs`).
     pub mod loot {
         pub use super::super::weld_api::loot::model::*;
@@ -328,6 +333,7 @@ pub mod weld_mod {
         pub use super::events::Verdict;
         pub use super::hooks::{Drops, Pos, State, Used};
         pub use super::loot::{Loot, Tier, Tool};
+        pub use super::hud::{Anchor, ModHud};
         pub use super::menus::{Fill, MenuContext, ModMenu};
         pub use super::state::ModState;
         pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};

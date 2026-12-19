@@ -234,7 +234,7 @@ impl Layout {
     }
 }
 
-fn valid_name(n: &str) -> bool {
+pub(crate) fn valid_name(n: &str) -> bool {
     !n.is_empty() && n.len() <= 32 && n.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_'))
 }
 
@@ -782,6 +782,12 @@ pub struct MenuContext<'a> {
 }
 
 impl MenuContext<'_> {
+    /// The player's HUD: the mod's elements (`Registrar::hud`).
+    #[must_use]
+    pub fn hud(&self) -> super::hud::Hud<'_> {
+        super::hud::Hud { player: self.player }
+    }
+
     fn index(&self, slot: &str) -> usize {
         self.def.layout.slot(slot).unwrap_or_else(|| panic!("menu {} has no slot \"{slot}\"", self.def.layout.id))
     }
