@@ -209,6 +209,22 @@ call = "tick_ack_block_changes"
 count = 1
 hook = "resend_kept_block_entities"
 
+# Keys (client.md 8d): the waiting presses and releases run in the player's tick.
+[[inject]]
+file = "steel-core/src/player/mod.rs"
+target = "Player::tick_living_entity"
+at = "after"
+call = "tick_ack_block_changes"
+count = 1
+hook = "tick_keys"
+
+# Weld's play-phase payloads (`weld:key`); every other channel goes on to SteelMC.
+[[inject]]
+file = "steel-core/src/player/mod.rs"
+target = "Player::handle_custom_payload"
+at = "head"
+hook = "weld_payload"
+
 # After break: the block is removed (inside `if removed_by_player_break`), its loot comes right after.
 [[inject]]
 file = "steel-core/src/player/game_mode/block_breaking.rs"

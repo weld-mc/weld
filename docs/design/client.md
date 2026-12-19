@@ -594,6 +594,25 @@ ctx.player().hud().hide(note);
 - Tested (`hud/tests.rs`): registration and its errors, the payload bytes, change-only sending and values
   kept for a relog. Not yet: sending to a real connection (8d-3, with the client).
 
+### As built: 8d-2, keys on the server
+
+`weld_api/src/keys.rs`. `reg.key(name).name(..).default_key(..).on_pressed(..).on_released(..).register()`;
+the name defaults to one made from the id (`show_time` is "Show time"), the default key to none
+(`key.keyboard.unknown`). Key hooks get a `KeyContext` (player name and id, position, `tell_player`, `give`,
+`world()`, `hud()`).
+- Default key names are checked at registration against vanilla's names (K5), and again by Weld Client.
+- `weld:key` is a VarInt key index (all mods' keys in registration order) and a byte, 1 pressed or 0 released,
+  read strictly (K2). The `head` hook on `Player::handle_custom_payload` takes only `weld:` channels, and drops
+  them from players without Weld Client (K3).
+- **Coalescing, refined:** each key keeps a short queue (up to 4) of changes; an unchanged state is ignored
+  (K7), one change per key runs each tick (K1), and when the queue is full the newest state still wins, so a
+  release is never lost (K6). Unlike "latest state only", a tap that arrives in one bunch still runs as a press
+  and then a release.
+- A dead player's events are dropped and their held keys released in the tick; leaving releases held keys
+  (their `on_released` runs) before the player is forgotten.
+- Tested (`keys/tests.rs`): registration and its errors, key names, the payload, the queue and the tick's
+  changes. Not yet: real presses (8d-3 and 8d-5).
+
 ### Keys: chosen design (r1, r2)
 
 ```rust

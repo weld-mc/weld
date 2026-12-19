@@ -309,6 +309,11 @@ pub mod weld_mod {
         pub use super::super::weld_api::hud::{Anchor, Hud, HudBuilder, ModHud};
     }
 
+    /// Keys: their builder, handle and what their hooks get (`Registrar::key`).
+    pub mod keys {
+        pub use super::super::weld_api::keys::{KeyBuilder, KeyContext, ModKey};
+    }
+
     /// Declared drops: the same file the `weld-mod` crate includes (`weld_api/src/loot_model.rs`).
     pub mod loot {
         pub use super::super::weld_api::loot::model::*;
@@ -334,6 +339,7 @@ pub mod weld_mod {
         pub use super::hooks::{Drops, Pos, State, Used};
         pub use super::loot::{Loot, Tier, Tool};
         pub use super::hud::{Anchor, ModHud};
+        pub use super::keys::{KeyContext, ModKey};
         pub use super::menus::{Fill, MenuContext, ModMenu};
         pub use super::state::ModState;
         pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};

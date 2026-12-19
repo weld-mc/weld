@@ -45,16 +45,16 @@ pub enum Verdict {
 
 /// The player an event is about.
 #[derive(Clone, Copy)]
-struct Who<'a>(&'a Player);
+pub(crate) struct Who<'a>(pub(crate) &'a Player);
 
 impl Who<'_> {
-    fn name(self) -> String {
+    pub(crate) fn name(self) -> String {
         self.0.gameprofile.name().to_owned()
     }
-    fn id(self) -> String {
+    pub(crate) fn id(self) -> String {
         self.0.gameprofile.id().to_string()
     }
-    fn tell(self, message: &str) {
+    pub(crate) fn tell(self, message: &str) {
         self.0.send_packet(CSystemChat { content: TextComponent::plain(message.to_owned()), overlay: false });
     }
 }
@@ -519,6 +519,7 @@ pub fn player_joined_event<S, T, U, R>(_server: &S, player: &&Arc<Player>, _toke
 /// Leave: woven at the head of `Server::broadcast_player_leave_message`.
 pub fn player_left_event<S>(_server: &S, player: &mut &Player) -> Option<()> {
     super::menus::forget_player(player.gameprofile.id());
+    super::keys::forget_player(player);
     if let Some(events) = events().filter(|e| !e.player_left.is_empty()) {
         events.player_left(player, &player.get_world());
     }

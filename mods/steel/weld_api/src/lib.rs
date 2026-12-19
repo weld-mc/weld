@@ -55,6 +55,7 @@ pub mod events;
 pub mod loot_event;
 pub mod hooks;
 pub mod hud;
+pub mod keys;
 pub mod state;
 pub mod load;
 pub mod loot;
@@ -82,6 +83,7 @@ pub use hooks::flush_random_ticks;
 pub use changes::{changed_defaults, wrap_changed_behavior};
 pub use loot_event::loot_generated;
 pub use menus::{forget_player, mark_with_client, menu_removed};
+pub use keys::{tick_keys, weld_payload};
 pub use events::{block_break, block_broken, block_placed, player_joined_event, player_left_event, resend_kept_block_entities};
 pub use writes::{set_block_ended, set_block_if_unchanged_started, set_block_started};
 
@@ -225,6 +227,8 @@ pub struct Registered {
     pub menus: Vec<std::sync::Arc<menus::MenuDef>>,
     /// The HUD templates, in registration order (`Registrar::hud`); a `weld:hud` payload names one by index.
     pub huds: Vec<std::sync::Arc<hud::HudDef>>,
+    /// The keys, in registration order (`Registrar::key`); a `weld:key` payload names one by index.
+    pub keys: Vec<std::sync::Arc<keys::KeyDef>>,
 }
 
 /// A mod's creative tab, as Weld Client shows it: the mod's items, in registration order.
@@ -602,6 +606,12 @@ impl<'a> Registrar<'a> {
     /// screen. A hook with a player sets it for them: `ctx.hud().set(bar, 0.4)`. Weld Client draws it.
     pub fn hud(&mut self, name: &str) -> hud::HudBuilder<'_, 'a> {
         hud::HudBuilder::new(self, name)
+    }
+
+    /// Starts a key binding, `<mod id>:<name>` (client.md 8d): shown in the Controls screen under the mod's
+    /// name, with hooks for when a player presses and releases it. Weld Client sends the presses.
+    pub fn key(&mut self, name: &str) -> keys::KeyBuilder<'_, 'a> {
+        keys::KeyBuilder::new(self, name)
     }
 
     /// This mod's creative tab. Every mod with items gets one, named after the mod, with its first item on
