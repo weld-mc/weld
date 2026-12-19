@@ -106,6 +106,11 @@ pub fn build(registered: &Registered, patches: &Patches, assets: &[(&str, &[u8])
     for (namespace, lang) in missing_names(registered, &files) {
         files.insert(format!("assets/{namespace}/lang/en_us.json"), lang.into_bytes());
     }
+    // The keys' and their categories' names (Weld Client's `Keys`): a language file of its own, which the
+    // game merges with every other.
+    if !registered.keys.is_empty() {
+        files.insert("assets/weld/lang/en_us.json".into(), key_names(registered).into_bytes());
+    }
     let bytes = zip_stored(&files);
     let sha256 = Sha256::digest(&bytes).into();
     Bundle { bytes, sha256, format: registered.bundle_format() }
@@ -175,6 +180,15 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
         let _ = writeln!(out, "  \"vanilla_menu_types\": {},", registered.vanilla_menu_types);
         let _ = writeln!(out, "  \"menus\": {},", serde_json::Value::Array(menus));
     }
+    // Format 6: the HUD templates and keys, each list in the order its payloads number them.
+    if !registered.huds.is_empty() {
+        let huds: Vec<serde_json::Value> = registered.huds.iter().map(|h| hud_json(&h.layout)).collect();
+        let _ = writeln!(out, "  \"hud\": {},", serde_json::Value::Array(huds));
+    }
+    if !registered.keys.is_empty() {
+        let keys: Vec<serde_json::Value> = registered.keys.iter().map(|k| key_json(registered, k)).collect();
+        let _ = writeln!(out, "  \"keys\": {},", serde_json::Value::Array(keys));
+    }
     let _ = writeln!(out, "  \"entries\": [");
     for (i, e) in registered.client.iter().enumerate() {
         let kind = match e.kind {
@@ -238,6 +252,74 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
     }
     let _ = writeln!(out, "}}");
     out
+}
+
+/// A HUD template as Weld Client reads it (`ContentList.Hud`).
+fn hud_json(l: &super::hud::HudLayout) -> serde_json::Value {
+    use super::hud::HudKind;
+    let mut h = serde_json::json!({ "id": l.id.to_string(), "anchor": l.anchor.name(), "x": l.x, "y": l.y });
+    match &l.kind {
+        HudKind::Bar { sprite } => {
+            h["kind"] = "bar".into();
+            h["sprite"] = sprite.to_string().into();
+        }
+        HudKind::Text { max_chars } => {
+            h["kind"] = "text".into();
+            h["max_chars"] = (*max_chars).into();
+        }
+        HudKind::Icon { sprite } => {
+            h["kind"] = "icon".into();
+            h["sprite"] = sprite.to_string().into();
+        }
+    }
+    h
+}
+
+/// A key as Weld Client reads it (`ContentList.Key`): its category is named after its mod, as its creative
+/// tab is (else the raw translation key shows).
+fn key_json(registered: &Registered, k: &super::keys::KeyDef) -> serde_json::Value {
+    let owner = k.owner.id();
+    let category = registered.tabs.iter().find(|t| t.owner == owner).map_or_else(|| super::title_case(owner), |t| t.name.clone());
+    serde_json::json!({ "id": k.id.to_string(), "name": k.name, "default": k.default, "category": category })
+}
+
+/// `key.<mod>.<name>` for each key, `key.category.weld_client.<mod>` for each mod's category.
+fn key_names(registered: &Registered) -> String {
+    let mut names = serde_json::Map::new();
+    for k in &registered.keys {
+        let json = key_json(registered, k);
+        names.insert(format!("key.{}.{}", k.id.namespace, k.id.path), json["name"].clone());
+        names.insert(format!("key.category.weld_client.{}", k.id.namespace), json["category"].clone());
+    }
+    serde_json::to_string_pretty(&serde_json::Value::Object(names)).unwrap_or_default()
+}
+
+/// The HUD sprites a mod names in its own namespace but doesn't ship (bug H4): each would draw as a
+/// missing-texture square. Vanilla's (`minecraft:`) aren't checked.
+#[must_use]
+pub fn missing_sprites(registered: &Registered, assets: &[&str]) -> Vec<String> {
+    use super::hud::HudKind;
+    registered
+        .huds
+        .iter()
+        .filter_map(|h| match &h.layout.kind {
+            HudKind::Bar { sprite } | HudKind::Icon { sprite } if sprite.namespace != "minecraft" => {
+                let path = format!("assets/{}/textures/gui/sprites/{}.png", sprite.namespace, sprite.path);
+                (!assets.contains(&path.as_str())).then(|| format!("hud \"{}\": its sprite {sprite} has no {path}", h.layout.id))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every asset path the bundle will hold: the woven mods' and each package's.
+#[must_use]
+pub fn asset_paths(registered: &Registered) -> Vec<&str> {
+    let mut paths: Vec<&str> = ASSETS.iter().map(|(p, _)| *p).collect();
+    for p in &registered.packages {
+        paths.extend(p.assets.iter().map(|(path, _)| path.as_str()));
+    }
+    paths
 }
 
 /// A mod screen's layout as Weld Client reads it (`ContentList.Menu`): positions are where items are drawn.
@@ -541,6 +623,39 @@ mod tests {
         assert_eq!(m["buttons"][0]["label"], "Polish");
         let plain: serde_json::Value = serde_json::from_slice(&read_zip(&build(&registered(), &Patches::new(), &[]).bytes)["weld/content.json"]).unwrap();
         assert!(plain.get("menus").is_none() && plain.get("vanilla_menu_types").is_none(), "older formats unchanged");
+    }
+
+    /// Format 6 (client.md 8d): HUD templates and keys, in payload order; sprites a mod doesn't ship are
+    /// caught at start (H4).
+    #[test]
+    fn huds_and_keys_are_written_and_raise_the_format() {
+        use crate::mods::weld_api::hud::Anchor;
+        let mut registry = steel_registry::Registry::new_vanilla();
+        let mut reg = crate::mods::weld_api::Registrar::new(&mut registry);
+        reg.owner = "gems";
+        let _ = reg.hud("polish_bar").bar("gems:hud/polish_bar").at(Anchor::TopCenter, 0, 20).register();
+        let _ = reg.hud("note").text(64).at(Anchor::BottomCenter, 0, -60).register();
+        let _ = reg.hud("heart").icon("minecraft:hud/heart/full").register();
+        let _ = reg.key("show_time").name("Show polishing time").default_key("key.keyboard.k").register();
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let mut r = registered();
+        r.huds = std::mem::take(&mut reg.out.huds);
+        r.keys = std::mem::take(&mut reg.out.keys);
+        let b = build(&r, &Patches::new(), &[]);
+        let c: serde_json::Value = serde_json::from_slice(&read_zip(&b.bytes)["weld/content.json"]).unwrap();
+        assert_eq!((c["bundle_format"].as_u64(), b.format), (Some(6), 6));
+        assert_eq!(c["hud"][0], serde_json::json!({ "id": "gems:polish_bar", "kind": "bar", "sprite": "gems:hud/polish_bar", "anchor": "top_center", "x": 0, "y": 20 }));
+        assert_eq!(c["hud"][1], serde_json::json!({ "id": "gems:note", "kind": "text", "max_chars": 64, "anchor": "bottom_center", "x": 0, "y": -60 }));
+        assert_eq!(c["hud"][2]["anchor"], "top_left");
+        assert_eq!(c["keys"], serde_json::json!([{ "id": "gems:show_time", "name": "Show polishing time", "default": "key.keyboard.k", "category": "Gems" }]));
+        let lang: serde_json::Value = serde_json::from_slice(&read_zip(&b.bytes)["assets/weld/lang/en_us.json"]).unwrap();
+        assert_eq!(lang, serde_json::json!({ "key.gems.show_time": "Show polishing time", "key.category.weld_client.gems": "Gems" }));
+
+        let missing = missing_sprites(&r, &[]);
+        assert_eq!(missing, ["hud \"gems:polish_bar\": its sprite gems:hud/polish_bar has no assets/gems/textures/gui/sprites/hud/polish_bar.png"], "vanilla's sprites aren't checked");
+        assert!(missing_sprites(&r, &["assets/gems/textures/gui/sprites/hud/polish_bar.png"]).is_empty());
+        let plain: serde_json::Value = serde_json::from_slice(&read_zip(&build(&registered(), &Patches::new(), &[]).bytes)["weld/content.json"]).unwrap();
+        assert!(plain.get("hud").is_none() && plain.get("keys").is_none(), "older formats unchanged");
     }
 
     /// Format 4 (client.md 8b): each mod's creative tab; without tabs the content list is as before.

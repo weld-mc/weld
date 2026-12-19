@@ -270,6 +270,7 @@ impl Registered {
             self.client.iter().any(|e| e.light.is_some() || !e.components.is_empty()),
             !self.tabs.is_empty(),
             !self.menus.is_empty(),
+            !self.huds.is_empty() || !self.keys.is_empty(),
         )
     }
 
@@ -1088,7 +1089,7 @@ impl ItemBuilder<'_, '_> {
 }
 
 /// "ruby_ore" → "Ruby Ore".
-fn title_case(name: &str) -> String {
+pub(crate) fn title_case(name: &str) -> String {
     let last = name.rsplit('/').next().unwrap_or(name);
     last.split(['_', '-', '.'])
         .filter(|w| !w.is_empty())
@@ -1275,6 +1276,10 @@ pub fn start_check(
     let outcome = outcome.and_then(|()| match bundle::patches() {
         Some(Err(why)) => Err(format!("Weld: the content bundle can't be built: {why}")),
         _ => Ok(()),
+    });
+    let outcome = outcome.and_then(|()| {
+        let missing = registered().map(|r| bundle::missing_sprites(r, &bundle::asset_paths(r))).unwrap_or_default();
+        if missing.is_empty() { Ok(()) } else { Err(format!("Weld: the content bundle can't be built: {}", missing.join("; "))) }
     });
     match outcome {
         Ok(()) => log::info!("[Weld API] start check passed ({})", root.join(content::FILE).display()),
