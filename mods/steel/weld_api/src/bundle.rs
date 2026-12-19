@@ -169,6 +169,12 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
     let _ = writeln!(out, "  \"vanilla_blocks\": {},", registered.vanilla_blocks);
     let _ = writeln!(out, "  \"vanilla_states\": {},", registered.vanilla_states);
     let _ = writeln!(out, "  \"vanilla_items\": {},", registered.vanilla_items);
+    // Format 5: the mod screens, and vanilla's menu type count their ids follow (bug M1).
+    if !registered.menus.is_empty() {
+        let menus: Vec<serde_json::Value> = registered.menus.iter().map(|m| menu_json(&m.layout)).collect();
+        let _ = writeln!(out, "  \"vanilla_menu_types\": {},", registered.vanilla_menu_types);
+        let _ = writeln!(out, "  \"menus\": {},", serde_json::Value::Array(menus));
+    }
     let _ = writeln!(out, "  \"entries\": [");
     for (i, e) in registered.client.iter().enumerate() {
         let kind = match e.kind {
@@ -232,6 +238,61 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
     }
     let _ = writeln!(out, "}}");
     out
+}
+
+/// A mod screen's layout as Weld Client reads it (`ContentList.Menu`): positions are where items are drawn.
+fn menu_json(l: &super::menus::Layout) -> serde_json::Value {
+    use super::menus::{Accepts, Fill, Towards};
+    let slots: Vec<_> = l
+        .slots
+        .iter()
+        .map(|s| {
+            let (accepts, id) = match &s.accepts {
+                Accepts::Anything => ("any", None),
+                Accepts::Nothing => ("nothing", None),
+                Accepts::Item(id) => ("item", Some(id.to_string())),
+                Accepts::Tag(t) => ("tag", Some(t.to_string())),
+            };
+            serde_json::json!({ "name": s.name, "x": s.x, "y": s.y, "accepts": accepts, "accepts_id": id })
+        })
+        .collect();
+    let routes: Vec<_> = l
+        .routes
+        .iter()
+        .map(|r| serde_json::json!({ "from": r.from, "to": r.to, "fill": if r.fill == Fill::Forward { "forward" } else { "backward" } }))
+        .collect();
+    let progress: Vec<_> = l
+        .progress
+        .iter()
+        .map(|p| {
+            let towards = match p.towards {
+                Towards::Right => "right",
+                Towards::Left => "left",
+                Towards::Up => "up",
+                Towards::Down => "down",
+            };
+            serde_json::json!({ "name": p.name, "x": p.x, "y": p.y, "width": p.width, "height": p.height,
+                "sprite": p.sprite.to_string(), "max": p.max, "towards": towards })
+        })
+        .collect();
+    let buttons: Vec<_> = l
+        .buttons
+        .iter()
+        .map(|b| serde_json::json!({ "name": b.name, "x": b.x, "y": b.y, "width": b.width, "height": b.height, "label": b.label }))
+        .collect();
+    serde_json::json!({
+        "id": l.id.to_string(),
+        "width": l.width,
+        "height": l.height,
+        "background": l.background.as_ref().map(ToString::to_string),
+        "title": [l.title.0, l.title.1],
+        "slots": slots,
+        "player_inventory": l.player_inventory.map(|(x, y)| [x, y]),
+        "routes": routes,
+        "fallback": l.fallback,
+        "progress": progress,
+        "buttons": buttons,
+    })
 }
 
 /// A number as JSON (which has no infinity or NaN; no block setting is either).
@@ -432,6 +493,54 @@ mod tests {
         assert!(content["entries"][1].get("block").is_none(), "items have no block settings");
         let pack: serde_json::Value = serde_json::from_slice(&files["pack.mcmeta"]).unwrap();
         assert!(pack["pack"]["min_format"][0].as_u64().unwrap() > 0);
+    }
+
+    /// Format 5 (client.md 8c): each mod screen's layout, and vanilla's menu type count (bug M1).
+    #[test]
+    fn menus_are_written_and_raise_the_format() {
+        use crate::mods::weld_api::menus::Fill;
+        let mut registry = steel_registry::Registry::new_vanilla();
+        let mut reg = crate::mods::weld_api::Registrar::new(&mut registry);
+        reg.owner = "gems";
+        let _ = reg
+            .menu("polisher")
+            .background("gems:textures/gui/polisher.png")
+            .slot("input", 56, 35)
+            .accepts_tag("minecraft:coals")
+            .slot("output", 116, 35)
+            .take_only()
+            .player_inventory(8, 84)
+            .shift_click_any("player", &["input"], Fill::Forward)
+            .shift_click("output", "player", Fill::Backward)
+            .inventory_hotbar_fallback()
+            .progress("progress", 79, 34, 24, 17, "minecraft:container/furnace/burn_progress")
+            .max(60)
+            .towards_up()
+            .button("polish", 52, 60, 72, 20)
+            .label("Polish")
+            .register();
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let mut r = registered();
+        r.vanilla_menu_types = reg.out.vanilla_menu_types;
+        r.menus = std::mem::take(&mut reg.out.menus);
+        let b = build(&r, &Patches::new(), &[]);
+        let c: serde_json::Value = serde_json::from_slice(&read_zip(&b.bytes)["weld/content.json"]).unwrap();
+        assert_eq!((c["bundle_format"].as_u64(), b.format), (Some(5), 5));
+        assert_eq!(c["vanilla_menu_types"].as_u64(), Some(r.vanilla_menu_types as u64));
+        assert!(r.vanilla_menu_types > 20, "vanilla has its 25 or so menu types");
+        let m = &c["menus"][0];
+        assert_eq!(m["id"], "gems:polisher");
+        assert_eq!((m["width"].as_u64(), m["height"].as_u64()), (Some(176), Some(166)));
+        assert_eq!(m["slots"][0], serde_json::json!({ "name": "input", "x": 56, "y": 35, "accepts": "tag", "accepts_id": "minecraft:coals" }));
+        assert_eq!(m["slots"][1]["accepts"], "nothing");
+        assert_eq!(m["player_inventory"], serde_json::json!([8, 84]));
+        assert_eq!(m["routes"][0], serde_json::json!({ "from": "player", "to": ["input"], "fill": "forward" }));
+        assert_eq!(m["fallback"], true);
+        assert_eq!(m["progress"][0]["towards"], "up");
+        assert_eq!(m["progress"][0]["max"], 60);
+        assert_eq!(m["buttons"][0]["label"], "Polish");
+        let plain: serde_json::Value = serde_json::from_slice(&read_zip(&build(&registered(), &Patches::new(), &[]).bytes)["weld/content.json"]).unwrap();
+        assert!(plain.get("menus").is_none() && plain.get("vanilla_menu_types").is_none(), "older formats unchanged");
     }
 
     /// Format 4 (client.md 8b): each mod's creative tab; without tabs the content list is as before.

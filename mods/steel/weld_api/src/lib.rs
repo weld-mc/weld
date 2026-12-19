@@ -262,6 +262,7 @@ impl Registered {
         settings::bundle_format(
             self.client.iter().any(|e| e.light.is_some() || !e.components.is_empty()),
             !self.tabs.is_empty(),
+            !self.menus.is_empty(),
         )
     }
 

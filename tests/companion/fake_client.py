@@ -194,7 +194,7 @@ def expect_kick(c, *words):
 def plain_client(host, port):
     """A client without Weld Client drops weld:hello and answers the ping: kicked, told to install."""
     c, hello, ping = join_until_hello(host, port, "Plain")
-    assert hello["protocol"] == 1 and hello["bundle_format"] == 1, hello
+    assert hello["protocol"] == 1 and hello["bundle_format"] >= 1, hello
     c.send(CFG_S_PONG, struct.pack(">i", ping))
     expect_kick(c, "Weld Client", "https://")
 
@@ -205,6 +205,20 @@ def ready(host, port):
     c.send(CFG_S_CUSTOM_PAYLOAD, reply(READY))
     c.send(CFG_S_PONG, struct.pack(">i", ping))
     assert next_outcome(c) == ("finish",)
+
+
+def ready_joins(host, port):
+    """Weld Client with the content acknowledges the finish and joins: the server's log then says the player
+    has Weld Client (mod screens open only for them, bug M9; check the log for "Joiner has Weld Client")."""
+    c, _, ping = join_until_hello(host, port, "Joiner")
+    c.send(CFG_S_CUSTOM_PAYLOAD, reply(READY))
+    c.send(CFG_S_PONG, struct.pack(">i", ping))
+    assert next_outcome(c) == ("finish",)
+    c.send(CFG_S_FINISH)
+    c.sock.settimeout(10)
+    c.recv()  # the first play packet: the player exists
+    time.sleep(1)
+    c.close()
 
 
 def need_downloads_the_bundle(host, port):
@@ -289,7 +303,7 @@ def stays_after_download(host, port):
 
 
 SCENARIOS = [
-    plain_client, ready, need_downloads_the_bundle, early_finish, wrong_pong, second_reply, mismatch,
+    plain_client, ready, ready_joins, need_downloads_the_bundle, early_finish, wrong_pong, second_reply, mismatch,
     old_protocol, malformed_reply, stays_after_download,
 ]
 

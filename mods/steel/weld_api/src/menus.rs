@@ -37,9 +37,11 @@ use super::hooks::{Held, Hook, Limits, ModRef, Pos, World};
 
 /// Button presses waiting in one menu; more are dropped (bug P1).
 pub const MAX_PENDING: usize = 8;
-/// A slot as the client draws it: 18 by 18 pixels from its position (16 for the item, 1 of border around).
+/// A slot as the client draws it: 18 by 18 pixels, from 1 above and left of its position (positions are
+/// where the item is drawn, as in vanilla's menus: the furnace's input is at 56, 17).
 const SLOT_SIZE: i32 = 18;
-/// The player's inventory as the client draws it: 9 by 4 slots, the hotbar 4 pixels below the rest.
+/// The player's inventory as the client draws it: 9 by 4 slots, the hotbar 4 pixels below the rest
+/// (vanilla's `addStandardInventorySlots`).
 const INVENTORY_SIZE: (i32, i32) = (9 * SLOT_SIZE, 4 * SLOT_SIZE + 4);
 /// A screen larger than this is refused (vanilla's largest, the creative inventory, is 195 by 136).
 const MAX_SIZE: i32 = 256;
@@ -123,7 +125,7 @@ pub struct Layout {
     pub background: Option<Identifier>,
     pub title: (i32, i32),
     pub slots: Vec<SlotLayout>,
-    /// Where the player's inventory is drawn (its top-left slot), if the screen shows it.
+    /// Where the player's inventory is drawn (its first item), if the screen shows it.
     pub player_inventory: Option<(i32, i32)>,
     pub routes: Vec<RouteLayout>,
     /// Shift-clicks between the inventory and the hotbar when no route takes the items.
@@ -166,7 +168,7 @@ impl Layout {
         let mut squares: Vec<(String, i32, i32, i32, i32)> = Vec::new();
         for s in &self.slots {
             name(&s.name, &mut out);
-            if !inside(s.x, s.y, SLOT_SIZE, SLOT_SIZE) {
+            if !inside(s.x - 1, s.y - 1, SLOT_SIZE, SLOT_SIZE) {
                 out.push(format!("slot \"{}\" is outside the screen", s.name));
             }
             match &s.accepts {
@@ -174,13 +176,13 @@ impl Layout {
                 Accepts::Tag(t) if !registry.items.tag_keys().any(|k| k == t) => out.push(format!("slot \"{}\": item tag \"{t}\" doesn't exist", s.name)),
                 _ => {}
             }
-            squares.push((format!("slot \"{}\"", s.name), s.x, s.y, SLOT_SIZE, SLOT_SIZE));
+            squares.push((format!("slot \"{}\"", s.name), s.x - 1, s.y - 1, SLOT_SIZE, SLOT_SIZE));
         }
         if let Some((x, y)) = self.player_inventory {
-            if !inside(x, y, INVENTORY_SIZE.0, INVENTORY_SIZE.1) {
+            if !inside(x - 1, y - 1, INVENTORY_SIZE.0, INVENTORY_SIZE.1) {
                 out.push("the player's inventory is outside the screen".to_owned());
             }
-            squares.push(("the player's inventory".to_owned(), x, y, INVENTORY_SIZE.0, INVENTORY_SIZE.1));
+            squares.push(("the player's inventory".to_owned(), x - 1, y - 1, INVENTORY_SIZE.0, INVENTORY_SIZE.1));
         }
         for (i, a) in squares.iter().enumerate() {
             for b in &squares[i + 1..] {
@@ -339,7 +341,8 @@ impl<'r, 'a> MenuBuilder<'r, 'a> {
         self
     }
 
-    /// A slot, its top-left corner at `x`, `y`. It takes anything until `accepts` or `take_only` say otherwise.
+    /// A slot, its item drawn at `x`, `y` (as vanilla's menus give positions: the 18-pixel square starts one
+    /// pixel up and left). It takes anything until `accepts` or `take_only` say otherwise.
     pub fn slot(mut self, name: &str, x: i32, y: i32) -> Self {
         self.layout.slots.push(SlotLayout { name: name.to_owned(), x, y, accepts: Accepts::Anything });
         self.last = Last::Slot;
@@ -388,7 +391,8 @@ impl<'r, 'a> MenuBuilder<'r, 'a> {
         self
     }
 
-    /// The player's inventory, its top-left slot at `x`, `y` (the hotbar 4 pixels below the rest, as vanilla).
+    /// The player's inventory, its first item at `x`, `y` (vanilla's screens use 8, 84; the hotbar is 4 pixels
+    /// below the rest).
     /// Shift-click routes call it "player".
     pub fn player_inventory(mut self, x: i32, y: i32) -> Self {
         self.layout.player_inventory = Some((x, y));

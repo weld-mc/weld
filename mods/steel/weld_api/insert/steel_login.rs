@@ -186,6 +186,7 @@ async fn on_pong(c: &JavaTcpClient, state: State, id: Option<i32>) -> Connection
 /// so mod screens may be shown to them (`menus::has_client`, bug M9).
 pub fn player_made<R>(c: &JavaTcpClient, player: &std::sync::Arc<steel_core::player::Player>) -> Option<R> {
     if matches!(c.weld_handshake.get(), State::Done { .. }) {
+        log::info!("{} has Weld Client: mod screens can open for them", player.gameprofile.name());
         steel_core::mods::weld_api::mark_with_client(player.gameprofile.id());
     }
     None

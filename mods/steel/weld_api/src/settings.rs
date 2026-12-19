@@ -173,9 +173,9 @@ impl Light {
 
 /// The bundle format a server sends (design, client.md "Bundle formats"): the floor of its Minecraft
 /// version, raised to the newest feature its content uses: 3 for item settings and light (8a), 4 for
-/// creative tabs (8b).
+/// creative tabs (8b), 5 for mod screens (8c).
 #[must_use]
-pub fn bundle_format(uses_settings: bool, uses_tabs: bool) -> u32 {
+pub fn bundle_format(uses_settings: bool, uses_tabs: bool, uses_menus: bool) -> u32 {
     const FLOOR: u32 = 2; // 26.3's: the format Weld Client 0.1.x's line started at
     let mut format = FLOOR;
     if uses_settings {
@@ -183,6 +183,9 @@ pub fn bundle_format(uses_settings: bool, uses_tabs: bool) -> u32 {
     }
     if uses_tabs {
         format = format.max(4);
+    }
+    if uses_menus {
+        format = format.max(5);
     }
     format
 }

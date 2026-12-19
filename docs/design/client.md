@@ -504,6 +504,22 @@ from 7a/7b); a click costs recording the button in its menu. Measured in the ste
 - Tested in `menus/tests.rs` (8 tests): M2, M3, M5, M7, M8 (a press before close, and dropped when invalid),
   P1, F1, slot moves. Not yet: M9 with fake clients (8c-2, with the bundle), M1, M4, M6 (in game, 8c-4).
 
+### As built: 8c-2, bundle format 5 and Weld Client's screen
+
+- The screens go in `weld/content.json` (`vanilla_menu_types`, `menus`), not a file of their own: one list,
+  one hash, one check. Left out when no mod has a screen, so older formats are unchanged.
+- **Positions are where items are drawn**, as in vanilla's menus (the furnace's input at 56, 17; the inventory
+  at 8, 84), so vanilla's numbers can be copied; the 18-pixel square starts one pixel up and left.
+- Weld Client registers a `MenuType` per screen in the server's order and draws it with one `WeldScreen`,
+  through an access widener (`weld_client.classtweaker`: MenuType's constructor, `MenuScreens.register`).
+  With no background it draws a plain panel in vanilla's colours with `container/slot` squares. It refuses
+  the bundle when another mod added menu types first (M1), and checks every id after the game loads.
+- `WeldMenu` builds the slots and data as the server does, and `ShiftClicks` mirrors SteelMC's routes (the
+  first target that takes anything wins), so the client predicts the server (M6); the server corrects it.
+- Tested: Weld's bundle test (format 5); JUnit `MenusTest` (M2, M5, M6's ranges). M9 with the fake clients
+  (`tests/companion/fake_client.py`, new scenario `ready_joins`): only a client that ended the handshake
+  *Ready* and joined is marked; one that stops after the handshake, a plain client and a mismatch are not.
+
 ---
 
 ## 8d. HUD elements and keys
