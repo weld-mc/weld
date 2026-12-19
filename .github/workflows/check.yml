@@ -25,6 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Mods' client parts (step 8f) are built for this target, in the tests and by the weave.
+      - run: rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
       - run: cargo clippy --all-targets -- -D warnings
@@ -85,6 +87,7 @@ jobs:
           key: upstream-${{ steps.mode.outputs.rev }}-${{ hashFiles('check/steel/**') }}-${{ github.run_id }}
           restore-keys: upstream-${{ steps.mode.outputs.rev }}-${{ hashFiles('check/steel/**') }}-
 
+      - run: rustup target add wasm32-unknown-unknown
       - run: cargo build --release
       - run: ./target/release/weld steel fetch
       - name: weld steel check ${{ steps.mode.outputs.flags }}

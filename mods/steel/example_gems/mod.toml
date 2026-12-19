@@ -8,3 +8,8 @@ register = true
 requires = ["weld_api"]
 mode = "api"
 weld_api = "0.1"
+
+# Its client part (step 8f): code that runs in players' games, in Weld Client, once they say it may.
+[client]
+crate = "client"
+source = "https://github.com/weld-mc/weld/tree/main/mods/steel/example_gems"

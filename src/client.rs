@@ -25,7 +25,8 @@ pub struct Built {
 /// Checks `[client]` itself: a crate folder inside the mod's, and an `https://` source link.
 pub fn check_part(id: &str, part: &ClientPart) -> Result<()> {
     let krate = Path::new(&part.krate);
-    if part.krate.is_empty() || krate.components().any(|c| !matches!(c, Component::Normal(_))) {
+    // `:` and `\` too, so `C:/x` is refused on every system, not only where it's a drive.
+    if part.krate.is_empty() || part.krate.contains([':', '\\']) || krate.components().any(|c| !matches!(c, Component::Normal(_))) {
         bail!("mod `{id}`: [client] crate = {:?} must be a folder inside the mod's (like \"client\")", part.krate);
     }
     if let Some(source) = &part.source
