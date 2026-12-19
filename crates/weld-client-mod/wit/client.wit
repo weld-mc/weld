@@ -1,0 +1,87 @@
+/// A Weld mod's client part (design: docs/design/client.md, 8f): code that runs in the player's game, in Weld
+/// Client, with nothing but these imports (no WASI: no files, network or system access).
+///
+/// Built for `wasm32-unknown-unknown` as a core module. Weld Client reads it through wit-bindgen's core output
+/// (8e: option d), so the types stay simple: records of numbers, strings and lists, one variant.
+package weld:client@0.1.0;
+
+/// What Weld Client offers a client part.
+interface host {
+    /// The player, as the game saw them at the last client tick. Numbers only: no string goes into the guest
+    /// from an import.
+    record player-state {
+        x: f64,
+        y: f64,
+        z: f64,
+        yaw: f32,
+        pitch: f32,
+        health: f32,
+        max-health: f32,
+        food: u32,
+        /// The held item's registry number (the same on client and server; see `item-number`), 0 for air.
+        held-item: u32,
+        held-count: u32,
+        /// The hotbar slot, 0 to 8.
+        selected-slot: u32,
+        /// The world's game time, in ticks.
+        game-time: u64,
+    }
+
+    /// Where a HUD group sits (as 8d's HUD elements).
+    enum anchor {
+        top-left, top-center, top-right,
+        center-left, center, center-right,
+        bottom-left, bottom-center, bottom-right,
+    }
+
+    /// A filled rectangle, in ARGB.
+    record rect { x: s32, y: s32, w: s32, h: s32, argb: u32 }
+    /// A GUI sprite (`example_gems:hud/sparkle`, or vanilla's), stretched to w × h.
+    record sprite { id: string, x: s32, y: s32, w: s32, h: s32 }
+    /// A line of text, in ARGB, with the game's shadow.
+    record text { x: s32, y: s32, argb: u32, text: string }
+    /// An item's icon (`minecraft:diamond`), 16 × 16.
+    record item { id: string, x: s32, y: s32 }
+
+    /// One thing to draw.
+    variant element {
+        rect(rect),
+        sprite(sprite),
+        text(text),
+        item(item),
+    }
+
+    /// The player's snapshot.
+    player: func() -> player-state;
+    /// Replaces HUD group `group` (0 to 7) with `elements`, placed at `anchor` + (x, y). An empty list hides it.
+    set-hud: func(group: u32, anchor: anchor, x: s32, y: s32, elements: list<element>);
+    /// Replaces what the part draws over its mod's open screen (from the screen's top-left).
+    set-screen: func(elements: list<element>);
+    /// Sends `data` to the mod's server part, on `channel`.
+    send: func(channel: string, data: list<u8>);
+    /// Writes a line to the game's log, under the mod's name.
+    log: func(text: string);
+    /// The number of the mod's key `name` (as it registered it on the server); an unknown name stops the part.
+    subscribe-key: func(name: string) -> u32;
+    /// The number of the mod's screen `name`; an unknown name stops the part.
+    subscribe-screen: func(name: string) -> u32;
+    /// Asks for `on-tick` every `ticks` ticks (0 stops it).
+    tick-every: func(ticks: u32);
+    /// An item's registry number, if the game has it.
+    item-number: func(id: string) -> option<u32>;
+}
+
+world client {
+    import host;
+
+    /// Runs once, first: the part subscribes to what it needs.
+    export init: func();
+    /// A subscribed key was pressed or released.
+    export on-key: func(key: u32, pressed: bool);
+    /// A message from the mod's server part.
+    export on-message: func(channel: string, data: list<u8>);
+    /// A subscribed screen opened or closed.
+    export on-screen: func(screen: u32, open: bool);
+    /// The tick asked for with `tick-every`.
+    export on-tick: func();
+}

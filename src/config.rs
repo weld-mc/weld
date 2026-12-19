@@ -108,6 +108,8 @@ pub struct Manifest {
     pub insert: Vec<Insert>,
     #[serde(default)]
     pub delegate: Vec<Delegate>,
+    /// Its client part (8f): a crate built to WebAssembly that runs in players' games, in Weld Client.
+    pub client: Option<ClientPart>,
     /// SteelMC tests this mod makes fail on purpose (test paths as cargo prints them, or their end),
     /// so `weld <server> check` doesn't count them as broken.
     #[serde(default)]
@@ -116,6 +118,17 @@ pub struct Manifest {
 
 fn yes() -> bool {
     true
+}
+
+/// `[client]` in `mod.toml`: the mod's client part (design: client.md, 8f).
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClientPart {
+    /// The client crate's folder, inside the mod's (`"client"`): a `cdylib` depending on `weld-client-mod`.
+    #[serde(rename = "crate")]
+    pub krate: String,
+    /// Where players can read the code (an `https://` link), shown when Weld Client asks them to run it.
+    pub source: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]

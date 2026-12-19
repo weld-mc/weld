@@ -1,0 +1,14 @@
+[package]
+name = "hello_wasm_client"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+weld-client-mod = { path = "../../../../crates/weld-client-mod" }
+
+# Its own workspace, so building it here doesn't look for Weld's.
+[workspace]

@@ -134,6 +134,24 @@ fn assets_rs(mods: &[Mod]) -> Result<String> {
     Ok(s)
 }
 
+/// The mods' client parts (8f), built and checked now, embedded for `weld_api`'s content bundle: `(id, source
+/// link, the module)`.
+fn client_code_rs(mods: &[Mod]) -> Result<String> {
+    let mut s = String::from(
+        "\n/// The mods' client parts (`[client]` in `mod.toml`): (mod, source link, module), for the content bundle.\n\
+         pub const CLIENT_CODE: &[(&str, &str, &[u8])] = &[\n",
+    );
+    for m in mods {
+        let Some(part) = &m.manifest.client else { continue };
+        let built = crate::client::build(m.id(), &m.dir, part)?;
+        let path = built.path.canonicalize().with_context(|| format!("reading {}", built.path.display()))?;
+        let source = part.source.as_deref().unwrap_or("");
+        s += &format!("    ({:?}, {:?}, include_bytes!({:?})),\n", m.id(), source, path.display().to_string());
+    }
+    s += "];\n";
+    Ok(s)
+}
+
 fn mods_rs(server: &Server, mods: &[Mod]) -> Result<String> {
     let log = &server.log;
     let mut s = String::from(
@@ -186,6 +204,7 @@ fn mods_rs(server: &Server, mods: &[Mod]) -> Result<String> {
         }
         s += "];\n";
         s += &assets_rs(mods)?;
+        s += &client_code_rs(mods)?;
         s += &WELD_MOD.replace("LOG", log);
     }
     s += r#"
@@ -491,6 +510,20 @@ mod tests {
         }
         let manifest = toml::from_str(&format!("id = \"{id}\"")).unwrap();
         Mod { manifest, dir }
+    }
+
+    /// A woven mod's client part (8f) is built, checked and embedded by path (hello_wasm's client crate, built
+    /// for real: about half a minute the first time).
+    #[test]
+    fn client_parts_are_built_and_embedded() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/packages/hello_wasm");
+        let manifest = toml::from_str("id = \"hello\"\n[client]\ncrate = \"client\"\nsource = \"https://example.com\"").unwrap();
+        let out = client_code_rs(&[Mod { manifest, dir }]).unwrap();
+        assert!(out.contains("(\"hello\", \"https://example.com\", include_bytes!("), "{out}");
+        assert!(out.contains("hello_wasm_client.wasm"), "{out}");
+
+        let none = client_code_rs(&[temp_mod("plain", &[])]).unwrap();
+        assert!(none.contains("CLIENT_CODE: &[(&str, &str, &[u8])] = &[\n];"), "{none}");
     }
 
     #[test]

@@ -21,6 +21,11 @@ __pycache__/
 /crates/*/Cargo.lock
 /tests/packages/*/target
 /tests/packages/*/Cargo.lock
+# A mod's client part (8f) is its own crate inside the mod's folder.
+/tests/packages/*/*/target
+/tests/packages/*/*/Cargo.lock
 # mode = "api" mods built as packages in place
 /mods/*/*/target
 /mods/*/*/Cargo.lock
+/mods/*/*/*/target
+/mods/*/*/*/Cargo.lock

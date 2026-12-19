@@ -1002,6 +1002,30 @@ it matters (a crash is a bug, unlike a "no", which is a choice).
    yet); a later step, with its own snapshot design.
 4. Sounds and particles from a part: not in 8f; the server can play both today.
 
+### As built: 8f-1, the build side
+
+- `[client]` in `mod.toml` (`crate`, optional `source`, an `https://` link of at most 256 characters), in the
+  CLI's `config::ClientPart`, the package builder's manifest and the server's package manifest.
+- `crates/weld-client-mod`: the WIT (`wit/client.wit`, `weld:client@0.1.0`, imports in the `host` interface) and
+  the API (`main!`, `Client::on_key` / `on_message` / `on_screen` / `on_tick`, `Ctx::player` / `hud` /
+  `screen` / `send` / `log` / `item_number`, `Element::rect` / `sprite` / `text` / `item`). wit-bindgen 0.46 (the
+  version the 8f-0 spike checked).
+- `weld_api/src/client_check.rs`: the checks, one file compiled by both the server and the CLI (`#[path]`):
+  wasmparser's validator with the feature allowlist, function imports from `weld:client/host@0.1.*` and only the
+  host's names, one plain memory with a maximum of at most 1024 pages, no `start`, table, function and global
+  limits, the world's exports plus `memory` and `cabi_realloc`, 8 MiB at most; functions over 16 KiB are
+  reported (the build warns).
+- `src/client.rs`: `cargo rustc --release --lib --target wasm32-unknown-unknown -- -Clink-arg=--max-memory=67108864`
+  in the client crate's folder, then the checks. `weld mod build` adds `client.wasm` to the package; the weave
+  embeds each woven mod's as `CLIENT_CODE` (`(id, source, include_bytes!(<built path>))`).
+- The server checks a package's `client.wasm` when it reads it (with `[client]` both or neither), checks the
+  woven ones again after registration, and keeps all of them in `Registered::code` (load order, with name and
+  version). The bundle has `weld/code/<mod>.wasm` and a `code` list (`mod`, `name`, `version`, `source`,
+  `sha256`, `size`); format 7.
+- `tests/packages/hello_wasm` has a client part (a key and a message handler): 47 KB, passing the checks as
+  built by the real crate. Tests: the checks on hand-built modules, `[client]`'s own rules, the woven embedding
+  (building the crate for real), a package's client part read, refused and collected, the bundle's format 7.
+
 ### Build order (8f)
 
 0. ✅ **8f-0** spike (2026-12-19, throwaway, in a scratch folder), settling what the r2 review couldn't on paper:

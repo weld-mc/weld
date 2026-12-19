@@ -11,6 +11,10 @@
 //! 4. optionally runs cargo or the mods' tests in the work copy.
 
 mod check;
+mod client;
+/// The checks a mod's client part must pass: the same file the server compiles (`weld_api`).
+#[path = "../mods/steel/weld_api/src/client_check.rs"]
+mod client_check;
 mod config;
 mod delegate;
 mod edit;

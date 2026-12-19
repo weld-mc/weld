@@ -34,6 +34,7 @@
 //! not stopped at one by one: after every mod has run, the server stops with the whole list, each
 //! naming its mod.
 
+use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, OnceLock};
 
@@ -47,6 +48,7 @@ use steel_utils::Identifier;
 use text_components::TextComponent;
 
 pub mod bundle;
+pub mod client_check;
 pub mod companion;
 pub mod adapter;
 pub mod content;
@@ -229,6 +231,21 @@ pub struct Registered {
     pub huds: Vec<std::sync::Arc<hud::HudDef>>,
     /// The keys, in registration order (`Registrar::key`); a `weld:key` payload names one by index.
     pub keys: Vec<std::sync::Arc<keys::KeyDef>>,
+    /// The mods' client parts (8f), in load order, checked (`client_check`).
+    pub code: Vec<ClientCode>,
+}
+
+/// A mod's client part (8f): code Weld Client runs in players' games, sent in the content bundle.
+#[derive(Debug, Clone)]
+pub struct ClientCode {
+    pub owner: &'static str,
+    /// The mod's name and version, shown when Weld Client asks the player.
+    pub name: &'static str,
+    pub version: &'static str,
+    /// Where players can read the code (`https://...`), or empty.
+    pub source: String,
+    /// The module (`client.wasm`).
+    pub wasm: Cow<'static, [u8]>,
 }
 
 /// A mod's creative tab, as Weld Client shows it: the mod's items, in registration order.
@@ -271,6 +288,7 @@ impl Registered {
             !self.tabs.is_empty(),
             !self.menus.is_empty(),
             !self.huds.is_empty() || !self.keys.is_empty(),
+            !self.code.is_empty(),
         )
     }
 
@@ -1193,6 +1211,7 @@ fn register_all(registry: &mut Registry) {
     changes::register_test_changes(&mut reg);
     let woven: Vec<&str> = super::VERSIONS.iter().map(|(id, _)| *id).filter(|id| replaced.as_deref() != Some(*id)).collect();
     package::load_dir(&mut reg, std::path::Path::new(package::MODS_DIR), &woven, instead);
+    collect_client_code(&mut reg, &woven);
     changes::run_late(&mut reg);
     loot::check_declared(&mut reg);
     reg.build_tabs();
@@ -1205,6 +1224,32 @@ fn register_all(registry: &mut Registry) {
     events::freeze(std::mem::take(&mut reg.events));
     steel_registry::weld::set_light_overrides(&reg.out.light);
     let _ = REGISTERED.set(reg.out);
+}
+
+/// The client parts of the mods that registered (8f): the woven ones (`CLIENT_CODE`, built and checked by the
+/// weave, checked again here: C5), then the packages' (checked when read).
+pub(crate) fn collect_client_code(reg: &mut Registrar<'_>, woven: &[&str]) {
+    let named = |id: &str, list: &[(&'static str, &'static str)]| list.iter().find(|(m, _)| *m == id).map(|(_, v)| *v);
+    let mut code = Vec::new();
+    for (id, source, wasm) in super::CLIENT_CODE.iter().filter(|(id, _, _)| woven.contains(id)) {
+        if let Err(why) = client_check::check(wasm) {
+            reg.errors.push(format!("mod `{id}`: {why}"));
+            continue;
+        }
+        code.push(ClientCode {
+            owner: id,
+            name: named(id, super::NAMES).unwrap_or(id),
+            version: named(id, super::VERSIONS).unwrap_or(""),
+            source: (*source).to_owned(),
+            wasm: Cow::Borrowed(wasm),
+        });
+    }
+    for p in &mut reg.out.packages {
+        if let Some((source, wasm)) = p.client.take() {
+            code.push(ClientCode { owner: p.id, name: p.name, version: p.version, source, wasm: Cow::Owned(wasm) });
+        }
+    }
+    reg.out.code = code;
 }
 
 /// Every modded block's behaviour: its base (the mod's own, `vanilla_behavior()`, or a plain block),

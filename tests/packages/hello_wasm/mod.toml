@@ -5,3 +5,8 @@ version = "0.1.0"
 mode = "api"
 weld_api = "0.1"
 license = "MIT OR Apache-2.0"
+
+# Its client part (8f): runs in players' games, in Weld Client.
+[client]
+crate = "client"
+source = "https://github.com/weld-mc/weld/tree/main/tests/packages/hello_wasm"

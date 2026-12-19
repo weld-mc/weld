@@ -102,6 +102,10 @@ pub fn build(registered: &Registered, patches: &Patches, assets: &[(&str, &[u8])
         let path = format!("assets/{}/items/{}.json", e.id.namespace, e.id.path);
         files.entry(path).or_insert_with(|| item_definition(model).into_bytes());
     }
+    // The mods' client parts (format 7), each under its mod's id.
+    for c in &registered.code {
+        files.insert(format!("weld/code/{}.wasm", c.owner), c.wasm.to_vec());
+    }
     // Names a mod doesn't translate itself: from what it registered.
     for (namespace, lang) in missing_names(registered, &files) {
         files.insert(format!("assets/{namespace}/lang/en_us.json"), lang.into_bytes());
@@ -184,6 +188,11 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
         let keys: Vec<serde_json::Value> = registered.keys.iter().map(|k| key_json(registered, k)).collect();
         let _ = writeln!(out, "  \"keys\": {},", serde_json::Value::Array(keys));
     }
+    // Format 7: the mods' client parts, in load order, with what Weld Client shows when it asks the player.
+    if !registered.code.is_empty() {
+        let code: Vec<serde_json::Value> = registered.code.iter().map(code_json).collect();
+        let _ = writeln!(out, "  \"code\": {},", serde_json::Value::Array(code));
+    }
     let _ = writeln!(out, "  \"entries\": [");
     for (i, e) in registered.client.iter().enumerate() {
         let kind = match e.kind {
@@ -247,6 +256,19 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
     }
     let _ = writeln!(out, "}}");
     out
+}
+
+/// A client part as Weld Client reads it (`ContentList.Code`): its module is `weld/code/<mod>.wasm`, and the hash
+/// keys the player's trust (a changed module asks again).
+fn code_json(c: &super::ClientCode) -> serde_json::Value {
+    serde_json::json!({
+        "mod": c.owner,
+        "name": c.name,
+        "version": c.version,
+        "source": c.source,
+        "sha256": hex(&Sha256::digest(&c.wasm)),
+        "size": c.wasm.len(),
+    })
 }
 
 /// A HUD template as Weld Client reads it (`ContentList.Hud`).
@@ -607,6 +629,35 @@ mod tests {
         assert_eq!(m["buttons"][0]["label"], "Polish");
         let plain: serde_json::Value = serde_json::from_slice(&read_zip(&build(&registered(), &Patches::new(), &[]).bytes)["weld/content.json"]).unwrap();
         assert!(plain.get("menus").is_none() && plain.get("vanilla_menu_types").is_none(), "older formats unchanged");
+    }
+
+    /// Format 7 (client.md 8f): each mod's client part as `weld/code/<mod>.wasm`, and a `code` list with what
+    /// Weld Client shows the player and the hash its trust is keyed by.
+    #[test]
+    fn client_code_is_written_and_raises_the_format() {
+        let mut r = registered();
+        let wasm: &'static [u8] = b"\0asm\x01\0\0\0";
+        r.code.push(crate::mods::weld_api::ClientCode {
+            owner: "gems",
+            name: "Gems",
+            version: "1.2.0",
+            source: "https://example.com/gems".into(),
+            wasm: std::borrow::Cow::Borrowed(wasm),
+        });
+        let b = build(&r, &Patches::new(), &[]);
+        let files = read_zip(&b.bytes);
+        assert_eq!(files["weld/code/gems.wasm"], wasm);
+        let c: serde_json::Value = serde_json::from_slice(&files["weld/content.json"]).unwrap();
+        assert_eq!((c["bundle_format"].as_u64(), b.format), (Some(7), 7));
+        assert_eq!(
+            c["code"][0],
+            serde_json::json!({
+                "mod": "gems", "name": "Gems", "version": "1.2.0", "source": "https://example.com/gems",
+                "sha256": hex(&Sha256::digest(wasm)), "size": 8
+            })
+        );
+        let plain: serde_json::Value = serde_json::from_slice(&read_zip(&build(&registered(), &Patches::new(), &[]).bytes)["weld/content.json"]).unwrap();
+        assert!(plain.get("code").is_none(), "older formats unchanged");
     }
 
     /// Format 6 (client.md 8d): HUD templates and keys, in payload order; sprites a mod doesn't ship are

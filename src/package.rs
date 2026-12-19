@@ -2,8 +2,8 @@
 //! (design: docs/design/wasm.md §2).
 //!
 //! The mod's folder has `mod.toml` (`mode = "api"`), a `Cargo.toml` for a `cdylib` that depends on the
-//! `weld-mod` crate, and optionally `assets/<id>/...`. The package holds `mod.toml`, `mod.wasm` and the
-//! assets; the server checks it again when it loads it.
+//! `weld-mod` crate, optionally `assets/<id>/...`, and optionally a client part (`[client]`, 8f). The package
+//! holds `mod.toml`, `mod.wasm`, the assets and `client.wasm`; the server checks it again when it loads it.
 
 use anyhow::{Context, Result, bail};
 use std::fs;
@@ -40,6 +40,7 @@ struct Manifest {
     version: String,
     mode: String,
     weld_api: String,
+    client: Option<crate::config::ClientPart>,
 }
 
 /// Builds the mod in `dir` and writes `<dir>/target/<id>.weld`. Returns its path.
@@ -74,6 +75,9 @@ pub fn build(dir: &Path) -> Result<PathBuf> {
     }
 
     let mut files: Vec<(String, Vec<u8>)> = vec![("mod.toml".into(), toml_text.into_bytes()), ("mod.wasm".into(), wasm)];
+    if let Some(part) = &manifest.client {
+        files.push(("client.wasm".into(), crate::client::build(&manifest.id, dir, part)?.wasm));
+    }
     let assets = dir.join("assets");
     if assets.is_dir() {
         for entry in WalkDir::new(&assets).sort_by_file_name() {

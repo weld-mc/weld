@@ -14,6 +14,8 @@ ctor = "1"
 wasmtime = "51"
 wasmtime-wasi = "51"
 zip = { version = "9.4.0", default-features = false, features = ["deflate"] }
+# Checking mods' client parts (`client_check`, 8f): the version the Weld CLI uses, which compiles the same file.
+wasmparser = "0.264"
 # The byte buffers wasmtime-wasi's streams take (already in SteelMC's tree through it): a mod's output to the log.
 bytes = "1"
 # Free disk space per volume, for removing mod content safely (removal.md §4): a well-known fork of fs2.

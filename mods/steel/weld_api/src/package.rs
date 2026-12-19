@@ -107,6 +107,8 @@ pub struct PackageInfo {
     pub api_version: String,
     /// `(path in the content bundle, bytes)`, `assets/<id>/...`.
     pub assets: Vec<(String, Vec<u8>)>,
+    /// Its client part (8f), checked: `(source link, client.wasm)`.
+    pub client: Option<(String, Vec<u8>)>,
 }
 
 /// `mod.toml` of a package.
@@ -124,6 +126,19 @@ struct Manifest {
     /// For the woven form of a `mode = "api"` mod (the same `mod.toml`); a package always registers.
     #[serde(default, rename = "register")]
     _register: bool,
+    /// Its client part (8f): the package then holds `client.wasm`.
+    client: Option<ClientManifest>,
+}
+
+/// `[client]` in a package's `mod.toml`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClientManifest {
+    /// The crate it was built from (used by `weld mod build`; not read here).
+    #[serde(rename = "crate")]
+    _krate: String,
+    /// Where players can read the code, shown when Weld Client asks them to run it.
+    source: Option<String>,
 }
 
 /// A package read from its zip and checked, before its code runs.
@@ -133,6 +148,8 @@ pub(crate) struct Package {
     manifest: Manifest,
     wasm: Vec<u8>,
     assets: Vec<(String, Vec<u8>)>,
+    /// `client.wasm`, checked (`client_check`).
+    client: Option<Vec<u8>>,
 }
 
 // ---- Reading packages ----
@@ -176,6 +193,21 @@ fn read_package(file: &str, bytes: &[u8]) -> Result<Package, String> {
     let manifest: Manifest = toml::from_str(&text).map_err(|e| format!("mod.toml: {e}"))?;
     check_manifest(&manifest)?;
     let wasm = files.remove("mod.wasm").ok_or("it has no mod.wasm")?;
+    if let Some(source) = manifest.client.as_ref().and_then(|c| c.source.as_deref())
+        && (!source.starts_with("https://") || source.len() > 256 || source.chars().any(char::is_whitespace))
+    {
+        return Err("mod.toml: [client] source must be an https:// link of at most 256 characters".into());
+    }
+    // A client part (8f) comes with `[client]` in mod.toml, and is checked here as the build checked it.
+    let client = match (&manifest.client, files.remove("client.wasm")) {
+        (Some(_), Some(code)) => {
+            super::client_check::check(&code)?;
+            Some(code)
+        }
+        (None, None) => None,
+        (Some(_), None) => return Err("mod.toml has [client], but the package has no client.wasm".into()),
+        (None, Some(_)) => return Err("it has a client.wasm, but mod.toml has no [client]".into()),
+    };
     let assets_prefix = format!("assets/{}/", manifest.id);
     let data_prefix = format!("data/{}/", manifest.id);
     let mut assets = Vec::new();
@@ -186,11 +218,11 @@ fn read_package(file: &str, bytes: &[u8]) -> Result<Package, String> {
             // Reserved: no data files are read yet (wasm.md §1).
         } else {
             return Err(format!(
-                "`{name}` doesn't belong in a package (only mod.toml, mod.wasm, {assets_prefix}... and {data_prefix}...)"
+                "`{name}` doesn't belong in a package (only mod.toml, mod.wasm, client.wasm, {assets_prefix}... and {data_prefix}...)"
             ));
         }
     }
-    Ok(Package { file: file.to_owned(), manifest, wasm, assets })
+    Ok(Package { file: file.to_owned(), manifest, wasm, assets, client })
 }
 
 fn check_manifest(m: &Manifest) -> Result<(), String> {
@@ -2500,6 +2532,10 @@ fn load_one(reg: &mut Registrar<'_>, package: Package) {
                 version: Box::leak(package.manifest.version.into_boxed_str()),
                 api_version,
                 assets: package.assets,
+                client: package.client.map(|code| {
+                    let source = package.manifest.client.and_then(|c| c.source).unwrap_or_default();
+                    (source, code)
+                }),
             });
         }
         Err(e) => reg.error(format_args!("(package {}) {e}", package.file)),
@@ -2629,8 +2665,9 @@ mod tests {
             requires: requires.iter().map(|s| (*s).to_owned()).collect(),
             license: None,
             _register: false,
+            client: None,
         };
-        Package { file: format!("{id}.weld"), manifest, wasm: Vec::new(), assets: Vec::new() }
+        Package { file: format!("{id}.weld"), manifest, wasm: Vec::new(), assets: Vec::new(), client: None }
     }
 
     #[test]
@@ -2728,6 +2765,37 @@ mod tests {
         assert_eq!(reg.out.drops[0].loot, glow);
         assert!(reg.out.blocks[0].config.requires_correct_tool_for_drops, "mined_with");
         assert!(info.assets.iter().any(|(p, _)| p == "assets/hello_wasm/lang/en_us.json"));
+        // its client part (8f), checked when read, then collected for the content bundle
+        assert!(info.client.as_ref().is_some_and(|(source, code)| source.starts_with("https://") && code.starts_with(b"\0asm")));
+        super::super::collect_client_code(&mut reg, &[]);
+        let code: Vec<_> = reg.out.code.iter().map(|c| (c.owner, c.name, c.version)).collect();
+        assert_eq!(code, [("hello_wasm", "Hello WASM", "0.1.0")]);
+        assert!(reg.out.packages[0].client.is_none(), "moved into `code`");
+    }
+
+    #[test]
+    fn a_client_part_must_match_its_mod_toml_and_pass_the_checks() {
+        let zip = |files: &[(&str, &[u8])]| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            let mut w = zip::ZipWriter::new(&mut out);
+            for (name, data) in files {
+                w.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut w, data).unwrap();
+            }
+            w.finish().unwrap();
+            out.into_inner()
+        };
+        let toml = "id = \"c\"\nversion = \"1\"\nmode = \"api\"\nweld_api = \"0.1\"\n";
+        let with_client = format!("{toml}[client]\ncrate = \"client\"\n");
+        let error = |files: &[(&str, &[u8])]| read_package("c.weld", &zip(files)).unwrap_err();
+        assert!(error(&[("mod.toml", with_client.as_bytes()), ("mod.wasm", b"")]).contains("no client.wasm"));
+        assert!(error(&[("mod.toml", toml.as_bytes()), ("mod.wasm", b""), ("client.wasm", b"\0asm")]).contains("no [client]"));
+        assert!(error(&[("mod.toml", with_client.as_bytes()), ("mod.wasm", b""), ("client.wasm", b"junk")]).contains("valid"));
+        let bad_source = format!("{toml}[client]\ncrate = \"client\"\nsource = \"http://x\"\n");
+        let empty_module = b"\0asm\x01\0\0\0";
+        assert!(error(&[("mod.toml", bad_source.as_bytes()), ("mod.wasm", b""), ("client.wasm", empty_module)]).contains("https://"));
+        let with_client_ok = format!("{toml}[client]\ncrate = \"client\"\nsource = \"https://x\"\n");
+        assert!(error(&[("mod.toml", with_client_ok.as_bytes()), ("mod.wasm", b""), ("client.wasm", empty_module)]).contains("exactly one"));
     }
 
     #[test]
