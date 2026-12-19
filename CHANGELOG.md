@@ -3,6 +3,27 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.15 (2026-12-20): Phase 2 step 8f, client code
+
+Design: `docs/design/client.md` 8f (with its "As built" notes). Needs Weld Client 0.1.6 (bundle format 7) on
+servers whose mods have client parts.
+- A mod's **client part**: `[client] crate = "client"` (and an optional `source` link) in `mod.toml` names a crate
+  written against the new `weld-client-mod` (WIT `weld:client@0.1.0`). It runs in the player's game, sandboxed in
+  Weld Client, only after the player says yes: it draws on the mod's HUD and over its screens, reacts to its
+  keys, screens, ticks and messages, reads a snapshot of the player, and sends messages back.
+- `weld mod build` and the weave build it for `wasm32-unknown-unknown` and check it (only Weld Client's imports,
+  one capped memory, no start function, size and function limits, the world's exports); the server checks it
+  again and sends it in the bundle (format 7: `weld/code/<mod>.wasm` and a `code` list).
+- Messages between a mod's parts: `ctx.send_to_client(channel, bytes)` and `ctx.has_client_code()` on every
+  context with a player and a mod, `reg.on_client_message(channel, |ctx, bytes| ..)`. Incoming `weld:mod`
+  messages are read strictly (under 32,767 bytes, 16 per player per tick) and run in the player's tick; a part
+  Weld Client switched off (`weld:code_off`) sends nothing more.
+- WebAssembly mods have the same API (WIT `weld:api@0.1.12`: `send-to-client` and `has-client-code` on those
+  contexts, `on-client-message`, `message-context`, `call-client-message`); `weld-mod` gains the `messages` module.
+- CI installs the `wasm32-unknown-unknown` target.
+- Example Gems: the **Ruby Polisher sparkles** over its output slot when a ruby is done, for players who run its
+  client part.
+
 ## 0.2.14 (2026-12-19): Phase 2 step 8d, HUD elements and keys
 
 Design: `docs/design/client.md` 8d (with its "As built" notes). Needs Weld Client 0.1.5 (bundle format 6) on
