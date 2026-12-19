@@ -3,6 +3,24 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.13 (2026-12-19): Phase 2 step 8c, mod screens described by data
+
+Design: `docs/design/client.md` 8c (with its "As built" notes). Needs Weld Client 0.1.4 (bundle format 5) on servers
+whose mods have screens.
+- `reg.menu("polisher")` describes a screen: slots (`accepts`, `accepts_tag`, `take_only`), the player's
+  inventory, shift-click routes with the inventory/hotbar fallback, progress bars, buttons, `reach_from_block`.
+  Positions follow vanilla's (where the item is drawn). Mistakes in a layout stop the server with the mod named.
+- `on_button` (a press runs at the screen's next tick, or before the items go back if it closes first) and
+  `on_tick`, with a `MenuContext`: `item`, `count`, `remove`, `insert`, `move_items` (all or nothing),
+  `data`/`set_data`, `tell_player`, `world`. `ctx.open_menu(menu, title)` from a block's `on_used` opens it, only
+  for players whose Weld Client finished the handshake. Everything in a screen goes back to the player on close.
+- A screen closes when its block is gone, its player walks away, or its mod is switched off.
+- Bundle format 5: the screens' layouts and vanilla's menu type count in the content list.
+- WebAssembly mods have the same API (WIT `weld:api@0.1.9`: `menu-builder`, `menu-context`, `open-menu`,
+  `call-menu-button`, `call-menu-tick`); `weld-mod` gains the `menus` module.
+- Example Gems: a **Ruby Polisher**: a ruby in, press Polish, the arrow fills over 3 seconds, a polished ruby out.
+- The fake client gains `ready_joins`, and `plain_client` accepts any bundle format.
+
 ## 0.2.12 (2026-12-19): Phase 2 step 8b, a creative tab per mod
 
 Design: `docs/design/client.md` 8b. Needs Weld Client 0.1.3 (bundle format 4) on servers whose mods have items.

@@ -532,6 +532,13 @@ from 7a/7b); a click costs recording the button in its menu. Measured in the ste
 - Tested: `hello_wasm` has a polisher screen, opened with an emerald; a package test presses its button and
   ticks it through WebAssembly (the emeralds come back on close, the bar's value is right).
 
+### As built: 8c-4, the Ruby Polisher
+
+- Example Gems: `ruby_polisher` (a block drawn with the smithing table's textures) opens the polisher; a
+  `polished_ruby` comes out. No background texture (the plain panel), the furnace's arrow sprite.
+- Tested in game by Sjims (Weld Client 0.1.4): the screen, shift-clicks, polishing, items back on close, a press
+  just before closing, walking away, breaking the block, disconnect and death (M4, M6). 8c is done.
+
 ---
 
 ## 8d. HUD elements and keys

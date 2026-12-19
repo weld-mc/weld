@@ -1,4 +1,4 @@
-//! Example Gems: a ruby ore, a ruby, a ruby lamp and a ruby candy. Written against `weld_mod` only (`mode = "api"`), so
+//! Example Gems: a ruby ore, a ruby, a ruby lamp, a ruby candy, and a ruby polisher with its own screen. Written against `weld_mod` only (`mode = "api"`), so
 //! the same source is woven into the server or built as a WebAssembly package (`weld mod build`); Weld's tests
 //! check the two give the same content and pass the same Flint test. With Weld Client players see them as they
 //! are (textures in `assets/`); without it, the server requires Weld Client by default.
@@ -63,6 +63,69 @@ pub fn register(reg: &mut Registrar) {
     // Sugar you can eat: a food setting on an item that isn't food, drawn with sugar's model.
     reg.item("ruby_candy").copy_of("minecraft:sugar").model("minecraft:item/sugar").food(3, 0.4).register();
 
+    // The Ruby Polisher (step 8c): a screen described by data, drawn by Weld Client. A ruby in, press "Polish",
+    // the arrow fills over 3 seconds, a polished ruby out. Shift-clicks go where vanilla's furnace sends them;
+    // what's in the screen goes back to the player when it closes, and it closes when they walk away.
+    reg.item("polished_ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").stack_size(16).fire_resistant().register();
+    let polisher = reg
+        .menu("polisher")
+        .slot("input", 56, 35)
+        .accepts("example_gems:ruby")
+        .slot("output", 116, 35)
+        .take_only()
+        .player_inventory(8, 84)
+        .shift_click("input", "player", Fill::Forward)
+        .shift_click("output", "player", Fill::Backward)
+        .shift_click("player", "input", Fill::Forward)
+        .inventory_hotbar_fallback()
+        .progress("progress", 79, 34, 24, 17, "minecraft:container/furnace/burn_progress")
+        .max(POLISH_TICKS)
+        .button("polish", 52, 58, 72, 20)
+        .label("Polish")
+        .reach_from_block()
+        .on_button(|ctx, button| {
+            // Starts a polish: one ruby at a time, while the output has room.
+            if button == "polish" && ctx.data("progress") == 0 && ctx.count("input") > 0 && output_has_room(ctx) {
+                ctx.set_data("progress", 1);
+            }
+        })
+        .on_tick(|ctx| {
+            let progress = ctx.data("progress");
+            if progress == 0 {
+                return;
+            }
+            if ctx.count("input") == 0 {
+                ctx.set_data("progress", 0); // the ruby was taken out: stop
+            } else if progress < POLISH_TICKS {
+                ctx.set_data("progress", progress + 1);
+            } else if output_has_room(ctx) {
+                ctx.remove("input", 1);
+                ctx.insert("output", "example_gems:polished_ruby", 1);
+                ctx.set_data("progress", 0);
+            }
+        })
+        .register();
+    let station = reg
+        .block("ruby_polisher")
+        .copy_of("minecraft:polished_andesite")
+        .looks_like("minecraft:smithing_table")
+        .name("Ruby Polisher")
+        .strength(2.5)
+        .mined_with(Tool::Pickaxe, Tier::Wood)
+        .drops(Loot::itself())
+        .on_used(move |ctx| {
+            if ctx.hand() != Hand::Main {
+                return Used::Pass;
+            }
+            if !ctx.open_menu(polisher, "Ruby Polisher") {
+                ctx.tell_player("The Ruby Polisher's screen needs Weld Client.");
+            }
+            Used::Handled
+        })
+        .register();
+    reg.block_item(station);
+    reg.block_tag("minecraft:mineable/pickaxe", station);
+
     // Its creative tab, for players with Weld Client: all of the mod's items, a ruby on the tab.
     reg.creative_tab().icon("ruby").name("Gems");
 
@@ -73,6 +136,15 @@ pub fn register(reg: &mut Registrar) {
             ev.add("example_gems:ruby", n);
         }
     });
+}
+
+/// A polish takes 3 seconds.
+const POLISH_TICKS: i32 = 60;
+
+/// Whether one more polished ruby fits in the output (they stack to 16).
+fn output_has_room(ctx: &MenuContext<'_>) -> bool {
+    let out = ctx.item("output");
+    out.is_empty() || (out.is("example_gems:polished_ruby") && out.count() < 16)
 }
 
 weld_mod::export!(register);
