@@ -3,6 +3,29 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.16 (2026-12-20): Phase 2 step 9a, data files I: tags, recipes, block loot tables
+
+Design: `docs/design/api.md` 9a (with its "As built" notes for 9a-1 to 9a-3). No Weld Client change.
+- Mods ship **data files** in Fabric's layout, `data/<namespace>/...`: woven mods have them embedded by the weave,
+  packages carry them (and may be data only: `mod.wasm` is optional from `weld_api = "0.1.13"`). Fabric and
+  NeoForge **load conditions** are read; an unknown condition counts as met, with a warning, as in Fabric.
+- **Tags** resolve through one graph: vanilla's files, the server's lists, Fabric's conventional `c:` tags
+  (shipped with weld_api, Apache-2.0) and mods' files and calls, so an entry reaches every tag that includes its
+  tag. Every vanilla tag in all 22 registries still equals SteelMC's.
+- **Recipes**: `data/<ns>/recipe/*.json` of every vanilla kind add recipes, replace them (another namespace's
+  id), or remove them (conditions not met). All 1,763 vanilla recipe files read exactly as SteelMC compiled them
+  (brewing files, which SteelMC doesn't load from data, are refused by name); two mods replacing one recipe is an
+  error naming both.
+- **Block loot tables**: `data/<mod>/loot_table/blocks/<b>.json` is the mod's block's drops; another namespace's
+  overrides that block's table. Run by an interpreter that mirrors SteelMC's loot compiler: all 1,154 vanilla
+  block tables Weld reads give the same drops and random draws as the compiled ones (1.16 million runs); the 47
+  others use features SteelMC can't run yet and are refused by name. Vanilla's tool rule applies, `Loot::like`
+  follows overrides, predicate files are read, and conflicting overrides and `change_drops` are errors.
+- WebAssembly mods: WIT `weld:api@0.1.13` (a version bump, no new functions).
+- Vanilla's data files are embedded by steel-core's build script, not the weave (fixes CI on a fresh checkout).
+- Example Gems: its ore tags, a **ruby block** with recipes both ways, smelting and blasting the ore, and its
+  drops, all as data files.
+
 ## 0.2.15 (2026-12-20): Phase 2 step 8f, client code
 
 Design: `docs/design/client.md` 8f (with its "As built" notes). Needs Weld Client 0.1.6 (bundle format 7) on
