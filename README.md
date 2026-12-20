@@ -1,166 +1,114 @@
 <p align="center"><img src="assets/logo/weld-wordmark.svg" alt="Weld" height="72"></p>
 
-# Weld
+<p align="center"><b>Mods for fast Rust Minecraft servers.</b></p>
 
-A build-time mod loader for Rust Minecraft servers ([SteelMC](https://github.com/Steel-Foundation/SteelMC) and
-[Pumpkin](https://github.com/Pumpkin-MC/Pumpkin)). Mods can change any part of the server, like Fabric's Mixin,
-without forking the server or changing it upstream: Weld weaves them into a copy of the server's source and
-builds that.
+<p align="center">
+  <b>🎮 I play</b> (you're here) &nbsp;·&nbsp; <a href="MODDING.md"><b>🔧 I make mods →</b></a>
+</p>
 
-## How it works
+Weld brings mods to Minecraft servers written in Rust, starting with [SteelMC](https://github.com/Steel-Foundation/SteelMC).
+Rust servers are built for speed, but until now they couldn't run mods. With Weld they can: new blocks, items,
+screens, recipes and gameplay, on a server built to run fast. You join from your normal Minecraft (Java Edition)
+with one small mod, Weld Client, which fetches each server's content (its blocks, items and textures) when you join.
 
-- `weld.toml` lists the servers: where the untouched checkout is, where the woven work copy goes, which crate the
-  mods are compiled into, and where the loader calls the mods' `init()`.
-- `mods/<server>/<id>/` holds a mod: `mod.toml` (what it changes where), `src/lib.rs` (its code), optionally
-  `config.toml` (its default settings) and `tests/*.json` (Flint tests). Mods are per server, since they use the
-  server's own internals.
-- `weld <server>` puts the mods in load order, compiles their code into the core crate as `<core>::mods::<id>`,
-  edits the server's files where the mods ask, and mirrors the checkout into the work copy. Only changed files
-  are written, and unchanged server files aren't even read again, so a re-weave takes about a second and cargo
-  rebuilds only what changed.
+> **Status: early and not released yet.** Weld is in active development on SteelMC, which is itself still early.
+> It's ready to try, not yet to run your survival world on.
 
-## Use
+## Why Weld?
 
-```powershell
-git clone https://github.com/Steel-Foundation/SteelMC.git steel-upstream
-git clone https://github.com/Pumpkin-MC/Pumpkin.git upstream
-cargo run --release -- steel cargo build --release   # weave, then build in steel-work/
-cargo run --release -- steel test                    # weave, then run the mods' unit and Flint tests
-cargo run --release -- pumpkin patch                 # only weave
-```
+Modded Minecraft servers run on Java, and they slow down as players and mods pile up: ticks stretch, mobs stutter,
+blocks take a moment to break. Most of the game itself runs on one CPU core, however many the machine has.
 
-| Command | What it does |
-|---|---|
-| `weld <server> patch` | Weaves the mods into the work copy (the default). `--full` compares every file again. |
-| `weld <server> cargo <args>` | Weaves, then runs any cargo command in the work copy. |
-| `weld <server> test` | Weaves, then runs the mods' unit tests (`cargo test` on `mods::`) and, where the server has Flint, the mods' Flint tests. |
+A new generation of servers is written in Rust instead, built from the start to spread the work over every core
+and use less memory. The catch: they couldn't run mods, so they were only an option for vanilla play.
 
-## Writing a mod
+Weld is the missing piece. It lets mods change anything in those servers, the way Fabric does for Java, while the
+mods stay as fast as the server's own code. The goal: the modpacks you like, on a server that keeps up.
 
-```toml
-# mods/steel/hunger_tweak/mod.toml
-id = "hunger_tweak"          # the code becomes steel_core::mods::hunger_tweak
-name = "Hunger Tweak"
-version = "0.2.0"
-license = "MIT"              # SPDX licence expression; must suit the server's licence (see Licence)
-init = true                  # call the mod's init() as the server starts
-after = ["other_mod"]        # load after these mods, when present
-requires = ["library_mod"]   # these mods must be present (they load first)
+## What mods can do today
 
-[dependencies]               # crates the mod needs, added to the core crate
-fastrand = "2"
+- ✅ New blocks and items, with their own textures, models and names
+- ✅ Recipes, tags and loot tables in the same files Fabric mods use
+- ✅ Their own screens, HUD elements and key bindings (with Weld Client)
+- ✅ Gameplay: reacting to breaking, placing, using, damage, death, chat, respawning and more
+- ✅ Saving their own data per player, world, chunk and block
+- ✅ Safe removal: take a mod out, and Weld offers to clean its blocks and items out of your world, with a backup
+- ✅ Sandboxed mods: a mod that breaks can't corrupt the server; it saves and stops cleanly, or only that mod is
+  switched off, as the owner chooses
+- ⬜ Next: commands, settings, block entities, sounds and particles, world generation, new mobs, biomes
 
-[[inject]]
-file = "steel-core/src/player/food_data.rs"
-target = "FoodData::add_exhaustion"
-at = "head"
-hook = "on_add_exhaustion"   # a function in the mod's src/lib.rs
-```
+The full roadmap is the step list in [`docs/design/api.md`](docs/design/api.md).
 
-The mod's code is compiled into the server's core crate, so it can use anything there through `crate::`.
+## See it in action: Example Gems
 
-### Injections (`[[inject]]`)
+Example Gems is the mod Weld is tested with, and a tour of what a Weld mod can do:
 
-`target` is `function`, `Type::method` (the type's own method, or its only trait method of that name), or
-`<Type as Trait>::method`. When the target is a method, `head`, `tail`, `replace`, `before` and `after` hooks get
-`self` first; `wrap`, `arg`, `read`, `write` and `constant` hooks get only what the table says.
+- **Ruby ore, rubies and a ruby block.** New blocks and items with their own textures; the ore drops rubies
+  (fortune and silk touch work), and rubies craft and smelt like any vanilla gem.
+- **The ruby lamp**, which lights up when powered, like a redstone lamp.
+- **The Ruby Polisher**, a block with its own screen: put a ruby in, press Polish, and watch the arrow fill. Each
+  polisher remembers how many rubies it has polished, even after a restart.
+- **Ruby sense**: hold a key and a bar on your screen shows how close the nearest ruby ore is.
+- **The ruby pickaxe**, which mines a whole vein of ruby ore in one swing.
+- **A ruby in your off hand** halves fall damage, and dungeon chests sometimes hold a few rubies.
+- **It remembers you**: when you join, it tells you how much ruby ore you've mined, and the whole server's total.
 
-| `at` | Extra keys | The hook gets | And returns |
-|---|---|---|---|
-| `head` | | `&mut` to every argument | `Option<Ret>`: `Some(v)` returns `v` at once |
-| `tail` | | `&mut` to the return value, however the function returns | nothing |
-| `replace` | | every argument | the function's result |
-| `before` | `call` | (just `self`) | `Option<Ret>`: `Some(v)` makes the function return `v` |
-| `after` | `call` | `&mut` to the call's result (awaited, for async calls) | nothing |
-| `wrap` | `call` | the call as a closure: run it, skip it or run it twice | the call's result |
-| `arg` | `call`, `arg` | that argument of the call (0 = first) | the value to pass |
-| `read` | `field` | the value read | the value to use |
-| `write` | `field` | the new value (also for `+=` and the like) | the value to store |
-| `constant` | `value` | the literal (`1.0`, `-1`, `"text"`) | the value to use |
+*Screenshots coming once the look is final.*
 
-`call` is a method or function name (`heal`) or path (`FoodData::tick`; method calls match by name, since types
-aren't known before compiling). Landmarks (calls, fields, literals) change every match unless `ordinal = n`
-picks one (0 = first). `count = n` makes the weave fail when the server's code no longer has exactly `n`
-matches, so changes upstream are noticed instead of silently missed. Calls inside macros (`format!`, `vec!`)
-can't be matched, and `const fn`s can't call hooks.
+## Performance
 
-`fn_args = true` on a `before` or `after` injection also hands the hook `&` to each of the function's arguments
-as they are at that call (an argument moved earlier in the body is a build error there); with `fn_args_mut = true`
-it gets `&mut` instead. `call_args = true` hands it
-`&` to each of the call's own arguments: they're evaluated once into locals that the hook and then the call use
-(refused when the call's receiver contains a call, since the arguments would then run first). The hook gets
-`self`, then the function's arguments, then the call's, and for `after` `&mut` the result last.
+Speed is the reason Weld exists, so it gets measured properly before any number goes here: the same worlds and
+players on a Fabric server and on a Weld server, with the method published so anyone can check it.
 
-A plain name or literal argument is lent where it is (`&x`); any other is moved into a local, which changes a few
-things: temporaries inside it end at that `let` (a lock guard in the argument is released earlier), with `before`
-its side effects run even when the hook cancels, a `&mut` argument is moved instead of reborrowed (a later use is a
-build error), and a closure argument loses the type it would get from the call. With `after`, an argument the call
-moves can't be lent (a build error). Another injection that edits inside a moved argument, or a second mod's
-`call_args` on it, is refused when weaving, naming both mods.
+| | Fabric (Java) | Weld on SteelMC |
+|---|---|---|
+| Tick time, 20 players exploring | *coming* | *coming* |
+| Memory use | *coming* | *coming* |
+| Chunk generation | *coming* | *coming* |
+| Startup time | *coming* | *coming* |
 
-`async = true` on a `head` or `before` injection into an async function makes the hook an `async fn`, awaited
-there (to send packets or wait on I/O before deciding). The weave refuses it on other kinds and on functions that
-aren't async.
+What's measured today is what Weld itself costs: the server's own benchmarks run on every change, with and without
+Weld, to make sure mods add as little as possible.
 
-### Changing types
+## Joining a Weld server
 
-```toml
-[[field]]                    # per-object mod data
-file = "steel-core/src/player/food_data.rs"
-target = "FoodData"
-name = "ticks_seen"
-type = "u64"
-default = "0"                # optional; Default::default() otherwise (must be constant in const fns)
+1. Install [Fabric](https://fabricmc.net/use/) for Minecraft 26.3.
+2. Put [Weld Client](https://github.com/weld-mc/weld-client) in your `mods` folder.
+3. Join the server. The first time, Weld Client downloads the server's content and asks you to restart the game
+   (new blocks can only be added while Minecraft starts); after that you join straight in.
 
-[[widen]]                    # make something private public (like Fabric's access wideners)
-file = "steel-core/src/player/food_data.rs"
-target = "FoodData::add"     # an item, Type::field or Type::method
-visibility = "crate"         # optional: pub(crate) instead of pub (enough for a mod in the same crate)
+## Questions
 
-[[derive]]
-file = "steel-core/src/player/food_data.rs"
-target = "FoodData"
-traits = ["PartialEq"]
-```
+**Do I have to install each server's mods?** No. Weld Client is the only mod you install; each server sends you
+its own content when you join.
 
-A new field is added to every `FoodData { .. }` literal and pattern in the server, and skipped by serde so saved
-data stays as it was. To add methods or implement traits for a server type, just write the `impl` in the mod:
-the mod is part of the core crate.
+**Can I use my Fabric mods?** Not yet. Weld mods are written for Weld today. Running Fabric mods on a Weld server is
+a planned later stage.
 
-### Settings
+**Is it safe?** Mods on the server run sandboxed, and a broken one can't corrupt the world. A mod's code for
+*your* game (special effects, its own HUD) only runs after you agree to it, per server.
 
-A mod's `config.toml` holds its default settings. On first start it's copied to `config/weld/<id>.toml` in the
-server folder for players to edit, and the mod reads it with `weld::config::<Settings>()` (a helper Weld adds to
-every mod, next to `weld::ID`).
+**Which Minecraft version?** Java Edition 26.3, the version SteelMC runs.
 
-### Several mods together
+**Can I join without Weld Client?** No. A modded server is played with its mods, and Weld Client is what brings
+them to your game: one small mod that works for every Weld server.
 
-Mods load in order of `requires` and `after`, otherwise alphabetically. Several mods can change the same
-function or even the same call: the mod that loads first ends up outermost (its `head` runs first, its `wrap`
-wraps the others). A `replace` can't be combined with anything else on that function, and two mods can't add a
-field of the same name; Weld stops with an error naming both mods.
+**Can I host my own Weld server?** For testers, yes: it's built from source (see [MODDING.md](MODDING.md)). A
+one-click Weld app for players and hosts is planned.
 
-## Example mods
+## Where it's going
 
-- `hunger_tweak` (both servers): scales how fast players get hungry (`head`, settings).
-- `food_extras` (SteelMC): every kind of change above on the hunger system; plays like vanilla until its settings
-  are changed.
-- `floating_gravel` (SteelMC): gravel doesn't fall; has a Flint test.
+1. **Now: the full mod API**, so every kind of mod is possible: commands, settings, machines, world generation,
+   new mobs, biomes.
+2. **Then: performance**, measured against Fabric servers and published with the method.
+3. **Later: Fabric mods on Weld**, running the mods you already know on a Rust server.
+4. **The Weld app**: one place to find servers and mods, install them and host your own.
+5. **And one day, Weld's own Minecraft client**, built for speed like the servers.
+
+Weld runs on SteelMC first; support for [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin), another Rust server,
+follows.
 
 ## Licence
 
-Weld's own code is under MIT or Apache-2.0, at your option. Mods run as part of the server, so the server's
-licence decides what's allowed. A mod states its own licence in `mod.toml` (`license`, an SPDX expression).
-
-- **Pumpkin (GPL-3.0):** a server you build yourself may run any mods, open or closed, publicly too, since you don't
-  give the server program to anyone.
-- **SteelMC (AGPL-3.0):** a public server must offer its players its source, mods included, so it may only run mods
-  whose licence allows that (e.g. MIT, Apache-2.0, LGPL-3.0, MPL-2.0, GPL-3.0-or-later). Closed mods are for private servers only.
-- **A built server with other people's mods inside** (a ready-to-run download) gives those mods away too. Share
-  one only when every mod in it is open, compatible and allows redistribution, and offer the complete source next
-  to it. Otherwise share the list of mods; each owner builds their own server. (Planned WebAssembly mods aren't
-  built in: a plain Weld server can be shared, and its mods are downloaded from their authors.)
-- **Mods are downloaded from where their authors published them**, never re-uploaded by Weld or by packs: many mod
-  licences forbid re-uploading.
-
-This is not legal advice.
+Weld's own code is under MIT or Apache-2.0, at your option. Mods run as part of the server, so the server's licence
+decides what's allowed: the details are in [MODDING.md](MODDING.md#licence).
