@@ -819,6 +819,189 @@ step column maps onto them: its 9b-2 and 9b-6 rows are 9b-1's, its 9b-3, 9b-4 an
 5. **An after-damage event** (`on_entity_damaged`, after `actually_hurt`, Fabric's `AFTER_DAMAGE`):
    **decided, yes** (Sjims, 2026-12-20), in 9b-1.
 
+## 9c. Saved data
+
+**Draft 4** (2026-12-20; reviews 1 to 3 folded in, changes marked "(review N)"). A mod keeps values that outlive a
+restart: per player (a ruby count, a home), per world (a dimension's beacons), per server (a waystone list), per
+chunk (a claim) and per block (a machine's progress, for blocks without a block entity; 9f's block entities build
+on this). Both forms. Kept in the save, removed with the mod (7f).
+
+### What exists today
+
+- **`ModState<T>`** (`weld_api/src/state.rs`): one value per mod, in memory, lost at a restart.
+- **When SteelMC saves** (review 1): there is **no periodic save of chunks, players or level data**. Chunks are
+  saved when they unload (`chunk/chunk_map/persistence.rs:155`, from `process_unloads` `:127`) and at shutdown
+  (`save_all_chunks`, `world/mod.rs:509`); players on leaving (`player_admission.rs:621`), on a domain switch
+  (`jobs/domain_switch.rs:87`) and at shutdown (`server/run_loop.rs:123`); `LevelData` at world creation and in
+  `cleanup` (`world/mod.rs:398, 494`). Only command data has an autosave (5 minutes,
+  `run_loop.rs:370`, hooked by Weld already for `on_server_tick`). A crash loses what a loaded chunk or an online
+  player gained since loading: SteelMC's own behaviour, which Weld's data shares.
+- **Player saves**: `PersistentPlayerData` (`player/player_data.rs:37`), a fixed wincode struct behind a magic and
+  version (`player_data_storage/mod.rs:565`), per **domain** at `<root>/<domain>/players/data/<uuid>`
+  (`file_storage.rs:351-356`), written atomically (temp, backup, rename) under a per-path lock released inside
+  the write. `GlobalPlayerData` is the cross-domain part. The snapshot is taken by
+  `PersistentPlayerData::from_player` (`run_loop.rs:123`, `domain_switch.rs:314`, the disconnect path).
+- **Chunks**: `PersistentChunk` (`chunk_saver/format.rs:366`), a fixed wincode struct, zstd, in region files
+  (`STLR`, 32×32 chunks) written **in place** (`region_manager.rs:301-327`); the header is written lazily, at
+  `release_chunk` and `close_all` (`:587, 668`; `flush_all` is never called outside tests). A chunk being unloaded can be **revived**
+  without loading again (`generation_readiness.rs:120-124`). `ChunkStorage::prepare_chunk_save` (`storage/mod.rs:
+  560`) runs on the encoding pool inside a `'static` closure. RAM-only worlds (`WorldStorageConfig::RamOnly`,
+  `world/mod.rs:379`) and the in-memory player storage have no files.
+- **`SavedDataManager`** (`steel-utils/src/saved_data.rs:125`): named files in `<world>/data/`, wincode with a
+  magic and version, written atomically (temp and rename, `:286-292`), `None` for RAM-only worlds.
+- **Removal** (7f, `removal.rs`, `convert.rs`, `swap.rs`): finds and converts a removed mod's content in saves.
+- No SteelMC format has a spare field: wincode structs are positional, so **any field Weld adds makes every save
+  unreadable by SteelMC without Weld**, mods or not.
+
+### Options
+
+1. **A field in SteelMC's formats.** Atomic with SteelMC's data. **Rejected**: every save changes format even
+   with no mods; SteelMC without Weld can't read it; SteelMC's format changes collide with the weave.
+2. **Side files, kept in step with SteelMC's saves** (chosen). SteelMC's files stay byte for byte what SteelMC
+   writes; deleting the side files is "Weld was never here". Not one atomic write with SteelMC's (below).
+3. **One database per world** (redb). Transactions, no read-modify-write races. **Rejected for now**: a new
+   dependency and format for what region-lifetime files (below) also solve; reconsidered if they don't.
+4. **Only block entity and entity NBT.** Nothing for players, chunks, the server or plain blocks. **Rejected** as
+   the base; 9f's block entities keep their own NBT.
+
+### Chosen design
+
+```rust
+// Declared in register (a key may be declared once; 7f knows its owner). serde in both forms.
+let rubies = reg.player_data::<u32>("rubies");        // per player, per domain (as SteelMC's player file)
+let beacons = reg.world_data::<Vec<Pos>>("beacons");  // per world (dimension)
+let stones = reg.server_data::<Vec<Stone>>("stones"); // per server (domain): every world of it
+let claim = reg.chunk_data::<Claim>("claim");         // per chunk
+let progress = reg.block_data::<u16>("progress");     // per block position, tied to the block there
+
+// Used through a hook's context: the scope comes from it.
+rubies.update(&ev.player_data(), |n| *n.get_or_insert(0) += 1);
+progress.set(&ctx.world(), ctx.pos(), 40);
+let n = rubies.get(&ev.player_data());                // Option<T>
+```
+
+- **Values** are `serde_json` bytes under `<mod>:<key>`, the same in both forms (a WebAssembly mod's weld-mod
+  does the serde; the WIT carries `list<u8>`). A new field must be `Option` or `#[serde(default)]` to read old
+  values (documented). A value that no longer decodes is reported once, reads as unset, and **its bytes are kept
+  until the mod sets a new value** (review 1). Files are wincode maps of keys to those bytes behind a Weld magic
+  and version.
+- **Changes go through 7b's write queue** (review 2): a `set` or `remove` is a queued change, applied in order with
+  the hook's block writes once the hook returns; a failing hook drops them, and so does a cancelled use (as its
+  world writes). Within the same call a `get` sees the call's own pending changes. So a hook that places a machine
+  and sets its progress gets both, in that order. Where no queue is open (before events, loot, chat, `on_drops`, a
+  nested call) a change applies at once: there's no world write to order it against (review 3). When applying
+  stops early (the mod switched off, the update limit), the call's later data changes go too (documented).
+- **Player** (review 2): live entries sit in one map keyed by **(domain, uuid)**; `ev.player_data()` resolves
+  through the player's current domain (`player.get_world().domain()`, as SteelMC's own saves do,
+  `run_loop.rs:122`). An `async` head hook on `load_domain_player_data` (`file_storage.rs:148`, it has `domain` and
+  `uuid`) reads `<domain>/players/data/<uuid>.weld` into the map; one on `save_domain_player_data` (`:62`) writes
+  the map's entry for that (domain, uuid) atomically (temp, rename, Weld's own lock, async IO). A domain switch
+  needs no copying: each domain's entry is saved under its own key, whatever domain the player is in by then. A
+  load **overwrites** the entry from the file (review 3), so a stale entry from a failed join is replaced at the
+  next one (a load can't run while that player is online, `player_admission.rs:327-334`). Every (·, uuid) entry
+  is dropped by a `before` hook on the leave path's `release_player_admission` (`player_admission.rs:640`, after
+  the leave save; a rejoin waits for it). Memory player storage, where neither hook runs: entries are made on first
+  use and kept for the server's life, nothing is written.
+- **World and server** (review 2): wincode through `SavedDataManager::save_wincode` (async, atomic; `weld.bin` in
+  each world's `data/`, and the domain's default world's for server data, as SteelMC's scoreboard does,
+  `scoreboard.rs:562`), saved by an `async` head hook on `save_command_data` (`server/mod.rs:923`: the 5-minute
+  autosave and shutdown, after the tick trackers are waited). World data is loaded at `World::new` beside
+  `ChunkTicketStorage::load` (`world/mod.rs:400`); server data beside `DomainScoreboards::load` (`server/mod.rs:
+  829`, and the second constructor's `:215`), where each domain's default world is known (review 3). Every world is
+  built at start (`server/mod.rs:800-825`). RAM-only worlds: memory only (`SavedDataManager` gives `None`).
+- **Chunk and block, by region** (reviews 1 to 3): Weld keeps one map per **region** (32×32 chunks) per world,
+  with the **set** of its chunks in use. An `async` head hook on `ChunkHolder::apply_empty_step`
+  (`chunk/chunk_holder.rs:937`, which every chunk goes through, generated or loaded, RAM-only too; it has the
+  position, and the world through its context) reads the region's side file `<world>/weld/r.<x>.<z>.weld` the first
+  time (once per region, however many chunks load at once) and counts a pending load; a `tail` on it ends the
+  pending load when it returns an error (a cancel or a failed load). The chunk joins the set at
+  `on_entity_chunk_loaded` (`world/entity_management.rs:348`; it fires again on level changes and revival,
+  `generation_readiness.rs:153`, so it's an insert) and leaves it at `on_entity_chunk_unload_finalized` (`:391`,
+  after the chunk's own save; a revived chunk never reaches it). A region with an empty set and no pending load is
+  written, if changed (temp and rename, a per-region lock, on `spawn_blocking`), and dropped; changed open regions
+  are also written on the 5-minute autosave and at shutdown (the `save_command_data` head; the chunk tasks are
+  stopped by then, `run_loop.rs:113-130`). A region reopened while its write is pending is served from memory.
+  Nothing runs under SteelMC's region lock. A chunk counts as loaded while it is in the set; a `set` for any other
+  chunk is refused with one warning per mod. RAM-only worlds: never read or written, kept while the world lives.
+- **Per block**: a queued `set` records the key of the block at the position when it **applies** (after the
+  call's own `set_block`s). The `set_block` hooks 7b has (`writes.rs`) drop an entry when the block there becomes a
+  different block (same block, new state: kept), and a read checks the key too (worldgen and direct chunk writes
+  skip the hooks). Pistons don't carry it, as vanilla doesn't carry plain blocks' state. A corrupt chunk that is
+  regenerated keeps its chunk entries (documented; block entries fail the key check).
+- **Crashes**, both directions: SteelMC writes a chunk in place when it unloads and players when they leave, with
+  no periodic save. Weld's side files are written at those moments and on the 5-minute autosave, so a long-open
+  region loses at most five minutes, but after a crash a side file may be older **or newer** than the chunk or
+  player it belongs to: a claim may cover a chunk that rolled back, a counter may be ahead. The per-block key
+  check keeps a value off a different block. Documented.
+- **A missing mod's entries are kept**, whichever way the mod went (Sjims, 2026-12-20): written back unchanged, so
+  re-adding it finds its data. 7f's removal keeps them too by default: its question gets a third answer, `all`
+  ("also delete its saved data"), and `weld_api.toml` gets `remove_mod_data = false` beside `missing_mods` for
+  starts nobody answers. A mod that left only data (no blocks or items, so 7f never asks) has its data deleted
+  offline by `weld steel world forget <mod>` (the world tools' lock, a backup first). A key no longer declared by
+  a present mod is listed by `weld steel world check`.
+- **Threads**: player entries under one lock per (domain, uuid); region maps under one lock each, held only to copy
+  a value; world and server entries under one lock each. All file IO is async or on `spawn_blocking`, never on a
+  world worker or under a SteelMC lock; shutdown awaits it (the command-data save is awaited before
+  `world.cleanup`, `run_loop.rs:130-148`).
+- **Out of scope**: offline players (an admin command reading another player's data), per-entity data (9i).
+
+### Performance budget
+
+- No mod declares data: no side files, one check per hook site.
+- A read or write: a lock, a hash lookup and a serde step (well under a microsecond for small values).
+- A region with entries: one file write when SteelMC closes or flushes it.
+
+### Bugs we could cause, and the tests
+
+| Bug | Consequence | Test | Step |
+|---|---|---|---|
+| A player value is lost at a rejoin or restart | the feature doesn't work | unit: set, save, load, read | 9c-1 |
+| A domain switch saves the target domain's entries under the source | data swaps between domains | unit: switch, each domain has its own | 9c-1 |
+| A failed join leaves a stale entry (review 3) | wrong data at the next join | unit: load, fail, load: the file's entry | 9c-1 |
+| A successful domain switch loses the target's entries (review 3) | data gone | unit: switch, read the target's | 9c-1 |
+| Memory player storage loses entries (review 3) | data gone at a rejoin | unit: memory storage, rejoin, read | 9c-1 |
+| A `set` where no queue is open is lost (review 3) | silent loss | unit: `set` in a before event applies | 9c-1 |
+| An undecodable value is overwritten | silent loss | unit: bad bytes read as unset, kept on save, replaced by a `set` | 9c-1 |
+| A missing mod's data is dropped | lost when a mod is off for a while | unit: unknown keys written back unchanged | 9c-1 |
+| Two mods declare one key | one overwrites the other | unit: a duplicate key is a registration error | 9c-1 |
+| SteelMC's own files change | the way out breaks | unit: no data, no side files, SteelMC's bytes the same | 9c-1 |
+| The forms read values differently | lost on a form change | unit: a value written natively reads the same through weld-mod's serde | 9c-1 |
+| World or server data isn't saved before a crash | lost since start | unit: the autosave writes it | 9c-1 |
+| World or server data isn't loaded at start (review 2) | empty after restart | unit: save, new `World`, read | 9c-1 |
+| A hook that fails after `set` keeps the change (review 2) | half-done | unit: panic after `set`: unchanged | 9c-1 |
+| A cancelled use keeps a data change (review 2) | half a cancelled action | unit: mod A sets, mod B cancels: unset | 9c-1 |
+| A failed domain switch saves source entries under the target (review 2) | data moves domains | unit: the failure path (`domain_switch.rs:314`) | 9c-1 |
+| A revived chunk loses its entries | lost data | unit: set, start unloading, revive, read | 9c-2 |
+| A region's entries are lost at close | lost data | unit: set, close the region, reopen, read | 9c-2 |
+| A value stays on a changed block | data on the wrong block | unit: set, break, place the same block: unset | 9c-2 |
+| A write to an unloaded chunk | data nobody loads | unit: refused, one warning | 9c-2 |
+| A RAM-only world writes side files | junk files | unit: none written | 9c-2 |
+| A long-open region loses its data in a crash (review 2) | lost since load | unit: the autosave writes a changed open region | 9c-2 |
+| A region reopened while its write is pending reads the old file (review 2) | lost changes | unit: close, reopen before the write: memory | 9c-2 |
+| A queued `set_block` wipes a `set` from the same hook (review 2) | a new machine without progress | unit: place and set in one hook: kept | 9c-2 |
+| A generated chunk's region overwrites its side file (review 3) | every entry of the region lost | unit: side file on disk, generate a chunk there, close: entries kept | 9c-2 |
+| A level change or revival counts a chunk twice (review 3) | a region never closes | unit: repeated load events, one finalize: closed | 9c-2 |
+| A cancelled or failed load pins its region (review 3) | a region never closes | unit: failing load: pending ended | 9c-2 |
+| 7f's plain `yes` deletes a mod's data | lost on a re-add | unit: `yes` keeps `<mod>:` entries | 9c-3 |
+| `all`, `remove_mod_data` or `forget` leaves entries | junk forever | unit: each drops every `<mod>:` entry, with a backup | 9c-3 |
+
+### Build order
+
+1. **9c-1: player, world and server data**, both forms. Example Gems: a player's mined ruby count, told on joining.
+2. **9c-2: chunk and block data** by region. Example Gems: the ruby polisher keeps its progress.
+3. **9c-3: removal**: the `all` answer and `remove_mod_data`, `weld steel world forget`, `world check` listing
+   undeclared keys and the size of each mod's data.
+
+### Decisions (Sjims, 2026-12-20)
+
+1. A missing mod's data is kept, both when the mod is just taken out and by 7f's `yes`; `all`,
+   `remove_mod_data = true` and `weld steel world forget` delete it.
+2. Scopes: player (per domain), world, server (per domain), chunk, block. A cross-domain player scope waits for a
+   mod that needs it.
+3. Values are serde_json.
+
+Status: **ready to build** (draft 4; review 3 judged it ready once its findings were in).
+
 ## 7. Cross-cutting, for every sub-step
 
 - **Both forms, always**: each call in `weld_api` and in WIT (a patch version per sub-step), `weld-mod` wrapping it.
