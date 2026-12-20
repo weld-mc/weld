@@ -1,6 +1,6 @@
 //! Mods' data files (api.md 9a): `data/<namespace>/...` in Fabric's layout and vanilla 26.3's formats, read
 //! once at start inside the registration window. Woven mods' files are embedded by the weave (`DATA`); packages
-//! carry theirs. Vanilla's own tag files (`VANILLA_DATA`) are read by the same code, as the base of the tag graph.
+//! carry theirs. Vanilla's own tag files (`tags::VANILLA_DATA`, embedded by the build-script insert) are read by the same code, as the base of the tag graph.
 //!
 //! Tags (`tags`, 9a-1) and recipes (`recipes`, 9a-2) are read; loot tables follow. Every mistake goes to the registrar's errors with
 //! the mod and the file named, so one start lists them all.

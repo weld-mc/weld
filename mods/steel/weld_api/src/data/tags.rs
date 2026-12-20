@@ -283,14 +283,18 @@ impl Walk<'_> {
     }
 }
 
-/// Vanilla's tag files (`VANILLA_DATA`, from the server's source), read once: `(folder, tag, source)`, and any
+/// Vanilla's data files, extracted by SteelMC's build from the server jar and listed by weld_api's build-script
+/// insert (`write_vanilla_data`): `(data/minecraft/... path, bytes)`.
+const VANILLA_DATA: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/weld_vanilla_data.rs"));
+
+/// Vanilla's tag files (`VANILLA_DATA`), read once: `(folder, tag, source)`, and any
 /// mistakes reading them (reported at the first final resolve).
 fn vanilla() -> &'static (Vec<(&'static str, String, Source)>, Vec<String>) {
     static VANILLA_TAGS: OnceLock<(Vec<(&'static str, String, Source)>, Vec<String>)> = OnceLock::new();
     VANILLA_TAGS.get_or_init(|| {
         let mut out = Vec::new();
         let mut errors = Vec::new();
-        for (path, bytes) in crate::mods::VANILLA_DATA {
+        for (path, bytes) in VANILLA_DATA {
             // Vanilla's tags for registries SteelMC keeps no tags for (`game_event`, `villager_trade`, ...): not ours.
             let read = match super::classify(path) {
                 Ok(super::Kind::Tag { folder, tag }) => read_file(VANILLA, path, bytes, None).map(|s| s.map(|s| (folder, tag, s))),

@@ -86,6 +86,15 @@ call = "blocks::build"
 count = 1
 hook = "crate::weld::add_vanilla_behavior"
 
+# Vanilla's data files (its tags), embedded for the tag graph once SteelMC's build has extracted them.
+[[inject]]
+file = "steel-core/build/build.rs"
+target = "main"
+at = "after"
+call = "loot_tables::build"
+count = 1
+hook = "crate::weld::write_vanilla_data"
+
 # The adapter every modded block gets (src/adapter.rs): every `BlockBehavior` method passes the call on to
 # the block's base behaviour, generated from the trait so methods SteelMC adds later are covered too.
 # `get_drops` (the declared drops, or `on_drops`), `use_item_on` (`on_used`), `spawn_after_break` (no

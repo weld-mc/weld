@@ -125,3 +125,50 @@ fn unexpected(stmt: &str) -> ! {
     let shown: String = stmt.chars().take(200).collect();
     panic!("Weld (weld_api): SteelMC's generated block behaviours changed shape, near `{shown}`; update insert/steel_core_build.rs")
 }
+
+/// The folders of vanilla's data that `weld_api` reads (api.md 9a): the tags, for the tag graph.
+const VANILLA_FOLDERS: &[&str] = &["tags"];
+
+/// Hook (`after` the `loot_tables::build` call in `main`): writes `weld_vanilla_data.rs` to `OUT_DIR`, vanilla's
+/// data files as `("data/minecraft/...", include_bytes!(...))`, sorted by path, for `weld_api::data`. Done here,
+/// not by the weave: SteelMC extracts these files from the server jar in steel-utils' build script (a build
+/// dependency of steel-core, so it has run by now), and a fresh checkout doesn't have them before that.
+pub fn write_vanilla_data<T>(_: &mut T) {
+    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+    let root = Path::new(&manifest).join("../steel-utils/build_assets/builtin_datapacks/minecraft");
+    let mut files = Vec::new();
+    for folder in VANILLA_FOLDERS {
+        let dir = root.join(folder);
+        println!("cargo:rerun-if-changed={}", dir.display());
+        walk(&dir, &mut files);
+    }
+    let mut entries: Vec<(String, String)> = files
+        .iter()
+        .map(|p| {
+            let inner = p.strip_prefix(&root).expect("under the root").components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+            let full = std::fs::canonicalize(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            (format!("data/minecraft/{inner}"), full.to_string_lossy().trim_start_matches(r"\\?\").to_owned())
+        })
+        .collect();
+    entries.sort();
+    assert!(!entries.is_empty(), "Weld API: no vanilla data files in {} (SteelMC's extraction moved?)", root.display());
+    let mut s = String::from("&[\n");
+    for (path, full) in entries {
+        s += &format!("    ({path:?}, include_bytes!({full:?})),\n");
+    }
+    s += "]\n";
+    let out = std::env::var("OUT_DIR").expect("OUT_DIR");
+    std::fs::write(Path::new(&out).join("weld_vanilla_data.rs"), s).expect("writing weld_vanilla_data.rs");
+}
+
+fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("Weld API: {}: {e}", dir.display()));
+    for entry in entries {
+        let path = entry.expect("a folder entry").path();
+        if path.is_dir() {
+            walk(&path, out);
+        } else if path.extension().is_some_and(|e| e == "json") {
+            out.push(path);
+        }
+    }
+}

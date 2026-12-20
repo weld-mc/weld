@@ -418,9 +418,11 @@ purpose (`random_sequence`, `__comment`, ...), listed in one place.
 
 ### As built: 9a-1, files, tags and conditions
 
-- **Files.** The weave embeds each mod's `data/**` as `DATA` (any namespace, must be under one) and vanilla's tag
-  files as `VANILLA_DATA`, from `vanilla_data` in weld.toml (`steel-utils/build_assets/builtin_datapacks/
-  minecraft`), by a path relative to the generated file so any work copy builds. **Changed from the design:**
+- **Files.** The weave embeds each mod's `data/**` as `DATA` (any namespace, must be under one). Vanilla's tag
+  files are embedded as `VANILLA_DATA` by weld_api's build-script insert (`write_vanilla_data`, after
+  `loot_tables::build` in steel-core's build script), not by the weave: SteelMC extracts them from the server jar
+  in steel-utils' build script (a build dependency of steel-core), so a fresh checkout has none when the weave
+  runs (CI failed on that with a `vanilla_data` setting in weld.toml, since removed). **Changed from the design:**
   vanilla's files are embedded as JSON and read by the same reader as mods' (not a generated table): one reader,
   which the no-change test then checks on all of vanilla's files. Vanilla's tags for registries SteelMC keeps
   none for (`game_event`, `villager_trade`) are skipped.
