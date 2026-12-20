@@ -49,6 +49,9 @@ wasmtime::component::bindgen!({
         "weld:api/hooks.joined-event": JoinedCall,
         "weld:api/hooks.left-event": LeftCall,
         "weld:api/hooks.loot-event": LootCall,
+        "weld:api/hooks.damage-event": DamageCall,
+        "weld:api/hooks.hurt-event": HurtCall,
+        "weld:api/hooks.server-event": ServerCall,
     },
 });
 
@@ -61,7 +64,7 @@ use weld::api::log::Level;
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 13;
+pub const API_PATCH: u32 = 14;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -474,6 +477,12 @@ enum EventKind {
     PlayerJoined,
     PlayerLeft,
     Loot,
+    EntityDamage,
+    EntityDamaged,
+    EntityDeath,
+    ServerTick,
+    ServerStarted,
+    ServerStopping,
 }
 
 /// A block being built by a package (the `block-builder` resource).
@@ -1025,6 +1034,24 @@ impl weld::api::registrar::Host for State {
     }
     fn on_loot(&mut self, hook: u32) {
         self.ops.push(Op::Event(EventKind::Loot, hook));
+    }
+    fn on_entity_damage(&mut self, hook: u32) {
+        self.ops.push(Op::Event(EventKind::EntityDamage, hook));
+    }
+    fn on_entity_damaged(&mut self, hook: u32) {
+        self.ops.push(Op::Event(EventKind::EntityDamaged, hook));
+    }
+    fn on_entity_death(&mut self, hook: u32) {
+        self.ops.push(Op::Event(EventKind::EntityDeath, hook));
+    }
+    fn on_server_tick(&mut self, hook: u32) {
+        self.ops.push(Op::Event(EventKind::ServerTick, hook));
+    }
+    fn on_server_started(&mut self, hook: u32) {
+        self.ops.push(Op::Event(EventKind::ServerStarted, hook));
+    }
+    fn on_server_stopping(&mut self, hook: u32) {
+        self.ops.push(Op::Event(EventKind::ServerStopping, hook));
     }
     fn on_client_message(&mut self, channel: String, hook: u32) {
         self.ops.push(Op::ClientMessage(channel, hook));
@@ -2390,6 +2417,200 @@ pub(crate) fn call_player_joined(live: Option<&mut Live>, n: u32, ev: &super::ev
     Ok(())
 }
 
+// ---- Step 9b's events (events_ii) ----
+
+fn entity_info(e: super::events_ii::EntityView<'_>) -> weld::api::hooks::EntityInfo {
+    weld::api::hooks::EntityInfo {
+        kind: e.kind(),
+        uuid: e.uuid(),
+        pos: hook_wire::pos(e.pos()),
+        health: e.health(),
+        player_name: e.player_name(),
+        main_hand: e.main_hand(),
+        off_hand: e.off_hand(),
+    }
+}
+
+/// What a WebAssembly `on_entity_damage` handler is lent: copies, and the amount it sets.
+pub struct DamageCall {
+    entity: weld::api::hooks::EntityInfo,
+    damage_type: String,
+    amount: f32,
+    attacker: Option<weld::api::hooks::EntityInfo>,
+    direct: Option<weld::api::hooks::EntityInfo>,
+    tells: Vec<(String, String)>,
+}
+
+/// What a WebAssembly `on_entity_damaged` or `on_entity_death` handler is lent.
+pub struct HurtCall {
+    entity: weld::api::hooks::EntityInfo,
+    damage_type: String,
+    amount: f32,
+    attacker: Option<weld::api::hooks::EntityInfo>,
+    direct: Option<weld::api::hooks::EntityInfo>,
+    tells: Vec<(String, String)>,
+    world: Arc<crate::world::World>,
+    owner: &'static str,
+}
+
+/// What a WebAssembly server event handler is lent.
+pub struct ServerCall {
+    server: Arc<crate::server::Server>,
+    owner: &'static str,
+    tick: u64,
+    tells: Vec<(String, String)>,
+}
+
+impl weld::api::hooks::HostDamageEvent for State {
+    fn entity(&mut self, r: Resource<DamageCall>) -> weld::api::hooks::EntityInfo {
+        self.lent(&r).map(|c| c.entity.clone()).unwrap_or_else(no_entity)
+    }
+    fn damage_type(&mut self, r: Resource<DamageCall>) -> String {
+        self.lent(&r).map(|c| c.damage_type.clone()).unwrap_or_default()
+    }
+    fn amount(&mut self, r: Resource<DamageCall>) -> f32 {
+        self.lent(&r).map_or(0.0, |c| c.amount)
+    }
+    fn set_amount(&mut self, r: Resource<DamageCall>, amount: f32) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.amount = if amount.is_nan() { 0.0 } else { amount.max(0.0) };
+        }
+    }
+    fn attacker(&mut self, r: Resource<DamageCall>) -> Option<weld::api::hooks::EntityInfo> {
+        self.lent(&r).and_then(|c| c.attacker.clone())
+    }
+    fn direct(&mut self, r: Resource<DamageCall>) -> Option<weld::api::hooks::EntityInfo> {
+        self.lent(&r).and_then(|c| c.direct.clone())
+    }
+    fn tell(&mut self, r: Resource<DamageCall>, player_id: String, message: String) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.tells.push((player_id, message));
+        }
+    }
+    fn drop(&mut self, _r: Resource<DamageCall>) -> wasmtime::Result<()> {
+        Ok(())
+    }
+}
+
+impl weld::api::hooks::HostHurtEvent for State {
+    fn entity(&mut self, r: Resource<HurtCall>) -> weld::api::hooks::EntityInfo {
+        self.lent(&r).map(|c| c.entity.clone()).unwrap_or_else(no_entity)
+    }
+    fn damage_type(&mut self, r: Resource<HurtCall>) -> String {
+        self.lent(&r).map(|c| c.damage_type.clone()).unwrap_or_default()
+    }
+    fn amount(&mut self, r: Resource<HurtCall>) -> f32 {
+        self.lent(&r).map_or(0.0, |c| c.amount)
+    }
+    fn attacker(&mut self, r: Resource<HurtCall>) -> Option<weld::api::hooks::EntityInfo> {
+        self.lent(&r).and_then(|c| c.attacker.clone())
+    }
+    fn direct(&mut self, r: Resource<HurtCall>) -> Option<weld::api::hooks::EntityInfo> {
+        self.lent(&r).and_then(|c| c.direct.clone())
+    }
+    fn tell(&mut self, r: Resource<HurtCall>, player_id: String, message: String) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.tells.push((player_id, message));
+        }
+    }
+    fn world(&mut self, r: Resource<HurtCall>) -> Resource<WorldCall> {
+        let world = self.lent(&r).map(|c| WorldCall::event(&c.world, c.owner));
+        self.lend(WorldCall(world.and_then(|w| w.0)))
+    }
+    fn drop(&mut self, _r: Resource<HurtCall>) -> wasmtime::Result<()> {
+        Ok(())
+    }
+}
+
+impl weld::api::hooks::HostServerEvent for State {
+    fn tick(&mut self, r: Resource<ServerCall>) -> u64 {
+        self.lent(&r).map_or(0, |c| c.tick)
+    }
+    fn world(&mut self, r: Resource<ServerCall>, dimension: String) -> Option<Resource<WorldCall>> {
+        let world = self.lent(&r).and_then(|c| {
+            let key: steel_utils::Identifier = dimension.parse().ok()?;
+            c.server.worlds.get(&key).map(|w| WorldCall::event(w, c.owner))
+        })?;
+        Some(self.lend(world))
+    }
+    fn players(&mut self, r: Resource<ServerCall>) -> Vec<weld::api::hooks::OnlinePlayer> {
+        let Some(c) = self.lent(&r) else { return Vec::new() };
+        let ev = super::events_ii::ServerEvent { server: &c.server, owner: c.owner, tick: c.tick };
+        ev.players()
+            .into_iter()
+            .map(|p| weld::api::hooks::OnlinePlayer { name: p.name, id: p.id, dimension: p.dimension, pos: hook_wire::pos(p.pos) })
+            .collect()
+    }
+    fn tell(&mut self, r: Resource<ServerCall>, player_id: String, message: String) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.tells.push((player_id, message));
+        }
+    }
+    fn drop(&mut self, _r: Resource<ServerCall>) -> wasmtime::Result<()> {
+        Ok(())
+    }
+}
+
+fn no_entity() -> weld::api::hooks::EntityInfo {
+    weld::api::hooks::EntityInfo { kind: String::new(), uuid: String::new(), pos: hook_wire::pos(super::hooks::Pos { x: 0, y: 0, z: 0 }), health: None, player_name: None, main_hand: String::new(), off_hand: String::new() }
+}
+
+/// A WebAssembly mod's `on_entity_damage` handler number `n`: its verdict, and the amount it set.
+pub(crate) fn call_entity_damage(live: Option<&mut Live>, n: u32, ev: &super::events_ii::DamageEvent<'_>) -> Result<super::events::Verdict, String> {
+    let call = DamageCall {
+        entity: entity_info(ev.entity()),
+        damage_type: ev.damage_type(),
+        amount: ev.amount(),
+        attacker: ev.attacker().map(entity_info),
+        direct: ev.direct().map(entity_info),
+        tells: Vec::new(),
+    };
+    let ((verdict,), call): ((weld::api::hooks::Verdict,), DamageCall) = call_hook(live, "call-entity-damage", call, |c| (n, c))?;
+    ev.set_amount(call.amount);
+    for (id, m) in &call.tells {
+        ev.tell(id, m);
+    }
+    Ok(match verdict {
+        weld::api::hooks::Verdict::Allow => super::events::Verdict::Allow,
+        weld::api::hooks::Verdict::Cancel => super::events::Verdict::Cancel,
+    })
+}
+
+/// A WebAssembly mod's `on_entity_damaged` (or, `death`, `on_entity_death`) handler number `n`.
+pub(crate) fn call_entity_hurt(live: Option<&mut Live>, n: u32, ev: &super::events_ii::HurtEvent<'_>, death: bool) -> Result<(), String> {
+    let call = HurtCall {
+        entity: entity_info(ev.entity()),
+        damage_type: ev.damage_type(),
+        amount: ev.amount(),
+        attacker: ev.attacker().map(entity_info),
+        direct: ev.direct().map(entity_info),
+        tells: Vec::new(),
+        world: Arc::clone(&ev.world),
+        owner: ev.owner,
+    };
+    let export = if death { "call-entity-death" } else { "call-entity-damaged" };
+    let ((), call): ((), HurtCall) = call_hook(live, export, call, |c| (n, c))?;
+    for (id, m) in &call.tells {
+        ev.tell(id, m);
+    }
+    Ok(())
+}
+
+/// A WebAssembly mod's server event handler number `n`: `which` is 0 tick, 1 started, 2 stopping.
+pub(crate) fn call_server_event(live: Option<&mut Live>, n: u32, ev: &super::events_ii::ServerEvent<'_>, which: u8) -> Result<(), String> {
+    let call = ServerCall { server: Arc::clone(ev.server), owner: ev.owner, tick: ev.tick, tells: Vec::new() };
+    let export = match which {
+        0 => "call-server-tick",
+        1 => "call-server-started",
+        _ => "call-server-stopping",
+    };
+    let ((), call): ((), ServerCall) = call_hook(live, export, call, |c| (n, c))?;
+    for (id, m) in &call.tells {
+        ev.tell(id, m);
+    }
+    Ok(())
+}
+
 /// A WebAssembly mod's `on_player_left` handler number `n`. Nothing is delivered: the player is leaving.
 pub(crate) fn call_player_left(live: Option<&mut Live>, n: u32, ev: &super::events::LeftEvent<'_>) -> Result<(), String> {
     let call = EventCall::new(ev.world, ev.owner, ev.player, ev.pos());
@@ -2594,6 +2815,12 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                     EventKind::PlayerJoined => e.player_joined.push((owner, Hook::Wasm(n))),
                     EventKind::PlayerLeft => e.player_left.push((owner, Hook::Wasm(n))),
                     EventKind::Loot => e.loot.push((owner, Hook::Wasm(n))),
+                    EventKind::EntityDamage => e.entity_damage.push((owner, Hook::Wasm(n))),
+                    EventKind::EntityDamaged => e.entity_damaged.push((owner, Hook::Wasm(n))),
+                    EventKind::EntityDeath => e.entity_death.push((owner, Hook::Wasm(n))),
+                    EventKind::ServerTick => e.server_tick.push((owner, Hook::Wasm(n))),
+                    EventKind::ServerStarted => e.server_started.push((owner, Hook::Wasm(n))),
+                    EventKind::ServerStopping => e.server_stopping.push((owner, Hook::Wasm(n))),
                 }
             }
             Op::ChangeDrops(block, loot) => reg.change_drops(block, loot),
@@ -2936,7 +3163,7 @@ mod tests {
         assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.13"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.14"));
         // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
         let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
         assert_eq!(reg.out.drops[0].loot, glow);
@@ -3371,7 +3598,7 @@ mod tests {
             block_placed: vec![(owner, Hook::Wasm(0))],
             player_joined: vec![(owner, Hook::Wasm(0))],
             player_left: vec![(owner, Hook::Wasm(0))],
-            loot: vec![],
+            ..Events::default()
         };
         let fixture = crate::test_support::fresh_test_world("wasm_events");
         let world = &fixture.world;

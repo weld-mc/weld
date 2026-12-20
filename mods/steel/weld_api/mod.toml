@@ -592,3 +592,111 @@ target = "RecipeRegistry::by_key"
 file = "steel-registry/src/recipe/registry.rs"
 visibility = "crate"
 target = "RecipeRegistry::by_type"
+
+# ---- Step 9b's events (src/events_ii.rs, design api.md 9b) ----
+
+[[inject]]
+file = "steel-core/src/player/game_mode/item_interaction.rs"
+target = "use_item"
+at = "head"
+hook = "item_use"
+
+[[inject]]
+file = "steel-core/src/player/game_mode/item_interaction.rs"
+target = "use_item_on"
+at = "head"
+hook = "block_use"
+
+[[inject]]
+file = "steel-core/src/player/game_mode/entity_interaction.rs"
+target = "Player::interact_on"
+at = "head"
+hook = "entity_use"
+
+# Damage and death: the trait default every living entity's damage runs (9b-1 taught the weaver these).
+[[inject]]
+file = "steel-core/src/entity/living_entity.rs"
+target = "LivingEntity::default_hurt_server"
+at = "before"
+call = "is_sleeping"
+count = 1
+fn_args = true
+fn_args_mut = true
+hook = "entity_damage"
+
+[[inject]]
+file = "steel-core/src/entity/living_entity.rs"
+target = "LivingEntity::default_hurt_server"
+at = "after"
+call = "actually_hurt"
+count = 1
+call_args = true
+hook = "entity_damaged"
+
+[[inject]]
+file = "steel-core/src/entity/living_entity.rs"
+target = "LivingEntity::default_hurt_server"
+at = "before"
+call = "die"
+count = 1
+call_args = true
+hook = "entity_dies"
+
+[[inject]]
+file = "steel-core/src/entity/living_entity.rs"
+target = "LivingEntity::default_hurt_server"
+at = "after"
+call = "die"
+count = 1
+call_args = true
+hook = "entity_died"
+
+[[inject]]
+file = "steel-core/src/player/lifecycle/respawn.rs"
+target = "Player::finish_respawn_replacement"
+at = "after"
+call = "resend_player_context"
+count = 1
+fn_args = true
+call_args = true
+hook = "player_respawned"
+
+[[inject]]
+file = "steel-core/src/server/mod.rs"
+target = "Server::queue_player_chat"
+at = "head"
+hook = "chat"
+
+[[inject]]
+file = "steel-core/src/server/run_loop.rs"
+target = "Server::tick_command_data_autosave"
+at = "head"
+hook = "server_tick"
+
+[[inject]]
+file = "steel-core/src/server/player_admission.rs"
+target = "Server::process_player_joins"
+at = "head"
+hook = "server_started"
+
+[[inject]]
+file = "steel-core/src/server/run_loop.rs"
+target = "Server::save_and_shutdown"
+at = "before"
+call = "Vec::new"
+count = 1
+hook = "server_stopping"
+
+[[inject]]
+file = "steel-core/src/player/game_mode/block_breaking.rs"
+target = "BlockBreakingManager::destroy_block"
+at = "arg"
+call = "destroy_block_effect"
+arg = 2
+count = 1
+hook = "break_effect_viewer"
+
+[[widen]]
+file = "steel-core/src/player/game_mode/block_breaking.rs"
+visibility = "crate"
+target = "BlockBreakingManager::destroy_block"

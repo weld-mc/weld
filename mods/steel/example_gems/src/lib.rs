@@ -174,6 +174,24 @@ pub fn register(reg: &mut Registrar) {
             ev.add("example_gems:ruby", n);
         }
     });
+
+    // Step 9b's events. A ruby in the off hand halves fall damage.
+    reg.on_entity_damage(|ev| {
+        if ev.damage_type() == "minecraft:fall" && ev.entity().off_hand() == "example_gems:ruby" {
+            ev.set_amount(ev.amount() / 2.0);
+        }
+        Verdict::Allow
+    });
+    // A player who dies is told where, to find their things.
+    reg.on_entity_death(|ev| {
+        let who = ev.entity();
+        if who.is_player() {
+            let p = who.pos();
+            ev.tell(&who.uuid(), &format!("You died at {} {} {}.", p.x, p.y, p.z));
+        }
+    });
+    reg.on_server_started(|ev| weld_mod::log::info(&format!("Example Gems: the rubies are ready (tick {})", ev.tick())));
+    reg.on_server_stopping(|ev| weld_mod::log::info(&format!("Example Gems: goodbye to {} players", ev.players().len())));
 }
 
 /// How far ruby sense reaches, in blocks.

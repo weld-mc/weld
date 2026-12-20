@@ -388,6 +388,11 @@ pub mod weld_mod {
         pub use super::super::weld_api::loot_event::{LootEvent, LootItem};
     }
 
+    /// Step 9b's events: damage and death of any living entity, the server's tick, start and stop.
+    pub mod events_ii {
+        pub use super::super::weld_api::events_ii::{DamageEvent, DamagedEvent, DeathEvent, EntityView, HurtEvent, OnlinePlayer, ServerEvent};
+    }
+
     /// The names a mod uses.
     pub mod prelude {
         pub use super::events::Verdict;

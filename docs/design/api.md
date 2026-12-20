@@ -769,6 +769,23 @@ step column maps onto them: its 9b-2 and 9b-6 rows are 9b-1's, its 9b-3, 9b-4 an
    respawn; player tick; `break_block_as_player` and `by_mod`; Example Gems' ruby pickaxe vein-mines ruby ore.
    WIT 0.1.14 finished; the release.
 
+### As built: 9b-1, entity and server events
+
+- **The weaver** hooks trait default methods (`Trait::method`); a method without a default body is refused with
+  a hint to hook each type's own. The spike wove all 13 sites, 9b-2's too; "started" became a head on
+  `Server::process_player_joins` (the same moment: `before` is refused in `run_game_tick`, which takes `self`).
+- **`events_ii`** holds the new events: `on_entity_damage` (a `Verdict`, `set_amount`), `on_entity_damaged`,
+  `on_entity_death` (the killing hit's amount, kept from `actually_hurt`), `on_server_tick`, `on_server_started`,
+  `on_server_stopping`. `EntityView` gains `main_hand` and `off_hand` (Example Gems needs the off hand);
+  `tell(player_id, msg)` sits on the events, not the view, so both forms match.
+- **WIT 0.1.14** has `entity-info` and `online-player` records and `damage-event`, `hurt-event` and `server-event`
+  resources; a WebAssembly handler's amount and messages are copied back after the call. 9b-2 adds its events to
+  the same 0.1.14.
+- **Tests**: a cancel takes no health; `set_amount`, with NaN and negatives as 0; `/kill` and the void not asked;
+  a death once with its killing hit; a totem save and a removed entity are no death; held items; a source scan
+  that fails when SteelMC adds a `hurt_server` override or calls `die` elsewhere. Server events are checked in
+  game (they need a running server).
+
 ### Open questions
 
 1. **Entity use is added to the outline**: **decided, yes** (Sjims, 2026-12-20: "the less a dev has to do a

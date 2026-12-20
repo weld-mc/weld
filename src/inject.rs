@@ -26,8 +26,9 @@ pub struct FnRef<'a> {
     attrs: &'a [syn::Attribute],
 }
 
-/// Finds `function`, `Type::method` (the inherent method, or the only trait method of that name)
-/// or `<Type as Trait>::method`, at the top level of the file or in inline modules.
+/// Finds `function`, `Type::method` (the inherent method, or the only trait method of that name),
+/// `<Type as Trait>::method`, or `Trait::method` (a trait's default body, which every type that doesn't
+/// override it runs), at the top level of the file or in inline modules.
 pub fn find_fn<'a>(ast: &'a syn::File, target: &str) -> Result<FnRef<'a>> {
     let (ty, tr, name) = if let Some(rest) = target.strip_prefix('<') {
         let Some((inner, method)) = rest.split_once(">::") else { bail!("can't read target `{target}`") };
@@ -41,7 +42,11 @@ pub fn find_fn<'a>(ast: &'a syn::File, target: &str) -> Result<FnRef<'a>> {
     };
     let mut inherent = Vec::new();
     let mut traits: Vec<(String, FnRef)> = Vec::new();
-    collect_fns(&ast.items, ty, name, &mut inherent, &mut traits);
+    let mut bodiless = false;
+    collect_fns(&ast.items, ty, name, &mut inherent, &mut traits, &mut bodiless);
+    if bodiless && inherent.is_empty() {
+        bail!("`{target}` is a trait method without a default body: hook the types' own methods (`<Type as Trait>::{name}`)");
+    }
     let not_found = || anyhow::anyhow!("`{target}` not found (the server may have renamed or moved it)");
     let Some(ty) = ty else {
         return match inherent.len() {
@@ -75,6 +80,7 @@ fn collect_fns<'a>(
     name: &str,
     inherent: &mut Vec<FnRef<'a>>,
     traits: &mut Vec<(String, FnRef<'a>)>,
+    bodiless: &mut bool,
 ) {
     for item in items {
         match item {
@@ -101,9 +107,22 @@ fn collect_fns<'a>(
                     }
                 }
             }
+            // `Trait::method`: the default body counts as the method itself (there is no inherent one to prefer).
+            syn::Item::Trait(t) if ty.is_some_and(|ty| t.ident == ty) => {
+                for it in &t.items {
+                    let syn::TraitItem::Fn(f) = it else { continue };
+                    if f.sig.ident != name {
+                        continue;
+                    }
+                    match &f.default {
+                        Some(block) => inherent.push(FnRef { sig: &f.sig, block, attrs: &f.attrs }),
+                        None => *bodiless = true,
+                    }
+                }
+            }
             syn::Item::Mod(m) => {
                 if let Some((_, items)) = &m.content {
-                    collect_fns(items, ty, name, inherent, traits);
+                    collect_fns(items, ty, name, inherent, traits, bodiless);
                 }
             }
             _ => {}
@@ -624,6 +643,15 @@ impl Food {
 }
 
 trait Tick { fn tick(&mut self, amount: f32) -> i32; }
+trait Living {
+    fn hurt(&self, world: &World, amount: f32) -> bool {
+        if self.is_sleeping() {
+            self.wake();
+        }
+        self.die(world);
+        true
+    }
+}
 impl Tick for Food { fn tick(&mut self, amount: f32) -> i32 { 0 } }
 impl Id { fn chain(&self) -> u32 { self.raw().max(1) } }
 impl Id { fn shared(self: &Arc<Self>, n: i32) -> bool { n > 0 } }
@@ -695,6 +723,27 @@ impl Id { fn shared(self: &Arc<Self>, n: i32) -> bool { n > 0 } }
         all.extend(edits(SOURCE, &ast, &hook("mod_b")).unwrap());
         let err = crate::edit::apply(SOURCE, all).unwrap_err().to_string();
         assert!(err.contains("mod_a") && err.contains("mod_b") && err.contains("can't both apply"), "{err}");
+    }
+
+    /// 9b-1: a trait's default body (SteelMC's `LivingEntity::default_hurt_server`, the one body every living
+    /// entity's damage runs) can be hooked by `Trait::method`, at every kind, with the function's arguments.
+    #[test]
+    fn a_trait_default_method_can_be_hooked() {
+        let living = |at: &str, extra: &str| weave(&base(at, extra).replace("Food::tick", "Living::hurt"));
+        let out = living("head", "").unwrap();
+        assert!(out.contains("fn hurt(&self, mut world: &World, mut amount: f32) -> bool {"), "{out}");
+        assert!(out.contains("if let Some(__weld_ret) = m::hook(self, &mut world, &mut amount) { return __weld_ret; }"), "{out}");
+        let out = living("before", "call = \"is_sleeping\"\ncount = 1\nfn_args = true\nfn_args_mut = true").unwrap();
+        assert!(out.contains("if { if let Some(__weld_ret) = m::hook(self, &mut world, &mut amount) { return __weld_ret; } self.is_sleeping() } {"), "{out}");
+        let out = living("after", "call = \"die\"\ncall_args = true").unwrap();
+        assert!(out.contains("m::hook(self, &world"), "{out}");
+        let out = living("tail", "").unwrap();
+        assert!(out.contains("m::hook(self, &mut __weld_r)"), "{out}");
+        // A trait method without a body has nothing to weave into: refused by name, with what to do instead.
+        let err = weave(&base("head", "").replace("Food::tick", "Tick::tick")).unwrap_err().to_string();
+        assert!(err.contains("`Tick::tick` is a trait method without a default body"), "{err}");
+        // `Type::method` still finds the type's own methods, as before.
+        assert!(weave(&base("head", "")).unwrap().contains("pub fn tick(&mut self, mut amount: f32)"));
     }
 
     #[test]

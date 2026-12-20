@@ -382,6 +382,246 @@ pub mod events {
     }
 }
 
+/// Step 9b's events (Weld's api.md 9b): damage and death of any living entity, and the server's tick, start
+/// and stop. The same names and methods as woven mods' `events_ii`.
+pub mod events_ii {
+    use std::cell::RefCell;
+
+    use super::events::Verdict;
+    use super::hooks::{Pos, World, pos};
+    use super::host_hooks as host;
+
+    /// An entity an event is about (a copy).
+    #[derive(Debug, Clone)]
+    pub struct EntityView(host::EntityInfo);
+
+    impl EntityView {
+        /// Its type, `"minecraft:zombie"`; `"minecraft:player"` for players.
+        #[must_use]
+        pub fn kind(&self) -> String {
+            self.0.kind.clone()
+        }
+        /// Its id (a UUID); a player's is their profile id.
+        #[must_use]
+        pub fn uuid(&self) -> String {
+            self.0.uuid.clone()
+        }
+        /// Where it stands (the block its feet are in).
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos)
+        }
+        /// Its health, for a living entity.
+        #[must_use]
+        pub fn health(&self) -> Option<f32> {
+            self.0.health
+        }
+        /// What it holds in its main hand, `"minecraft:diamond_sword"`; `"minecraft:air"` for nothing.
+        #[must_use]
+        pub fn main_hand(&self) -> String {
+            self.0.main_hand.clone()
+        }
+        /// What it holds in its off hand.
+        #[must_use]
+        pub fn off_hand(&self) -> String {
+            self.0.off_hand.clone()
+        }
+        /// Whether it's a player.
+        #[must_use]
+        pub fn is_player(&self) -> bool {
+            self.0.player_name.is_some()
+        }
+        /// The player's name, for a player.
+        #[must_use]
+        pub fn player_name(&self) -> Option<String> {
+            self.0.player_name.clone()
+        }
+    }
+
+    /// What `on_entity_damage` handlers get: a living entity (players too) is about to be hurt.
+    pub struct DamageEvent<'a>(&'a host::DamageEvent);
+    impl DamageEvent<'_> {
+        /// The entity being hurt.
+        #[must_use]
+        pub fn entity(&self) -> EntityView {
+            EntityView(self.0.entity())
+        }
+        /// The damage type, `"minecraft:fall"`.
+        #[must_use]
+        pub fn damage_type(&self) -> String {
+            self.0.damage_type()
+        }
+        /// The amount, as an earlier mod may have set it.
+        #[must_use]
+        pub fn amount(&self) -> f32 {
+            self.0.amount()
+        }
+        /// Changes the amount; later mods see the new one. Negative or not-a-number becomes 0.
+        pub fn set_amount(&self, amount: f32) {
+            self.0.set_amount(amount);
+        }
+        /// The entity that caused it (the shooter, the attacker), if any.
+        #[must_use]
+        pub fn attacker(&self) -> Option<EntityView> {
+            self.0.attacker().map(EntityView)
+        }
+        /// The entity that hit (the arrow), if any.
+        #[must_use]
+        pub fn direct(&self) -> Option<EntityView> {
+            self.0.direct().map(EntityView)
+        }
+        /// Sends a player in the entity's world (by id) a chat message (when the handler returns).
+        pub fn tell(&self, player_id: &str, message: &str) {
+            self.0.tell(player_id, message);
+        }
+    }
+
+    /// What `on_entity_damaged` (a hit landed) and `on_entity_death` (it died) handlers get.
+    pub struct HurtEvent<'a>(&'a host::HurtEvent);
+    /// What `on_entity_damaged` handlers get.
+    pub type DamagedEvent<'a> = HurtEvent<'a>;
+    /// What `on_entity_death` handlers get.
+    pub type DeathEvent<'a> = HurtEvent<'a>;
+    impl HurtEvent<'_> {
+        /// The entity hurt, or that died.
+        #[must_use]
+        pub fn entity(&self) -> EntityView {
+            EntityView(self.0.entity())
+        }
+        /// The damage type.
+        #[must_use]
+        pub fn damage_type(&self) -> String {
+            self.0.damage_type()
+        }
+        /// The amount taken (for a death, the killing hit's).
+        #[must_use]
+        pub fn amount(&self) -> f32 {
+            self.0.amount()
+        }
+        /// The entity that caused it (for a death, the killer), if any.
+        #[must_use]
+        pub fn attacker(&self) -> Option<EntityView> {
+            self.0.attacker().map(EntityView)
+        }
+        /// The entity that hit (the arrow), if any.
+        #[must_use]
+        pub fn direct(&self) -> Option<EntityView> {
+            self.0.direct().map(EntityView)
+        }
+        /// The entity's world, to change it (applied when the handler returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+        /// Sends a player in the entity's world (by id) a chat message (when the handler returns).
+        pub fn tell(&self, player_id: &str, message: &str) {
+            self.0.tell(player_id, message);
+        }
+    }
+
+    /// A player online, as the server events see them.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct OnlinePlayer {
+        pub name: String,
+        /// A UUID.
+        pub id: String,
+        /// Their world, `"minecraft:overworld"`.
+        pub dimension: String,
+        pub pos: Pos,
+    }
+
+    /// What `on_server_tick`, `on_server_started` and `on_server_stopping` handlers get.
+    pub struct ServerEvent<'a>(&'a host::ServerEvent);
+    impl ServerEvent<'_> {
+        /// Ticks since the server started (the first is 1).
+        #[must_use]
+        pub fn tick(&self) -> u64 {
+            self.0.tick()
+        }
+        /// A world by its dimension, to read and change it (applied when the handler returns).
+        #[must_use]
+        pub fn world(&self, dimension: &str) -> Option<World> {
+            self.0.world(dimension).map(World)
+        }
+        /// The players online.
+        #[must_use]
+        pub fn players(&self) -> Vec<OnlinePlayer> {
+            self.0.players().into_iter().map(|p| OnlinePlayer { name: p.name, id: p.id, dimension: p.dimension, pos: pos(p.pos) }).collect()
+        }
+        /// Sends a player (by id) a chat message (when the handler returns).
+        pub fn tell(&self, player_id: &str, message: &str) {
+            self.0.tell(player_id, message);
+        }
+    }
+
+    type DamageHandler = Box<dyn Fn(&DamageEvent<'_>) -> Verdict + Send + Sync>;
+    type HurtHandler = Box<dyn Fn(&HurtEvent<'_>) + Send + Sync>;
+    type ServerHandler = Box<dyn Fn(&ServerEvent<'_>) + Send + Sync>;
+
+    thread_local! {
+        static DAMAGE: RefCell<Vec<DamageHandler>> = const { RefCell::new(Vec::new()) };
+        static DAMAGED: RefCell<Vec<HurtHandler>> = const { RefCell::new(Vec::new()) };
+        static DEATH: RefCell<Vec<HurtHandler>> = const { RefCell::new(Vec::new()) };
+        static TICK: RefCell<Vec<ServerHandler>> = const { RefCell::new(Vec::new()) };
+        static STARTED: RefCell<Vec<ServerHandler>> = const { RefCell::new(Vec::new()) };
+        static STOPPING: RefCell<Vec<ServerHandler>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn add<H>(list: &'static std::thread::LocalKey<RefCell<Vec<H>>>, handler: H) -> u32 {
+        list.with_borrow_mut(|v| {
+            v.push(handler);
+            u32::try_from(v.len() - 1).expect("fewer than 4 billion handlers")
+        })
+    }
+
+    fn run<H, R>(list: &'static std::thread::LocalKey<RefCell<Vec<H>>>, n: u32, what: &str, f: impl FnOnce(&H) -> R) -> R {
+        let ran = list.with_borrow(|v| v.get(n as usize).map(f));
+        ran.unwrap_or_else(|| panic!("the server asked for {what} handler {n}, which this mod never registered"))
+    }
+
+    pub(super) fn add_damage(h: DamageHandler) -> u32 {
+        add(&DAMAGE, h)
+    }
+    pub(super) fn add_damaged(h: HurtHandler) -> u32 {
+        add(&DAMAGED, h)
+    }
+    pub(super) fn add_death(h: HurtHandler) -> u32 {
+        add(&DEATH, h)
+    }
+    pub(super) fn add_server(which: u8, h: ServerHandler) -> u32 {
+        match which {
+            0 => add(&TICK, h),
+            1 => add(&STARTED, h),
+            _ => add(&STOPPING, h),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn __call_entity_damage(n: u32, ev: &host::DamageEvent) -> host::Verdict {
+        match run(&DAMAGE, n, "entity damage", |h| h(&DamageEvent(ev))) {
+            Verdict::Allow => host::Verdict::Allow,
+            Verdict::Cancel => host::Verdict::Cancel,
+        }
+    }
+    #[doc(hidden)]
+    pub fn __call_entity_damaged(n: u32, ev: &host::HurtEvent) {
+        run(&DAMAGED, n, "entity damaged", |h| h(&HurtEvent(ev)));
+    }
+    #[doc(hidden)]
+    pub fn __call_entity_death(n: u32, ev: &host::HurtEvent) {
+        run(&DEATH, n, "entity death", |h| h(&HurtEvent(ev)));
+    }
+    #[doc(hidden)]
+    pub fn __call_server(which: u8, n: u32, ev: &host::ServerEvent) {
+        let list = match which {
+            0 => &TICK,
+            1 => &STARTED,
+            _ => &STOPPING,
+        };
+        run(list, n, "server event", |h| h(&ServerEvent(ev)));
+    }
+}
+
 /// The names a mod uses (the conditions are in `loot`: `use weld_mod::loot::*;`).
 /// Mod screens (Weld's client.md 8c): `reg.menu(..)` describes one, `UseContext::open_menu` opens it. The same
 /// names and methods as woven mods'.
@@ -1456,6 +1696,32 @@ impl Registrar {
         host::on_loot(events::add_loot(Box::new(handler)));
     }
 
+    /// Before a living entity is hurt (players too): `Verdict::Cancel` stops the hit, `ev.set_amount` changes
+    /// it. Not asked for `/kill` and the void.
+    pub fn on_entity_damage(&mut self, handler: impl Fn(&events_ii::DamageEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        host::on_entity_damage(events_ii::add_damage(Box::new(handler)));
+    }
+    /// After a hit landed on a living entity (the health is taken).
+    pub fn on_entity_damaged(&mut self, handler: impl Fn(&events_ii::DamagedEvent<'_>) + Send + Sync + 'static) {
+        host::on_entity_damaged(events_ii::add_damaged(Box::new(handler)));
+    }
+    /// After a living entity died (players too; not a totem save).
+    pub fn on_entity_death(&mut self, handler: impl Fn(&events_ii::DeathEvent<'_>) + Send + Sync + 'static) {
+        host::on_entity_death(events_ii::add_death(Box::new(handler)));
+    }
+    /// At the end of every server tick, with every world idle.
+    pub fn on_server_tick(&mut self, handler: impl Fn(&events_ii::ServerEvent<'_>) + Send + Sync + 'static) {
+        host::on_server_tick(events_ii::add_server(0, Box::new(handler)));
+    }
+    /// Once, at the end of the first tick, before any player has joined.
+    pub fn on_server_started(&mut self, handler: impl Fn(&events_ii::ServerEvent<'_>) + Send + Sync + 'static) {
+        host::on_server_started(events_ii::add_server(1, Box::new(handler)));
+    }
+    /// Once at shutdown, after players were disconnected and before their data and the worlds are saved.
+    pub fn on_server_stopping(&mut self, handler: impl Fn(&events_ii::ServerEvent<'_>) + Send + Sync + 'static) {
+        host::on_server_stopping(events_ii::add_server(2, Box::new(handler)));
+    }
+
     /// Goes through blocks (vanilla and every mod's) at the end of registration: `.with_tag(..).each(..)`.
     pub fn blocks(&mut self) -> Blocks<'_> {
         Blocks { _reg: self, tag: None }
@@ -1965,6 +2231,24 @@ macro_rules! export {
             }
             fn call_client_message(hook: u32, data: ::std::vec::Vec<u8>, ctx: &$crate::bindings::weld::api::hooks::MessageContext) {
                 $crate::messages::__call_client_message(hook, &data, ctx)
+            }
+            fn call_entity_damage(hook: u32, ev: &$crate::bindings::weld::api::hooks::DamageEvent) -> $crate::bindings::weld::api::hooks::Verdict {
+                $crate::events_ii::__call_entity_damage(hook, ev)
+            }
+            fn call_entity_damaged(hook: u32, ev: &$crate::bindings::weld::api::hooks::HurtEvent) {
+                $crate::events_ii::__call_entity_damaged(hook, ev)
+            }
+            fn call_entity_death(hook: u32, ev: &$crate::bindings::weld::api::hooks::HurtEvent) {
+                $crate::events_ii::__call_entity_death(hook, ev)
+            }
+            fn call_server_tick(hook: u32, ev: &$crate::bindings::weld::api::hooks::ServerEvent) {
+                $crate::events_ii::__call_server(0, hook, ev)
+            }
+            fn call_server_started(hook: u32, ev: &$crate::bindings::weld::api::hooks::ServerEvent) {
+                $crate::events_ii::__call_server(1, hook, ev)
+            }
+            fn call_server_stopping(hook: u32, ev: &$crate::bindings::weld::api::hooks::ServerEvent) {
+                $crate::events_ii::__call_server(2, hook, ev)
             }
         }
         $crate::bindings::__export_world!(__WeldMod with_types_in $crate::bindings);

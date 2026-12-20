@@ -55,6 +55,7 @@ pub mod content;
 pub mod changes;
 pub mod data;
 pub mod events;
+pub mod events_ii;
 pub mod loot_event;
 pub mod hooks;
 pub mod hud;
@@ -90,6 +91,10 @@ pub use menus::{forget_player, mark_with_client, menu_removed};
 pub use keys::{tick_keys, weld_payload};
 pub use events::{block_break, block_broken, block_placed, player_joined_event, player_left_event, resend_kept_block_entities};
 pub use writes::{set_block_ended, set_block_if_unchanged_started, set_block_started};
+pub use events_ii::{
+    block_use, break_effect_viewer, chat, entity_damage, entity_damaged, entity_died, entity_dies, entity_use, item_use, player_respawned,
+    server_started, server_stopping, server_tick,
+};
 
 use crate::behavior::items::BlockItem;
 use crate::behavior::{BlockBehavior, BlockBehaviorRegistry, DefaultBlockBehavior, ItemBehavior, ItemBehaviorRegistry};
@@ -427,6 +432,37 @@ impl<'a> Registrar<'a> {
     /// Runs as a player leaves (their data is already saved; world changes count).
     pub fn on_player_left(&mut self, handler: impl Fn(&events::LeftEvent<'_>) + Send + Sync + 'static) {
         self.events.player_left.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+
+    /// Before a living entity is hurt (players too): `Verdict::Cancel` stops the hit, `ev.set_amount` changes it
+    /// (`events_ii`). Not asked for `/kill` and the void.
+    pub fn on_entity_damage(&mut self, handler: impl Fn(&events_ii::DamageEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        self.events.entity_damage.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+
+    /// After a hit landed on a living entity (the health is taken).
+    pub fn on_entity_damaged(&mut self, handler: impl Fn(&events_ii::DamagedEvent<'_>) + Send + Sync + 'static) {
+        self.events.entity_damaged.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+
+    /// After a living entity died (players too; not a totem save).
+    pub fn on_entity_death(&mut self, handler: impl Fn(&events_ii::DeathEvent<'_>) + Send + Sync + 'static) {
+        self.events.entity_death.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+
+    /// At the end of every server tick, with every world idle.
+    pub fn on_server_tick(&mut self, handler: impl Fn(&events_ii::ServerEvent<'_>) + Send + Sync + 'static) {
+        self.events.server_tick.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+
+    /// Once, at the end of the first tick, before any player has joined.
+    pub fn on_server_started(&mut self, handler: impl Fn(&events_ii::ServerEvent<'_>) + Send + Sync + 'static) {
+        self.events.server_started.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+
+    /// Once at shutdown, after players were disconnected and before their data and the worlds are saved.
+    pub fn on_server_stopping(&mut self, handler: impl Fn(&events_ii::ServerEvent<'_>) + Send + Sync + 'static) {
+        self.events.server_stopping.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
     }
 
     /// Runs on every loot roll (block drops, chests, mobs, fishing...), and may change its items

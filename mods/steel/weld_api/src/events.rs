@@ -336,6 +336,13 @@ pub(crate) struct Events {
     pub(crate) player_joined: Vec<(ModRef, Hook<JoinedHandler>)>,
     pub(crate) player_left: Vec<(ModRef, Hook<LeftHandler>)>,
     pub(crate) loot: Vec<(ModRef, Hook<super::loot_event::LootHandler>)>,
+    // Step 9b (`events_ii`).
+    pub(crate) entity_damage: Vec<(ModRef, Hook<super::events_ii::DamageHandler>)>,
+    pub(crate) entity_damaged: Vec<(ModRef, Hook<super::events_ii::HurtHandler>)>,
+    pub(crate) entity_death: Vec<(ModRef, Hook<super::events_ii::HurtHandler>)>,
+    pub(crate) server_tick: Vec<(ModRef, Hook<super::events_ii::ServerHandler>)>,
+    pub(crate) server_started: Vec<(ModRef, Hook<super::events_ii::ServerHandler>)>,
+    pub(crate) server_stopping: Vec<(ModRef, Hook<super::events_ii::ServerHandler>)>,
 }
 
 /// The run's handlers, fixed when registration ends (`freeze`).
@@ -346,8 +353,37 @@ pub(crate) fn freeze(events: Events) {
     let _ = EVENTS.set(events);
 }
 
-fn events() -> Option<&'static Events> {
+pub(crate) fn events() -> Option<&'static Events> {
+    #[cfg(test)]
+    if let Some(test) = TEST_EVENTS.with(std::cell::Cell::get) {
+        return Some(test);
+    }
     EVENTS.get()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own event handlers, on its thread (the run's list is fixed once).
+    static TEST_EVENTS: std::cell::Cell<Option<&'static Events>> = const { std::cell::Cell::new(None) };
+}
+
+/// Sets this thread's event handlers for a test, until the guard is dropped (the test threads are reused).
+/// Leaked: tests only.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn set_test_events(events: Events) -> TestEvents {
+    TEST_EVENTS.with(|t| t.set(Some(Box::leak(Box::new(events)))));
+    TestEvents
+}
+
+#[cfg(test)]
+pub(crate) struct TestEvents;
+
+#[cfg(test)]
+impl Drop for TestEvents {
+    fn drop(&mut self) {
+        TEST_EVENTS.with(|t| t.set(None));
+    }
 }
 
 /// The `on_loot` handlers (none before registration ends).
@@ -431,7 +467,7 @@ impl Events {
 }
 
 /// Runs one after-event handler and applies its world changes.
-fn after<E, F: std::ops::Deref<Target = G>, G: Fn(&E) + ?Sized>(
+pub(crate) fn after<E, F: std::ops::Deref<Target = G>, G: Fn(&E) + ?Sized>(
     owner: ModRef,
     name: &str,
     hook: &Hook<F>,

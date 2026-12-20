@@ -3,7 +3,7 @@
 // Versions (wasm.md §1): additions go in a patch version while on 0.1 (a mod built for 0.1.0 runs on a
 // 0.1.1 server); the server reads a mod's version from its imports. Builders and contexts are resources,
 // not records, so they can grow without breaking older mods.
-package weld:api@0.1.13;
+package weld:api@0.1.14;
 
 /// Declared drops (`loot_model.rs`): a mod's `Loot` as a flat list of nodes. Children come before their
 /// parent, the root is last, and a node only points back (the server refuses a list that doesn't). Added in
@@ -317,6 +317,68 @@ interface hooks {
         fortune: func() -> s32;
     }
 
+    /// An entity an event is about, copied for the call (0.1.14, api.md 9b).
+    record entity-info {
+        /// "minecraft:zombie"; "minecraft:player" for players.
+        kind: string,
+        /// A UUID; a player's is their profile id.
+        uuid: string,
+        /// The block its feet are in.
+        pos: pos,
+        /// For a living entity.
+        health: option<f32>,
+        /// For a player.
+        player-name: option<string>,
+        /// What it holds, "minecraft:diamond_sword"; "minecraft:air" for nothing.
+        main-hand: string,
+        off-hand: string,
+    }
+
+    /// What `on-entity-damage` gets (0.1.14): a living entity (players too) is about to be hurt. Not asked for
+    /// `/kill` and the void.
+    resource damage-event {
+        entity: func() -> entity-info;
+        /// "minecraft:fall", "minecraft:player_attack".
+        damage-type: func() -> string;
+        /// As an earlier mod may have set it.
+        amount: func() -> f32;
+        /// Later mods see the new amount; negative or not-a-number becomes 0.
+        set-amount: func(amount: f32);
+        /// The entity that caused it (the shooter, the attacker).
+        attacker: func() -> option<entity-info>;
+        /// The entity that hit (the arrow); the attacker for a melee hit.
+        direct: func() -> option<entity-info>;
+        /// Sends a player in the entity's world (by id) a chat message, when the handler returns.
+        tell: func(player-id: string, message: string);
+    }
+
+    /// What `on-entity-damaged` (a hit landed) and `on-entity-death` (it died) get (0.1.14).
+    resource hurt-event {
+        entity: func() -> entity-info;
+        damage-type: func() -> string;
+        /// The amount taken; for a death, the killing hit's.
+        amount: func() -> f32;
+        attacker: func() -> option<entity-info>;
+        direct: func() -> option<entity-info>;
+        tell: func(player-id: string, message: string);
+        /// The entity's world, to change it.
+        %world: func() -> %world;
+    }
+
+    /// A player online, as the server events see them (0.1.14).
+    record online-player { name: string, id: string, dimension: string, pos: pos }
+
+    /// What the server events get (0.1.14): every world is idle, so changes apply at once (loaded chunks only).
+    resource server-event {
+        /// Ticks since the server started (the first is 1).
+        tick: func() -> u64;
+        /// A world by its dimension ("minecraft:overworld").
+        %world: func(dimension: string) -> option<%world>;
+        players: func() -> list<online-player>;
+        /// Sends a player (by id) a chat message, when the handler returns.
+        tell: func(player-id: string, message: string);
+    }
+
     /// What `on-drops` gets: one of the mod's blocks is broken.
     resource drops-context {
         /// An empty hand when no player broke it.
@@ -464,6 +526,13 @@ interface registrar {
     on-player-left: func(hook: u32);
     /// The loot event (0.1.4).
     on-loot: func(hook: u32);
+    /// Step 9b's events (0.1.14): damage (before), damaged and death (after); the server's tick, start and stop.
+    on-entity-damage: func(hook: u32);
+    on-entity-damaged: func(hook: u32);
+    on-entity-death: func(hook: u32);
+    on-server-tick: func(hook: u32);
+    on-server-started: func(hook: u32);
+    on-server-stopping: func(hook: u32);
     /// Changing other blocks' drops (0.1.5): `change-drops` on a block the mod doesn't own, where the nodes
     /// at `current` (empty `pick`s) stand for `Loot::current()` (a new `loot-node` case would change the
     /// variant's type for every older package); `blocks-each`
@@ -496,6 +565,7 @@ world weld-mod {
     import hooks;
     use hooks.{use-context, drops-context, placed-context, neighbor-context, tick-context, used, drops};
     use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event, menu-context, key-context, message-context};
+    use hooks.{damage-event, hurt-event, server-event};
     use registrar.{other-block};
 
     /// Runs once, in the registration window.
@@ -530,4 +600,11 @@ world weld-mod {
     export call-key: func(hook: u32, ctx: borrow<key-context>);
     /// A message from the mod's client part (0.1.12), by handler number.
     export call-client-message: func(hook: u32, data: list<u8>, ctx: borrow<message-context>);
+    /// Step 9b's events (0.1.14), by handler number.
+    export call-entity-damage: func(hook: u32, ev: borrow<damage-event>) -> verdict;
+    export call-entity-damaged: func(hook: u32, ev: borrow<hurt-event>);
+    export call-entity-death: func(hook: u32, ev: borrow<hurt-event>);
+    export call-server-tick: func(hook: u32, ev: borrow<server-event>);
+    export call-server-started: func(hook: u32, ev: borrow<server-event>);
+    export call-server-stopping: func(hook: u32, ev: borrow<server-event>);
 }
