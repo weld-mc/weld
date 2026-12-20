@@ -78,6 +78,16 @@ pub mod events {
     /// What `on_block_break` handlers get: the block a player is about to break.
     pub struct BreakEvent<'a>(&'a host::BreakEvent);
     impl BreakEvent<'_> {
+        /// Whether a mod queued this break (`break_block_as_player`): a vein miner ignores its own.
+        #[must_use]
+        pub fn by_mod(&self) -> bool {
+            self.0.by_mod()
+        }
+        /// Breaks a block as the player at their next tick, with their tool, drops, events and protection;
+        /// checked again then (the same block, the same item in hand). At most 64 wait per player.
+        pub fn break_block_as_player(&self, at: Pos) {
+            self.0.break_block_as_player(super::hooks::host_pos(at));
+        }
         player!();
         /// The player's HUD: the mod's elements (`Registrar::hud`).
         #[must_use]
@@ -103,6 +113,16 @@ pub mod events {
     /// What `on_block_broken` handlers get: a block a player broke (its loot comes right after).
     pub struct BrokenEvent<'a>(&'a host::BrokenEvent);
     impl BrokenEvent<'_> {
+        /// Whether a mod queued this break (`break_block_as_player`): a vein miner ignores its own.
+        #[must_use]
+        pub fn by_mod(&self) -> bool {
+            self.0.by_mod()
+        }
+        /// Breaks a block as the player at their next tick, with their tool, drops, events and protection;
+        /// checked again then (the same block, the same item in hand). At most 64 wait per player.
+        pub fn break_block_as_player(&self, at: Pos) {
+            self.0.break_block_as_player(super::hooks::host_pos(at));
+        }
         /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
         /// dropped for a player whose game doesn't run it (`has_client_code`).
         pub fn send_to_client(&self, channel: &str, data: &[u8]) {
@@ -144,6 +164,11 @@ pub mod events {
     /// What `on_block_placed` handlers get: a block a player placed.
     pub struct PlacedEvent<'a>(&'a host::PlacedEvent);
     impl PlacedEvent<'_> {
+        /// Breaks a block as the player at their next tick, with their tool, drops, events and protection;
+        /// checked again then (the same block, the same item in hand). At most 64 wait per player.
+        pub fn break_block_as_player(&self, at: Pos) {
+            self.0.break_block_as_player(super::hooks::host_pos(at));
+        }
         /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
         /// dropped for a player whose game doesn't run it (`has_client_code`).
         pub fn send_to_client(&self, channel: &str, data: &[u8]) {
@@ -180,6 +205,11 @@ pub mod events {
     /// What `on_player_joined` handlers get: a player who is now fully in the world.
     pub struct JoinedEvent<'a>(&'a host::JoinedEvent);
     impl JoinedEvent<'_> {
+        /// Breaks a block as the player at their next tick, with their tool, drops, events and protection;
+        /// checked again then (the same block, the same item in hand). At most 64 wait per player.
+        pub fn break_block_as_player(&self, at: Pos) {
+            self.0.break_block_as_player(super::hooks::host_pos(at));
+        }
         /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
         /// dropped for a player whose game doesn't run it (`has_client_code`).
         pub fn send_to_client(&self, channel: &str, data: &[u8]) {
@@ -388,7 +418,7 @@ pub mod events_ii {
     use std::cell::RefCell;
 
     use super::events::Verdict;
-    use super::hooks::{Pos, World, pos};
+    use super::hooks::{Face, Hand, Held, Pos, State, World, pos};
     use super::host_hooks as host;
 
     /// An entity an event is about (a copy).
@@ -554,6 +584,199 @@ pub mod events_ii {
         }
     }
 
+    /// A use handler's answer.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum UseVerdict {
+        /// Not this mod's business: later mods are asked, then the game's own use runs.
+        Pass,
+        /// Stop the use; later mods aren't asked, and every mod's world changes, gifts and breaks are dropped.
+        Cancel,
+        /// The mod did it: later mods aren't asked and the game's own use doesn't run.
+        Handled,
+    }
+
+    /// What `on_item_use`, `on_block_use` and `on_entity_use` handlers get: a player right-clicks with a hand.
+    /// World changes, gifts and breaks wait until every mod answered and are dropped on a cancel; messages and
+    /// HUD changes are sent anyway.
+    pub struct UseEvent<'a>(&'a host::UseEvent);
+    /// What `on_item_use` handlers get.
+    pub type ItemUseEvent<'a> = UseEvent<'a>;
+    /// What `on_block_use` handlers get.
+    pub type BlockUseEvent<'a> = UseEvent<'a>;
+    /// What `on_entity_use` handlers get.
+    pub type EntityUseEvent<'a> = UseEvent<'a>;
+    impl UseEvent<'_> {
+        /// The player's name.
+        #[must_use]
+        pub fn player_name(&self) -> String {
+            self.0.player_name()
+        }
+        /// The player's id (a UUID).
+        #[must_use]
+        pub fn player_id(&self) -> String {
+            self.0.player_id()
+        }
+        /// Where the player is.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos())
+        }
+        /// The hand used.
+        #[must_use]
+        pub fn hand(&self) -> Hand {
+            match self.0.hand() {
+                host::Hand::Main => Hand::Main,
+                host::Hand::Off => Hand::Off,
+            }
+        }
+        /// What that hand holds.
+        #[must_use]
+        pub fn held(&self) -> Held {
+            Held(self.0.held())
+        }
+        /// The block clicked, for a block use.
+        #[must_use]
+        pub fn block(&self) -> Option<Pos> {
+            self.0.block().map(pos)
+        }
+        /// The side of it clicked, for a block use.
+        #[must_use]
+        pub fn face(&self) -> Option<Face> {
+            self.0.face().map(|f| match f {
+                host::Face::Down => Face::Down,
+                host::Face::Up => Face::Up,
+                host::Face::North => Face::North,
+                host::Face::South => Face::South,
+                host::Face::West => Face::West,
+                host::Face::East => Face::East,
+            })
+        }
+        /// The block's state, for a block use.
+        #[must_use]
+        pub fn state(&self) -> Option<State> {
+            self.0.state().map(State)
+        }
+        /// The entity clicked, for an entity use.
+        #[must_use]
+        pub fn entity(&self) -> Option<EntityView> {
+            self.0.entity().map(EntityView)
+        }
+        /// Sends the player a chat message (also when the use is cancelled).
+        pub fn tell_player(&self, message: &str) {
+            self.0.tell_player(message);
+        }
+        /// The player's HUD: the mod's elements (`Registrar::hud`).
+        #[must_use]
+        pub fn hud(&self) -> super::hud::Hud<'_> {
+            super::hud::Hud(self.0)
+        }
+        /// Gives the player `count` of an item, unless a mod cancels the use.
+        pub fn give(&self, item: &str, count: i32) {
+            self.0.give(item, count);
+        }
+        /// The player's world, to change it (applied unless a mod cancels the use).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+        /// Breaks a block as the player at their next tick (unless a mod cancels the use).
+        pub fn break_block_as_player(&self, at: Pos) {
+            self.0.break_block_as_player(super::hooks::host_pos(at));
+        }
+    }
+
+    /// What `on_chat` handlers get: a chat line a player sent (signed: read only).
+    pub struct ChatEvent<'a>(&'a host::ChatEvent);
+    impl ChatEvent<'_> {
+        /// The player's name.
+        #[must_use]
+        pub fn player_name(&self) -> String {
+            self.0.player_name()
+        }
+        /// The player's id (a UUID).
+        #[must_use]
+        pub fn player_id(&self) -> String {
+            self.0.player_id()
+        }
+        /// Where the player is.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos())
+        }
+        /// The line, as typed.
+        #[must_use]
+        pub fn message(&self) -> String {
+            self.0.message()
+        }
+        /// Sends the player a chat message.
+        pub fn tell_player(&self, message: &str) {
+            self.0.tell_player(message);
+        }
+    }
+
+    /// What `on_player_tick` and `on_player_respawned` handlers get.
+    pub struct PlayerEvent<'a>(&'a host::PlayerEvent);
+    /// What `on_player_tick` handlers get.
+    pub type PlayerTickEvent<'a> = PlayerEvent<'a>;
+    /// What `on_player_respawned` handlers get.
+    pub type RespawnEvent<'a> = PlayerEvent<'a>;
+    impl PlayerEvent<'_> {
+        /// The player's name.
+        #[must_use]
+        pub fn player_name(&self) -> String {
+            self.0.player_name()
+        }
+        /// The player's id (a UUID).
+        #[must_use]
+        pub fn player_id(&self) -> String {
+            self.0.player_id()
+        }
+        /// Where the player is.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos())
+        }
+        /// For a respawn: after dying (`false` when leaving the End, and on a tick).
+        #[must_use]
+        pub fn after_death(&self) -> bool {
+            self.0.after_death()
+        }
+        /// Sends the player a chat message.
+        pub fn tell_player(&self, message: &str) {
+            self.0.tell_player(message);
+        }
+        /// The player's HUD: the mod's elements (`Registrar::hud`).
+        #[must_use]
+        pub fn hud(&self) -> super::hud::Hud<'_> {
+            super::hud::Hud(self.0)
+        }
+        /// Gives the player `count` of an item; what doesn't fit drops at their feet.
+        pub fn give(&self, item: &str, count: i32) {
+            self.0.give(item, count);
+        }
+        /// The player's world, to change it (applied when the handler returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+        /// Breaks a block as the player at their next tick.
+        pub fn break_block_as_player(&self, at: Pos) {
+            self.0.break_block_as_player(super::hooks::host_pos(at));
+        }
+        /// Sends `data` to the mod's client part in this player's game, on `channel` (when the handler returns).
+        pub fn send_to_client(&self, channel: &str, data: &[u8]) {
+            self.0.send_to_client(channel, data);
+        }
+        /// Whether the mod's client code runs in this player's game.
+        #[must_use]
+        pub fn has_client_code(&self) -> bool {
+            self.0.has_client_code()
+        }
+    }
+
+    type UseHandler = Box<dyn Fn(&UseEvent<'_>) -> UseVerdict + Send + Sync>;
+    type ChatHandler = Box<dyn Fn(&ChatEvent<'_>) -> Verdict + Send + Sync>;
+    type PlayerHandler = Box<dyn Fn(&PlayerEvent<'_>) + Send + Sync>;
     type DamageHandler = Box<dyn Fn(&DamageEvent<'_>) -> Verdict + Send + Sync>;
     type HurtHandler = Box<dyn Fn(&HurtEvent<'_>) + Send + Sync>;
     type ServerHandler = Box<dyn Fn(&ServerEvent<'_>) + Send + Sync>;
@@ -565,6 +788,11 @@ pub mod events_ii {
         static TICK: RefCell<Vec<ServerHandler>> = const { RefCell::new(Vec::new()) };
         static STARTED: RefCell<Vec<ServerHandler>> = const { RefCell::new(Vec::new()) };
         static STOPPING: RefCell<Vec<ServerHandler>> = const { RefCell::new(Vec::new()) };
+        /// Item, block and entity use: one list (the server calls `call-use` with the number).
+        static USE: RefCell<Vec<UseHandler>> = const { RefCell::new(Vec::new()) };
+        static CHAT: RefCell<Vec<ChatHandler>> = const { RefCell::new(Vec::new()) };
+        static PLAYER_TICK: RefCell<Vec<PlayerHandler>> = const { RefCell::new(Vec::new()) };
+        static RESPAWNED: RefCell<Vec<PlayerHandler>> = const { RefCell::new(Vec::new()) };
     }
 
     fn add<H>(list: &'static std::thread::LocalKey<RefCell<Vec<H>>>, handler: H) -> u32 {
@@ -587,6 +815,35 @@ pub mod events_ii {
     }
     pub(super) fn add_death(h: HurtHandler) -> u32 {
         add(&DEATH, h)
+    }
+    pub(super) fn add_use(h: UseHandler) -> u32 {
+        add(&USE, h)
+    }
+    pub(super) fn add_chat(h: ChatHandler) -> u32 {
+        add(&CHAT, h)
+    }
+    pub(super) fn add_player(respawn: bool, h: PlayerHandler) -> u32 {
+        if respawn { add(&RESPAWNED, h) } else { add(&PLAYER_TICK, h) }
+    }
+    #[doc(hidden)]
+    pub fn __call_use(n: u32, ev: &host::UseEvent) -> host::UseVerdict {
+        match run(&USE, n, "use", |h| h(&UseEvent(ev))) {
+            UseVerdict::Pass => host::UseVerdict::Pass,
+            UseVerdict::Cancel => host::UseVerdict::Cancel,
+            UseVerdict::Handled => host::UseVerdict::Handled,
+        }
+    }
+    #[doc(hidden)]
+    pub fn __call_chat(n: u32, ev: &host::ChatEvent) -> host::Verdict {
+        match run(&CHAT, n, "chat", |h| h(&ChatEvent(ev))) {
+            Verdict::Allow => host::Verdict::Allow,
+            Verdict::Cancel => host::Verdict::Cancel,
+        }
+    }
+    #[doc(hidden)]
+    pub fn __call_player(respawn: bool, n: u32, ev: &host::PlayerEvent) {
+        let list = if respawn { &RESPAWNED } else { &PLAYER_TICK };
+        run(list, n, "player event", |h| h(&PlayerEvent(ev)));
     }
     pub(super) fn add_server(which: u8, h: ServerHandler) -> u32 {
         match which {
@@ -942,7 +1199,7 @@ pub mod hud {
             }
         )*};
     }
-    sets_hud!(UseContext, MenuContext, KeyContext, MessageContext, BreakEvent, BrokenEvent, PlacedEvent, JoinedEvent);
+    sets_hud!(UseContext, MenuContext, KeyContext, MessageContext, BreakEvent, BrokenEvent, PlacedEvent, JoinedEvent, UseEvent, PlayerEvent);
 
     /// A player's HUD, from a hook that has one (`ctx.hud()`). Changes are sent when the hook returns; the
     /// wrong setter for an element fails the hook.
@@ -1168,6 +1425,7 @@ pub mod messages {
 
 pub mod prelude {
     pub use super::events::Verdict;
+    pub use super::events_ii::UseVerdict;
     pub use super::hud::{Anchor, ModHud};
     pub use super::keys::{KeyContext, ModKey};
     pub use super::messages::MessageContext;
@@ -1336,7 +1594,7 @@ pub mod hooks {
     pub(crate) const fn pos(p: host::Pos) -> Pos {
         Pos { x: p.x, y: p.y, z: p.z }
     }
-    const fn host_pos(p: Pos) -> host::Pos {
+    pub(crate) const fn host_pos(p: Pos) -> host::Pos {
         host::Pos { x: p.x, y: p.y, z: p.z }
     }
 
@@ -1720,6 +1978,31 @@ impl Registrar {
     /// Once at shutdown, after players were disconnected and before their data and the worlds are saved.
     pub fn on_server_stopping(&mut self, handler: impl Fn(&events_ii::ServerEvent<'_>) + Send + Sync + 'static) {
         host::on_server_stopping(events_ii::add_server(2, Box::new(handler)));
+    }
+    /// A player right-clicks with an item, not at a block: `UseVerdict::Cancel` stops it, `Handled` says the mod
+    /// did it. Also asked when using a block with an item that works on air too (an ender pearl).
+    pub fn on_item_use(&mut self, handler: impl Fn(&events_ii::ItemUseEvent<'_>) -> events_ii::UseVerdict + Send + Sync + 'static) {
+        host::on_item_use(events_ii::add_use(Box::new(handler)));
+    }
+    /// A player right-clicks a block, before the block's own use and placing (a cancel stops both).
+    pub fn on_block_use(&mut self, handler: impl Fn(&events_ii::BlockUseEvent<'_>) -> events_ii::UseVerdict + Send + Sync + 'static) {
+        host::on_block_use(events_ii::add_use(Box::new(handler)));
+    }
+    /// A player right-clicks an entity.
+    pub fn on_entity_use(&mut self, handler: impl Fn(&events_ii::EntityUseEvent<'_>) -> events_ii::UseVerdict + Send + Sync + 'static) {
+        host::on_entity_use(events_ii::add_use(Box::new(handler)));
+    }
+    /// A player's chat line, before it is sent: `Verdict::Cancel` drops it. Commands aren't asked.
+    pub fn on_chat(&mut self, handler: impl Fn(&events_ii::ChatEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        host::on_chat(events_ii::add_chat(Box::new(handler)));
+    }
+    /// Every living player, every tick: keep it short.
+    pub fn on_player_tick(&mut self, handler: impl Fn(&events_ii::PlayerTickEvent<'_>) + Send + Sync + 'static) {
+        host::on_player_tick(events_ii::add_player(false, Box::new(handler)));
+    }
+    /// A player is back in the world after dying (`ev.after_death()`) or leaving the End.
+    pub fn on_player_respawned(&mut self, handler: impl Fn(&events_ii::RespawnEvent<'_>) + Send + Sync + 'static) {
+        host::on_player_respawned(events_ii::add_player(true, Box::new(handler)));
     }
 
     /// Goes through blocks (vanilla and every mod's) at the end of registration: `.with_tag(..).each(..)`.
@@ -2249,6 +2532,18 @@ macro_rules! export {
             }
             fn call_server_stopping(hook: u32, ev: &$crate::bindings::weld::api::hooks::ServerEvent) {
                 $crate::events_ii::__call_server(2, hook, ev)
+            }
+            fn call_use(hook: u32, ev: &$crate::bindings::weld::api::hooks::UseEvent) -> $crate::bindings::weld::api::hooks::UseVerdict {
+                $crate::events_ii::__call_use(hook, ev)
+            }
+            fn call_chat(hook: u32, ev: &$crate::bindings::weld::api::hooks::ChatEvent) -> $crate::bindings::weld::api::hooks::Verdict {
+                $crate::events_ii::__call_chat(hook, ev)
+            }
+            fn call_player_tick(hook: u32, ev: &$crate::bindings::weld::api::hooks::PlayerEvent) {
+                $crate::events_ii::__call_player(false, hook, ev)
+            }
+            fn call_player_respawned(hook: u32, ev: &$crate::bindings::weld::api::hooks::PlayerEvent) {
+                $crate::events_ii::__call_player(true, hook, ev)
             }
         }
         $crate::bindings::__export_world!(__WeldMod with_types_in $crate::bindings);

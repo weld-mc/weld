@@ -140,7 +140,34 @@ pub fn register(reg: &mut Registrar) {
     reg.on_block_broken(|ev| {
         if ev.state().is("minecraft:sea_lantern") {
             ev.world().drop_items(ev.pos(), [("minecraft:glowstone_dust", 2)]);
+            // Step 9b: a sea lantern stacked on it is broken too, as the player (not again for that one).
+            let above = Pos { x: ev.pos().x, y: ev.pos().y + 1, z: ev.pos().z };
+            if !ev.by_mod() && ev.world().block_at(above).is("minecraft:sea_lantern") {
+                ev.break_block_as_player(above);
+            }
         }
+    });
+    // Step 9b's events: glowstone can't be used, chat lines with "secret" are dropped, a respawn after death
+    // gives a loaf, and falls don't hurt.
+    reg.on_block_use(|ev| {
+        if ev.state().is_some_and(|s| s.is("minecraft:glowstone")) {
+            ev.give("minecraft:bread", 5);
+            UseVerdict::Cancel
+        } else {
+            UseVerdict::Pass
+        }
+    });
+    reg.on_chat(|ev| if ev.message().contains("secret") { Verdict::Cancel } else { Verdict::Allow });
+    reg.on_player_respawned(|ev| {
+        if ev.after_death() {
+            ev.give("minecraft:bread", 1);
+        }
+    });
+    reg.on_entity_damage(|ev| {
+        if ev.damage_type() == "minecraft:fall" {
+            ev.set_amount(0.0);
+        }
+        Verdict::Allow
     });
     reg.on_block_placed(|ev| {
         if ev.state().is("minecraft:sea_lantern") {

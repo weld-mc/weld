@@ -29,15 +29,21 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use steel_utils::Identifier;
+use steel_registry::items::item::BlockHitResult;
+use steel_utils::types::InteractionHand;
+use steel_utils::{BlockPos, BlockStateId, Direction, Identifier};
 
+use crate::behavior::InteractionResult;
+use crate::command::CommandQueueFull;
 use crate::entity::damage::DamageSource;
 use crate::entity::{Entity, LivingEntity};
+use crate::player::Player;
+use crate::player::chat::OutgoingChatMessage;
 use crate::server::Server;
 use crate::world::World as SteelWorld;
 
 use super::events::{Verdict, Who, after, events};
-use super::hooks::{Hook, Limits, ModRef, Pos, World};
+use super::hooks::{Face, Hand, Held, Hook, Limits, ModRef, Pos, State, World};
 
 /// An entity an event is about, read when asked (a view for the handler's call, not a handle to keep).
 #[derive(Clone, Copy)]
@@ -265,6 +271,225 @@ impl ServerEvent<'_> {
 pub(crate) type DamageHandler = Arc<dyn Fn(&DamageEvent<'_>) -> Verdict + Send + Sync>;
 pub(crate) type HurtHandler = Arc<dyn Fn(&HurtEvent<'_>) + Send + Sync>;
 pub(crate) type ServerHandler = Arc<dyn Fn(&ServerEvent<'_>) + Send + Sync>;
+pub(crate) type UseHandler = Arc<dyn Fn(&UseEvent<'_>) -> UseVerdict + Send + Sync>;
+pub(crate) type ChatHandler = Arc<dyn Fn(&ChatEvent<'_>) -> Verdict + Send + Sync>;
+pub(crate) type PlayerHandler = Arc<dyn Fn(&PlayerEvent<'_>) + Send + Sync>;
+
+/// A use handler's answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UseVerdict {
+    /// Not this mod's business: later mods are asked, then SteelMC's own use runs.
+    Pass,
+    /// Stop the use (no placing, opening or eating); later mods aren't asked, and every mod's world changes,
+    /// gifts and breaks from this use are dropped.
+    Cancel,
+    /// The mod did the use itself: later mods aren't asked and SteelMC's own use doesn't run.
+    Handled,
+}
+
+/// What `on_item_use`, `on_block_use` and `on_entity_use` handlers get: a player right-clicks with a hand (for
+/// each hand, as the game asks: the main hand first). World changes, gifts and breaks wait until every mod has
+/// answered and are dropped if one cancels; messages and HUD changes are sent at once (to say why).
+pub struct UseEvent<'a> {
+    pub(super) player: &'a Player,
+    pub(super) world: &'a Arc<SteelWorld>,
+    pub(super) owner: &'static str,
+    pub(super) hand: InteractionHand,
+    pub(super) held: Held,
+    pub(super) block: Option<(BlockPos, Direction, BlockStateId)>,
+    pub(super) entity: Option<&'a dyn Entity>,
+    pub(super) gifts: RefCell<Vec<(String, i32)>>,
+    pub(super) breaks: RefCell<Vec<BlockPos>>,
+}
+
+/// What `on_item_use` handlers get (right-click with an item, not at a block).
+pub type ItemUseEvent<'a> = UseEvent<'a>;
+/// What `on_block_use` handlers get (right-click a block).
+pub type BlockUseEvent<'a> = UseEvent<'a>;
+/// What `on_entity_use` handlers get (right-click an entity).
+pub type EntityUseEvent<'a> = UseEvent<'a>;
+
+impl UseEvent<'_> {
+    /// The player's name.
+    #[must_use]
+    pub fn player_name(&self) -> String {
+        Who(self.player).name()
+    }
+    /// The player's id (a UUID).
+    #[must_use]
+    pub fn player_id(&self) -> String {
+        Who(self.player).id()
+    }
+    /// Where the player is.
+    #[must_use]
+    pub fn pos(&self) -> Pos {
+        self.player.block_position().into()
+    }
+    /// The hand used.
+    #[must_use]
+    pub const fn hand(&self) -> Hand {
+        match self.hand {
+            InteractionHand::MainHand => Hand::Main,
+            InteractionHand::OffHand => Hand::Off,
+        }
+    }
+    /// What that hand holds.
+    #[must_use]
+    pub const fn held(&self) -> &Held {
+        &self.held
+    }
+    /// The block clicked, for a block use.
+    #[must_use]
+    pub fn block(&self) -> Option<Pos> {
+        self.block.map(|(pos, _, _)| pos.into())
+    }
+    /// The side of it clicked, for a block use.
+    #[must_use]
+    pub fn face(&self) -> Option<Face> {
+        self.block.map(|(_, face, _)| face.into())
+    }
+    /// The block's state, for a block use.
+    #[must_use]
+    pub fn state(&self) -> Option<State> {
+        self.block.map(|(_, _, state)| State { state })
+    }
+    /// The entity clicked, for an entity use.
+    #[must_use]
+    pub fn entity(&self) -> Option<EntityView<'_>> {
+        self.entity.map(|entity| EntityView { entity })
+    }
+    /// Sends the player a chat message (at once, also when the use is cancelled).
+    pub fn tell_player(&self, message: &str) {
+        Who(self.player).tell(message);
+    }
+    /// The player's HUD: the mod's elements (`Registrar::hud`).
+    #[must_use]
+    pub fn hud(&self) -> super::hud::Hud<'_> {
+        super::hud::Hud { player: self.player }
+    }
+    /// Gives the player `count` of an item, unless a mod cancels the use.
+    pub fn give(&self, item: &str, count: i32) {
+        self.gifts.borrow_mut().push((item.to_owned(), count));
+    }
+    /// The player's world, to change it (applied unless a mod cancels the use).
+    #[must_use]
+    pub const fn world(&self) -> World<'_> {
+        World { world: self.world, owner: self.owner, block: None }
+    }
+    /// Breaks a block as the player at their next tick (unless a mod cancels the use): see
+    /// `BrokenEvent::break_block_as_player`.
+    pub fn break_block_as_player(&self, pos: Pos) {
+        self.breaks.borrow_mut().push(pos.into());
+    }
+}
+
+/// What `on_chat` handlers get: a chat line a player sent (it is signed, so it can't be changed: a mod that
+/// rewrites chat cancels it and sends its own message).
+pub struct ChatEvent<'a> {
+    pub(super) player: &'a Player,
+    pub(super) message: &'a str,
+}
+
+impl ChatEvent<'_> {
+    /// The player's name.
+    #[must_use]
+    pub fn player_name(&self) -> String {
+        Who(self.player).name()
+    }
+    /// The player's id (a UUID).
+    #[must_use]
+    pub fn player_id(&self) -> String {
+        Who(self.player).id()
+    }
+    /// Where the player is.
+    #[must_use]
+    pub fn pos(&self) -> Pos {
+        self.player.block_position().into()
+    }
+    /// The line, as typed.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        self.message
+    }
+    /// Sends the player a chat message.
+    pub fn tell_player(&self, message: &str) {
+        Who(self.player).tell(message);
+    }
+}
+
+/// What `on_player_tick` (every player, every tick) and `on_player_respawned` handlers get.
+pub struct PlayerEvent<'a> {
+    pub(super) player: &'a Player,
+    pub(super) world: &'a Arc<SteelWorld>,
+    pub(super) owner: &'static str,
+    pub(super) after_death: bool,
+}
+
+/// What `on_player_tick` handlers get.
+pub type PlayerTickEvent<'a> = PlayerEvent<'a>;
+/// What `on_player_respawned` handlers get.
+pub type RespawnEvent<'a> = PlayerEvent<'a>;
+
+impl PlayerEvent<'_> {
+    /// The player's name.
+    #[must_use]
+    pub fn player_name(&self) -> String {
+        Who(self.player).name()
+    }
+    /// The player's id (a UUID).
+    #[must_use]
+    pub fn player_id(&self) -> String {
+        Who(self.player).id()
+    }
+    /// Where the player is.
+    #[must_use]
+    pub fn pos(&self) -> Pos {
+        self.player.block_position().into()
+    }
+    /// For a respawn: after dying (`false` when leaving the End, and on a tick).
+    #[must_use]
+    pub const fn after_death(&self) -> bool {
+        self.after_death
+    }
+    /// Sends the player a chat message.
+    pub fn tell_player(&self, message: &str) {
+        Who(self.player).tell(message);
+    }
+    /// The player's HUD: the mod's elements (`Registrar::hud`).
+    #[must_use]
+    pub fn hud(&self) -> super::hud::Hud<'_> {
+        super::hud::Hud { player: self.player }
+    }
+    /// Gives the player `count` of an item; what doesn't fit drops at their feet.
+    pub fn give(&self, item: &str, count: i32) {
+        give(self.player, self.owner, vec![(item.to_owned(), count)]);
+    }
+    /// The player's world, to change it (applied when the handler returns).
+    #[must_use]
+    pub const fn world(&self) -> World<'_> {
+        World { world: self.world, owner: self.owner, block: None }
+    }
+    /// Breaks a block as the player at their next tick: see `BrokenEvent::break_block_as_player`.
+    pub fn break_block_as_player(&self, pos: Pos) {
+        super::player_breaks::queue(self.player, pos.into());
+    }
+    /// Sends `data` to the mod's client part in this player's game, on `channel`; dropped for a player whose
+    /// game doesn't run it (`has_client_code`).
+    pub fn send_to_client(&self, channel: &str, data: &[u8]) {
+        super::messages::send(self.player, self.owner, channel, data);
+    }
+    /// Whether the mod's client code runs in this player's game.
+    #[must_use]
+    pub fn has_client_code(&self) -> bool {
+        super::messages::has_code(self.player, self.owner)
+    }
+}
+
+fn give(player: &Player, owner: &'static str, gifts: Vec<(String, i32)>) {
+    for stack in super::hooks::stacks(owner, gifts) {
+        player.add_item_or_drop(stack, crate::player::player_inventory::Prediction::ServerOnly);
+    }
+}
 
 impl super::events::Events {
     /// Whether the hit goes ahead (`false`: a mod cancelled it); `amount` is what mods set.
@@ -297,6 +522,79 @@ impl super::events::Events {
         for (owner, hook) in list {
             let ev = ServerEvent { server, owner: owner.id(), tick };
             after(*owner, name, hook, &ev, |live, n, ev| super::package::call_server_event(live, n, ev, which));
+        }
+    }
+
+    /// A chat line: `false` when a mod cancelled it.
+    pub(crate) fn chat_event(&self, player: &Player, message: &str) -> bool {
+        let ev = ChatEvent { player, message };
+        for (owner, hook) in &self.chat {
+            let verdict = match hook {
+                Hook::Native(f) => owner.call("on_chat", || f(&ev)),
+                Hook::Wasm(n) => owner.enter("on_chat", Limits::from_settings(), |live| super::package::call_chat(live, *n, &ev)),
+            };
+            if verdict == Some(Verdict::Cancel) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// A use: asks each mod until one cancels or handles it; the answer, with the changes applied unless
+    /// cancelled. A failing handler counts as `Pass`.
+    pub(crate) fn use_event(
+        &self,
+        list: &[(ModRef, Hook<UseHandler>)],
+        name: &str,
+        player: &Player,
+        world: &Arc<SteelWorld>,
+        hand: InteractionHand,
+        block: Option<(BlockPos, Direction, BlockStateId)>,
+        entity: Option<&dyn Entity>,
+    ) -> UseVerdict {
+        let held = Held::new(player.inventory.lock().get_item_in_hand(hand).clone());
+        let mut held_back = Vec::new();
+        let mut verdict = UseVerdict::Pass;
+        for (owner, hook) in list {
+            let ev = UseEvent {
+                player,
+                world,
+                owner: owner.id(),
+                hand,
+                held: held.clone(),
+                block,
+                entity,
+                gifts: RefCell::new(Vec::new()),
+                breaks: RefCell::new(Vec::new()),
+            };
+            let done = match hook {
+                Hook::Native(f) => owner.enter_writing(name, Limits::from_settings(), |_| Ok(f(&ev))),
+                Hook::Wasm(n) => owner.enter_writing(name, Limits::from_settings(), |live| super::package::call_use(live, *n, &ev)),
+            };
+            let Some((answer, writes)) = done else { continue };
+            held_back.push((*owner, writes, ev.gifts.into_inner(), ev.breaks.into_inner()));
+            if answer != UseVerdict::Pass {
+                verdict = answer;
+                break;
+            }
+        }
+        if verdict != UseVerdict::Cancel {
+            for (owner, writes, gifts, breaks) in held_back {
+                writes.apply(owner);
+                give(player, owner.id(), gifts);
+                for pos in breaks {
+                    super::player_breaks::queue(player, pos);
+                }
+            }
+        }
+        verdict
+    }
+
+    pub(crate) fn player_event(&self, list: &[(ModRef, Hook<PlayerHandler>)], name: &str, player: &Player, world: &Arc<SteelWorld>, after_death: bool) {
+        let respawn = name == "on_player_respawned";
+        for (owner, hook) in list {
+            let ev = PlayerEvent { player, world, owner: owner.id(), after_death };
+            after(*owner, name, hook, &ev, |live, n, ev| super::package::call_player_event(live, n, ev, respawn));
         }
     }
 }
@@ -398,42 +696,93 @@ pub fn server_stopping(server: &Arc<Server>) -> Option<()> {
 // 9b-2's sites, woven by the 9b-1 spike, empty until 9b-2.
 
 
-/// Item use: `head` on `use_item` (right-click air).
-pub fn item_use<P, W, H, R>(_player: &mut P, _world: &mut W, _hand: &mut H) -> Option<R> {
-    None
+/// Item use: `head` on `use_item` (right-click with an item, not at a block), before SteelMC's own checks.
+pub fn item_use(player: &mut &Arc<Player>, world: &mut &Arc<SteelWorld>, hand: &mut InteractionHand) -> Option<InteractionResult> {
+    let events = events().filter(|e| !e.item_use.is_empty())?;
+    let verdict = events.use_event(&events.item_use, "on_item_use", player, world, *hand, None, None);
+    use_result(player, *hand, verdict)
 }
 
-/// Block use: `head` on `use_item_on` (right-click a block, before its own use and placing).
-pub fn block_use<P, W, H, B, R>(_player: &mut P, _world: &mut W, _hand: &mut H, _hit: &mut B) -> Option<R> {
-    None
+/// Block use: `head` on `use_item_on` (right-click a block), before the block's own use and placing: a cancel
+/// stops both. SteelMC sends the block and its neighbour on the face back to the player either way.
+pub fn block_use(player: &mut &Arc<Player>, world: &mut &Arc<SteelWorld>, hand: &mut InteractionHand, hit: &mut &BlockHitResult) -> Option<InteractionResult> {
+    let events = events().filter(|e| !e.block_use.is_empty())?;
+    let block = (hit.block_pos, hit.direction, world.get_block_state(hit.block_pos));
+    let verdict = events.use_event(&events.block_use, "on_block_use", player, world, *hand, Some(block), None);
+    if verdict == UseVerdict::Cancel {
+        // A sign or a chest the client rebuilt keeps its data (7b's resend after the acknowledgement).
+        super::events::keep_block_entity(player, world, hit.block_pos);
+    }
+    use_result(player, *hand, verdict)
 }
 
-/// Entity use: `head` on `Player::interact_on`.
-pub fn entity_use<S, E, H, L, R>(_player: &S, _entity: &mut E, _hand: &mut H, _location: &mut L) -> Option<R> {
-    None
+/// Entity use: `head` on `Player::interact_on` (right-click an entity).
+pub fn entity_use(player: &Player, entity: &mut &dyn Entity, hand: &mut InteractionHand, _location: &mut glam::DVec3) -> Option<InteractionResult> {
+    let events = events().filter(|e| !e.entity_use.is_empty())?;
+    let world = player.get_world();
+    let verdict = events.use_event(&events.entity_use, "on_entity_use", player, &world, *hand, None, Some(*entity));
+    use_result(player, *hand, verdict)
 }
 
-/// Respawn: `after` the `resend_player_context` call in `finish_respawn_replacement`.
-pub fn player_respawned<S, W, T, D, P, K, X, R>(
+/// What a use hook returns: SteelMC goes on for `Pass`; a cancel fails and resends the held slot (the client
+/// predicted a use: an item count, a bucket), `Handled` succeeds without SteelMC's own use.
+fn use_result(player: &Player, hand: InteractionHand, verdict: UseVerdict) -> Option<InteractionResult> {
+    match verdict {
+        UseVerdict::Pass => None,
+        UseVerdict::Handled => Some(InteractionResult::SuccessServer),
+        UseVerdict::Cancel => {
+            use crate::inventory::container::Container as _;
+            let (slot, stack) = {
+                let inventory = player.inventory.lock();
+                let slot = match hand {
+                    InteractionHand::MainHand => usize::from(inventory.get_selected_slot()),
+                    InteractionHand::OffHand => crate::player::player_inventory::PlayerInventory::SLOT_OFFHAND,
+                };
+                (slot, inventory.get_item(slot).clone())
+            };
+            player.send_packet(steel_protocol::packets::game::CSetPlayerInventory { slot: slot as i32, item_stack: stack });
+            Some(InteractionResult::Fail)
+        }
+    }
+}
+
+/// Respawn: `after` the `resend_player_context` call in `finish_respawn_replacement`: the new player is in the
+/// world, with their inventory, HUD and keys. `kind` is SteelMC's private `RespawnRequestKind` (read by its
+/// `Debug` name: `Death` or `EndCredits`).
+pub fn player_respawned<S, W, T, D, P, K: std::fmt::Debug, R>(
     _player: &S,
     _source_world: &W,
     _target_world: &T,
     _spawn: &D,
     _token: &P,
-    _kind: &K,
-    _replacement: &X,
+    kind: &K,
+    replacement: &&Arc<Player>,
     _result: &mut R,
 ) {
+    let Some(events) = events().filter(|e| !e.player_respawned.is_empty()) else { return };
+    let after_death = format!("{kind:?}") == "Death";
+    let world = replacement.get_world();
+    events.player_event(&events.player_respawned, "on_player_respawned", replacement, &world, after_death);
 }
 
-/// Chat: `head` on `Server::queue_player_chat`.
-pub fn chat<S, P, M, R>(_server: &S, _player: &mut P, _message: &mut M) -> Option<R> {
-    None
+/// The player's tick spot (Weld's `tick_keys`, after `tick_ack_block_changes`): queued breaks first, then
+/// `on_player_tick`. A dead player isn't ticked by mods.
+pub(crate) fn player_tick(player: &Player) {
+    super::player_breaks::run(player);
+    let Some(events) = events().filter(|e| !e.player_tick.is_empty()) else { return };
+    if player.is_dead_or_dying() {
+        return;
+    }
+    let world = player.get_world();
+    events.player_event(&events.player_tick, "on_player_tick", player, &world, false);
 }
 
-/// A queued player break: the breaker sees the effect too (`arg` on `destroy_block_effect`'s viewer to skip).
-pub fn break_effect_viewer<T>(skip: T) -> T {
-    skip
+/// Chat: `head` on `Server::queue_player_chat`, after SteelMC's checks (signature, rate, mute). A cancel drops
+/// the line: nobody sees it, the sender included (a mod tells them why). Commands (`/me`, `/msg`) aren't chat.
+pub fn chat(_server: &Server, player: &mut &Arc<Player>, message: &mut OutgoingChatMessage) -> Option<Result<(), CommandQueueFull>> {
+    let events = events().filter(|e| !e.chat.is_empty())?;
+    let OutgoingChatMessage::Player { packet, .. } = message else { return None };
+    (!events.chat_event(player, &packet.message)).then_some(Ok(()))
 }
 
 #[cfg(test)]
@@ -588,6 +937,196 @@ mod tests {
         let view = super::EntityView { entity: pig.as_ref() };
         assert_eq!((view.main_hand().as_str(), view.off_hand().as_str()), ("minecraft:air", "minecraft:diamond"));
         assert!(!view.is_player() && view.player_name().is_none());
+    }
+
+    #[test]
+    fn a_player_hitting_a_player_can_be_read() {
+        crate::bootstrap::init_globals();
+        let fixture = fresh_test_world("events_ii_pvp");
+        let attacker = crate::test_support::TestPlayerBuilder::new(Arc::clone(&fixture.world), "Hitter", 4201).build();
+        let victim = crate::test_support::TestPlayerBuilder::new(Arc::clone(&fixture.world), "Target", 4202).build();
+        victim.set_game_mode(steel_utils::types::GameType::Survival);
+        victim.set_client_loaded(true);
+        let seen = Arc::new(Mutex::new(None));
+        let s = Arc::clone(&seen);
+        let _events = set_test_events(on_damage(move |ev| {
+            *s.lock().unwrap() = Some((ev.attacker().and_then(|a| a.player_name()), ev.entity().player_name(), ev.entity().health()));
+            Verdict::Cancel
+        }));
+        let source = DamageSource::direct(&vanilla_damage_types::PLAYER_ATTACK, Arc::clone(&attacker) as crate::entity::SharedEntity);
+        victim.hurt_server(&fixture.world, &source, 2.0);
+        let seen = seen.lock().unwrap().clone().expect("the handler ran");
+        assert_eq!((seen.0.as_deref(), seen.1.as_deref()), (Some("Hitter"), Some("Target")));
+        assert!(seen.2.is_some());
+    }
+
+    // ---- 9b-2 ----
+
+    use steel_registry::blocks::block_state_ext::BlockStateExt as _;
+    use steel_registry::vanilla_blocks::{BEDROCK, STONE};
+
+    use crate::inventory::container::Container as _;
+    use steel_utils::BlockPos;
+    use steel_utils::types::{GameType, InteractionHand};
+
+    use super::UseVerdict;
+    use super::super::hooks::{Pos, State};
+    use crate::player::Player;
+
+    /// A survival player in a fresh world, with a loaded chunk and stone at `STONE_AT`.
+    fn player(name: &'static str, id: i32) -> (TestWorld, Arc<Player>) {
+        crate::bootstrap::init_globals();
+        let fixture = fresh_test_world(name);
+        insert_ready_full_chunk(&fixture.world, ChunkPos::new(0, 0));
+        let player = crate::test_support::TestPlayerBuilder::new(Arc::clone(&fixture.world), "Breaker", id).build();
+        player.set_game_mode(GameType::Survival);
+        fixture.world.set_block(STONE_AT, STONE.default_state(), steel_utils::types::UpdateFlags::UPDATE_ALL);
+        (fixture, player)
+    }
+    const STONE_AT: BlockPos = BlockPos::new(2, 64, 2);
+
+    fn use_handler(events: &mut Events, owner: &'static str, f: impl Fn(&super::UseEvent<'_>) -> UseVerdict + Send + Sync + 'static) {
+        events.block_use.push((ModRef::of(owner), Hook::Native(Arc::new(f))));
+    }
+
+    fn bread(player: &Player) -> i32 {
+        player.inventory.lock().items().iter().filter(|s| s.item().key.path == "bread").map(|s| s.count).sum()
+    }
+
+    #[test]
+    fn a_cancel_drops_every_mods_changes_from_the_use() {
+        let (fixture, player) = player("events_ii_use_cancel", 4210);
+        let target = Pos { x: 3, y: 64, z: 2 };
+        let mut events = Events::default();
+        use_handler(&mut events, "use_a", move |ev| {
+            ev.world().set_block(target, State::of("minecraft:stone").unwrap());
+            ev.give("minecraft:bread", 1);
+            ev.break_block_as_player(STONE_AT.into());
+            UseVerdict::Pass
+        });
+        let block = Some((STONE_AT, steel_utils::Direction::Up, STONE.default_state()));
+        let use_it = |events: &Events| events.use_event(&events.block_use, "on_block_use", &player, &fixture.world, InteractionHand::MainHand, block, None);
+        let mut cancelling = Events::default();
+        use_handler(&mut cancelling, "use_a", move |ev| {
+            ev.world().set_block(target, State::of("minecraft:stone").unwrap());
+            ev.give("minecraft:bread", 1);
+            ev.break_block_as_player(STONE_AT.into());
+            UseVerdict::Pass
+        });
+        use_handler(&mut cancelling, "use_b", |_| UseVerdict::Cancel);
+        assert_eq!(use_it(&cancelling), UseVerdict::Cancel);
+        assert!(fixture.world.get_block_state(target.into()).is_air(), "the first mod's write was dropped");
+        assert_eq!(bread(&player), 0, "and its gift");
+        super::super::player_breaks::run(&player);
+        assert!(!fixture.world.get_block_state(STONE_AT).is_air(), "and its break");
+
+        assert_eq!(use_it(&events), UseVerdict::Pass);
+        assert!(!fixture.world.get_block_state(target.into()).is_air(), "without a cancel the write lands");
+        assert_eq!(bread(&player), 1);
+    }
+
+    #[test]
+    fn use_verdicts_answer_steelmc() {
+        let (_fixture, player) = player("events_ii_use_result", 4211);
+        assert_eq!(super::use_result(&player, InteractionHand::MainHand, UseVerdict::Pass), None);
+        assert_eq!(super::use_result(&player, InteractionHand::MainHand, UseVerdict::Handled), Some(crate::behavior::InteractionResult::SuccessServer));
+        assert_eq!(super::use_result(&player, InteractionHand::OffHand, UseVerdict::Cancel), Some(crate::behavior::InteractionResult::Fail));
+    }
+
+    #[test]
+    fn a_queued_break_runs_at_the_next_tick_as_the_player() {
+        let (fixture, player) = player("events_ii_break", 4212);
+        let by_mod = Arc::new(Mutex::new(Vec::new()));
+        let b = Arc::clone(&by_mod);
+        let mut events = Events::default();
+        events.block_broken.push((ModRef::of("break_test"), Hook::Native(Arc::new(move |ev| b.lock().unwrap().push(ev.by_mod())))));
+        let _events = set_test_events(events);
+        super::super::player_breaks::queue(&player, STONE_AT);
+        assert!(!fixture.world.get_block_state(STONE_AT).is_air(), "not yet");
+        super::player_tick(&player);
+        assert!(fixture.world.get_block_state(STONE_AT).is_air(), "broken at the tick");
+        assert_eq!(*by_mod.lock().unwrap(), vec![true]);
+        assert!(!super::super::player_breaks::by_mod(), "only while it runs");
+    }
+
+    #[test]
+    fn a_queued_break_is_checked_again_when_it_runs() {
+        let (fixture, player) = player("events_ii_break_checks", 4213);
+        let world = &fixture.world;
+        let flags = steel_utils::types::UpdateFlags::UPDATE_ALL;
+        // The block changed meanwhile: skipped.
+        super::super::player_breaks::queue(&player, STONE_AT);
+        world.set_block(STONE_AT, steel_registry::vanilla_blocks::DIRT.default_state(), flags);
+        super::super::player_breaks::run(&player);
+        assert!(!world.get_block_state(STONE_AT).is_air());
+        // Bedrock, outside Creative: skipped.
+        world.set_block(STONE_AT, BEDROCK.default_state(), flags);
+        super::super::player_breaks::queue(&player, STONE_AT);
+        super::super::player_breaks::run(&player);
+        assert!(!world.get_block_state(STONE_AT).is_air());
+        // Another item in hand: skipped (a pickaxe that broke).
+        world.set_block(STONE_AT, STONE.default_state(), flags);
+        super::super::player_breaks::queue(&player, STONE_AT);
+        player.inventory.lock().set_selected_slot(3);
+        super::super::player_breaks::run(&player);
+        assert!(!world.get_block_state(STONE_AT).is_air());
+        // A protection mod's break cancel stops it.
+        player.inventory.lock().set_selected_slot(0);
+        let mut events = Events::default();
+        events.block_break.push((ModRef::of("protect"), Hook::Native(Arc::new(|_| Verdict::Cancel))));
+        let guard = set_test_events(events);
+        super::super::player_breaks::queue(&player, STONE_AT);
+        super::super::player_breaks::run(&player);
+        assert!(!world.get_block_state(STONE_AT).is_air());
+        drop(guard);
+        // At most 64 wait.
+        for _ in 0..100 {
+            super::super::player_breaks::queue(&player, STONE_AT);
+        }
+        let mut broken = Events::default();
+        let count = Arc::new(AtomicU32::new(0));
+        let c = Arc::clone(&count);
+        broken.block_break.push((ModRef::of("count"), Hook::Native(Arc::new(move |_| {
+            c.fetch_add(1, Ordering::Relaxed);
+            Verdict::Allow
+        }))));
+        let _events = set_test_events(broken);
+        super::super::player_breaks::run(&player);
+        assert_eq!(count.load(Ordering::Relaxed), 1, "the rest found air");
+        assert!(world.get_block_state(STONE_AT).is_air());
+    }
+
+    #[test]
+    fn a_respawn_kit_is_for_deaths_only_and_lands_in_the_new_player() {
+        #[derive(Debug)]
+        #[allow(dead_code, reason = "named as SteelMC's RespawnRequestKind is")]
+        enum Kind {
+            Death,
+            EndCredits,
+        }
+        let (_fixture, player) = player("events_ii_respawn", 4214);
+        let mut events = Events::default();
+        events.player_respawned.push((ModRef::of("kit"), Hook::Native(Arc::new(|ev| {
+            if ev.after_death() {
+                ev.give("minecraft:bread", 3);
+            }
+        }))));
+        let _events = set_test_events(events);
+        super::player_respawned(&(), &(), &(), &(), &(), &Kind::EndCredits, &&player, &mut ());
+        assert_eq!(bread(&player), 0, "leaving the End is no death");
+        super::player_respawned(&(), &(), &(), &(), &(), &Kind::Death, &&player, &mut ());
+        assert_eq!(bread(&player), 3);
+    }
+
+    #[test]
+    fn a_cancelled_chat_line_is_not_sent() {
+        let (_fixture, player) = player("events_ii_chat", 4215);
+        let mut events = Events::default();
+        events.chat.push((ModRef::of("filter"), Hook::Native(Arc::new(|ev| {
+            if ev.message().contains("bad") { Verdict::Cancel } else { Verdict::Allow }
+        }))));
+        assert!(events.chat_event(&player, "hello"));
+        assert!(!events.chat_event(&player, "a bad word"));
     }
 
     /// The hooks sit in `default_hurt_server`: a type with its own `hurt_server`, or a `die` called from

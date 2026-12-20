@@ -67,6 +67,15 @@ pub struct BreakEvent<'a> {
 }
 
 impl BreakEvent<'_> {
+    /// Whether this break was queued by a mod (`break_block_as_player`): a vein miner ignores its own.
+    #[must_use]
+    pub fn by_mod(&self) -> bool {
+        super::player_breaks::by_mod()
+    }
+    /// Breaks another block as the player at their next tick: see `BrokenEvent::break_block_as_player`.
+    pub fn break_block_as_player(&self, pos: Pos) {
+        super::player_breaks::queue(self.player, pos.into());
+    }
     /// The player's HUD: the mod's elements (`Registrar::hud`).
     #[must_use]
     pub fn hud(&self) -> super::hud::Hud<'_> {
@@ -114,6 +123,18 @@ pub struct BrokenEvent<'a> {
 }
 
 impl BrokenEvent<'_> {
+    /// Whether this break was queued by a mod (`break_block_as_player`): a vein miner ignores its own, so one
+    /// break doesn't queue the whole world.
+    #[must_use]
+    pub fn by_mod(&self) -> bool {
+        super::player_breaks::by_mod()
+    }
+    /// Breaks a block as the player, at their next tick: with their tool (it wears, and may break), their
+    /// drops, the break events and protection, as if they broke it. Checked again then: the same block still
+    /// there, the same item in hand, a place they may build. At most 64 wait per player; more are dropped.
+    pub fn break_block_as_player(&self, pos: Pos) {
+        super::player_breaks::queue(self.player, pos.into());
+    }
     /// Sends `data` to the mod's client part in this player's game, on `channel` (client.md 8f); dropped
     /// for a player whose game doesn't run it (`has_client_code`).
     pub fn send_to_client(&self, channel: &str, data: &[u8]) {
@@ -178,6 +199,10 @@ pub struct PlacedEvent<'a> {
 }
 
 impl PlacedEvent<'_> {
+    /// Breaks a block as the player at their next tick: see `BrokenEvent::break_block_as_player`.
+    pub fn break_block_as_player(&self, pos: Pos) {
+        super::player_breaks::queue(self.player, pos.into());
+    }
     /// Sends `data` to the mod's client part in this player's game, on `channel` (client.md 8f); dropped
     /// for a player whose game doesn't run it (`has_client_code`).
     pub fn send_to_client(&self, channel: &str, data: &[u8]) {
@@ -234,6 +259,10 @@ pub struct JoinedEvent<'a> {
 }
 
 impl JoinedEvent<'_> {
+    /// Breaks a block as the player at their next tick: see `BrokenEvent::break_block_as_player`.
+    pub fn break_block_as_player(&self, pos: Pos) {
+        super::player_breaks::queue(self.player, pos.into());
+    }
     /// Sends `data` to the mod's client part in this player's game, on `channel` (client.md 8f); dropped
     /// for a player whose game doesn't run it (`has_client_code`).
     pub fn send_to_client(&self, channel: &str, data: &[u8]) {
@@ -343,6 +372,12 @@ pub(crate) struct Events {
     pub(crate) server_tick: Vec<(ModRef, Hook<super::events_ii::ServerHandler>)>,
     pub(crate) server_started: Vec<(ModRef, Hook<super::events_ii::ServerHandler>)>,
     pub(crate) server_stopping: Vec<(ModRef, Hook<super::events_ii::ServerHandler>)>,
+    pub(crate) item_use: Vec<(ModRef, Hook<super::events_ii::UseHandler>)>,
+    pub(crate) block_use: Vec<(ModRef, Hook<super::events_ii::UseHandler>)>,
+    pub(crate) entity_use: Vec<(ModRef, Hook<super::events_ii::UseHandler>)>,
+    pub(crate) chat: Vec<(ModRef, Hook<super::events_ii::ChatHandler>)>,
+    pub(crate) player_tick: Vec<(ModRef, Hook<super::events_ii::PlayerHandler>)>,
+    pub(crate) player_respawned: Vec<(ModRef, Hook<super::events_ii::PlayerHandler>)>,
 }
 
 /// The run's handlers, fixed when registration ends (`freeze`).
@@ -512,11 +547,17 @@ pub fn block_break<M>(
     world.broadcast_block_destruction(player.id(), *pos, -1);
     // The client keeps its predicted break until the server acknowledges it, then rebuilds the block with an
     // empty block entity: a sign loses its text. So its data is sent again right after that acknowledgement.
-    if world.get_block_entity(*pos).is_some() {
-        KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((player.id(), Arc::downgrade(world), *pos));
+    keep_block_entity(player, world, *pos);
+    Some(false)
+}
+
+/// A cancelled use or break of a block with a block entity: its data is sent again after the player's next
+/// acknowledgement (the client rebuilds a predicted block with an empty one).
+pub(crate) fn keep_block_entity(player: &Player, world: &Arc<SteelWorld>, pos: BlockPos) {
+    if world.get_block_entity(pos).is_some() {
+        KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((player.id(), Arc::downgrade(world), pos));
         ANY_KEPT.store(true, Ordering::Release);
     }
-    Some(false)
 }
 
 /// Blocks with a block entity kept by a cancelled break, waiting for their player's next acknowledgement:
@@ -592,6 +633,7 @@ pub fn player_left_event<S>(_server: &S, player: &mut &Player) -> Option<()> {
     super::keys::forget_player(player);
     super::messages::forget_player(player);
     super::menus::forget_player(player.gameprofile.id());
+    super::player_breaks::forget(player);
     if let Some(events) = events().filter(|e| !e.player_left.is_empty()) {
         events.player_left(player, &player.get_world());
     }

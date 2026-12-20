@@ -192,6 +192,40 @@ pub fn register(reg: &mut Registrar) {
     });
     reg.on_server_started(|ev| weld_mod::log::info(&format!("Example Gems: the rubies are ready (tick {})", ev.tick())));
     reg.on_server_stopping(|ev| weld_mod::log::info(&format!("Example Gems: goodbye to {} players", ev.players().len())));
+
+    // The ruby pickaxe: an iron pickaxe (its look, recipe and `minecraft:pickaxes` tag are files) that mines a
+    // whole ruby vein. Each block is broken as the player, at their next tick: the pickaxe wears per block and
+    // the drops, fortune and protection mods all apply. `by_mod` skips the breaks it queued itself.
+    reg.item("ruby_pickaxe").copy_of("minecraft:iron_pickaxe").register();
+    reg.on_block_broken(|ev| {
+        if ev.by_mod() || !ev.state().is("example_gems:ruby_ore") || !ev.tool().is("example_gems:ruby_pickaxe") {
+            return;
+        }
+        for pos in vein(&ev.world(), ev.pos()) {
+            ev.break_block_as_player(pos);
+        }
+    });
+}
+
+/// The most ruby ore one pickaxe swing mines, after the first block.
+const VEIN_SIZE: usize = 16;
+
+/// The ruby ore touching `start` (corners too), nearest first, up to `VEIN_SIZE` blocks; `start` itself is
+/// already broken.
+fn vein(world: &weld_mod::hooks::World, start: Pos) -> Vec<Pos> {
+    let mut seen = vec![start];
+    let mut next = 0;
+    while next < seen.len() && seen.len() <= VEIN_SIZE {
+        let at = seen[next];
+        next += 1;
+        for (dx, dy, dz) in (-1..=1).flat_map(|x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| (x, y, z)))) {
+            let pos = Pos { x: at.x + dx, y: at.y + dy, z: at.z + dz };
+            if seen.len() <= VEIN_SIZE && !seen.contains(&pos) && world.block_at(pos).is("example_gems:ruby_ore") {
+                seen.push(pos);
+            }
+        }
+    }
+    seen.split_off(1)
 }
 
 /// How far ruby sense reaches, in blocks.

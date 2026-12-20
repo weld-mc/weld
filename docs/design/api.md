@@ -786,6 +786,28 @@ step column maps onto them: its 9b-2 and 9b-6 rows are 9b-1's, its 9b-3, 9b-4 an
   that fails when SteelMC adds a `hurt_server` override or calls `die` elsewhere. Server events are checked in
   game (they need a running server).
 
+### As built: 9b-2, player events and vein mining
+
+- **Uses** share one type, `UseEvent` (`ItemUseEvent`, `BlockUseEvent` and `EntityUseEvent` are its names), with
+  `block()`, `face()`, `state()` and `entity()` set for their kind; WebAssembly mods have one `use-event` and one
+  `call-use` list. A handler's world changes, gifts and breaks are held until every mod answered and dropped on a
+  `Cancel`; `tell_player` and the HUD go out at once, so a protection mod can say why. A cancel resends the held
+  slot, and for a block use keeps a block entity's data (7b's resend after the acknowledgement).
+- **Chat** fires only for players' signed lines (`OutgoingChatMessage::Player`); **respawn** reads SteelMC's
+  private `RespawnRequestKind` by its `Debug` name rather than widening two private modules.
+- **Queued breaks** (`player_breaks.rs`): `break_block_as_player` on break, broken, placed, joined, use, tick and
+  respawn contexts, `by_mod()` on break and broken. They run first in the player's tick spot, then
+  `on_player_tick`; each is checked again (world, block, item and slot, `may_interact`, bedrock outside Creative);
+  64 wait at most per player; leaving drops them. The breaker sees the particles (`break_effect_viewer`).
+- **Example Gems**: the ruby pickaxe (an iron pickaxe copy, its texture, recipe, `minecraft:pickaxes` and
+  `c:tools/mining_tool` tags as files; the design's `c:tools/pickaxe` isn't a convention tag) mines up to 16
+  connected ruby ore.
+- **Tests**: a cancel drops another mod's write, gift and break; the use verdicts' results; a queued break runs at
+  the next tick with `by_mod`, and is skipped for a changed block, bedrock, another item, a protection cancel, and
+  past the cap; a respawn kit only after death; a chat filter; a player hitting a player reads both; and
+  `hello_wasm` does the same as WebAssembly (a stacked sea lantern broken from its own break handler, a cancelled
+  use's gift dropped, chat, respawn, fall damage).
+
 ### Open questions
 
 1. **Entity use is added to the outline**: **decided, yes** (Sjims, 2026-12-20: "the less a dev has to do a

@@ -52,6 +52,9 @@ wasmtime::component::bindgen!({
         "weld:api/hooks.damage-event": DamageCall,
         "weld:api/hooks.hurt-event": HurtCall,
         "weld:api/hooks.server-event": ServerCall,
+        "weld:api/hooks.use-event": UseEventCall,
+        "weld:api/hooks.chat-event": ChatCall,
+        "weld:api/hooks.player-event": PlayerCall,
     },
 });
 
@@ -483,6 +486,12 @@ enum EventKind {
     ServerTick,
     ServerStarted,
     ServerStopping,
+    ItemUse,
+    BlockUse,
+    EntityUse,
+    Chat,
+    PlayerTick,
+    PlayerRespawned,
 }
 
 /// A block being built by a package (the `block-builder` resource).
@@ -1053,6 +1062,24 @@ impl weld::api::registrar::Host for State {
     fn on_server_stopping(&mut self, hook: u32) {
         self.ops.push(Op::Event(EventKind::ServerStopping, hook));
     }
+    fn on_item_use(&mut self, hook: u32) {
+        self.ops.push(Op::Event(EventKind::ItemUse, hook));
+    }
+    fn on_block_use(&mut self, hook: u32) {
+        self.ops.push(Op::Event(EventKind::BlockUse, hook));
+    }
+    fn on_entity_use(&mut self, hook: u32) {
+        self.ops.push(Op::Event(EventKind::EntityUse, hook));
+    }
+    fn on_chat(&mut self, hook: u32) {
+        self.ops.push(Op::Event(EventKind::Chat, hook));
+    }
+    fn on_player_tick(&mut self, hook: u32) {
+        self.ops.push(Op::Event(EventKind::PlayerTick, hook));
+    }
+    fn on_player_respawned(&mut self, hook: u32) {
+        self.ops.push(Op::Event(EventKind::PlayerRespawned, hook));
+    }
     fn on_client_message(&mut self, channel: String, hook: u32) {
         self.ops.push(Op::ClientMessage(channel, hook));
     }
@@ -1522,6 +1549,12 @@ pub struct EventCall {
     gifts: Vec<(String, i32)>,
     hud: Vec<(super::hud::ModHud, super::hud::Change)>,
     client: ClientLink,
+    /// Blocks to break as the player (`break-block-as-player`), queued when the call returns.
+    breaks: Vec<super::hooks::Pos>,
+    /// Whether a mod queued the break this event is about.
+    by_mod: bool,
+    /// For a respawn: after dying.
+    after_death: bool,
 }
 
 impl EventCall {
@@ -1538,6 +1571,9 @@ impl EventCall {
             gifts: Vec::new(),
             hud: Vec::new(),
             client: ClientLink::of(player, owner),
+            breaks: Vec::new(),
+            by_mod: super::player_breaks::by_mod(),
+            after_death: false,
         }
     }
 }
@@ -1546,6 +1582,12 @@ pub struct BreakCall(EventCall);
 pub struct BrokenCall(EventCall);
 pub struct PlacedEventCall(EventCall);
 pub struct JoinedCall(EventCall);
+/// What a WebAssembly use handler is lent (`use-event`): the call, and what the use is about.
+pub struct UseEventCall(EventCall, steel_utils::types::InteractionHand, Option<(steel_utils::BlockPos, steel_utils::Direction)>, Option<weld::api::hooks::EntityInfo>);
+/// What a WebAssembly `on_chat` handler is lent: the call and the line.
+pub struct ChatCall(EventCall, String);
+/// What a WebAssembly `on_player_tick` or `on_player_respawned` handler is lent.
+pub struct PlayerCall(EventCall);
 pub struct LeftCall(EventCall);
 
 /// The `world` resource: what `World` (`hooks.rs`) holds, for a WebAssembly hook. Its changes go to the same
@@ -2254,6 +2296,31 @@ macro_rules! event_client {
         }
     };
 }
+macro_rules! event_breaks {
+    ($ty:ident) => {
+        fn break_block_as_player(&mut self, r: Resource<$ty>, pos: weld::api::hooks::Pos) {
+            if let Ok(c) = self.table.get_mut(&r) {
+                c.0.breaks.push(hook_wire::from_pos(pos).into());
+            }
+        }
+    };
+}
+macro_rules! event_by_mod {
+    ($ty:ident) => {
+        fn by_mod(&mut self, r: Resource<$ty>) -> bool {
+            self.lent(&r).is_some_and(|c| c.0.by_mod)
+        }
+    };
+}
+macro_rules! event_give {
+    ($ty:ident) => {
+        fn give(&mut self, r: Resource<$ty>, item: String, count: i32) {
+            if let Ok(c) = self.table.get_mut(&r) {
+                c.0.gifts.push((item, count));
+            }
+        }
+    };
+}
 macro_rules! event_world {
     ($ty:ident) => {
         fn world(&mut self, r: Resource<$ty>) -> Resource<WorldCall> {
@@ -2263,7 +2330,14 @@ macro_rules! event_world {
     };
 }
 
-event_host!(HostBreakEvent, BreakCall { event_state!(BreakCall); event_tool!(BreakCall); event_tell!(BreakCall); event_hud!(BreakCall); });
+event_host!(HostBreakEvent, BreakCall {
+    event_state!(BreakCall);
+    event_tool!(BreakCall);
+    event_tell!(BreakCall);
+    event_hud!(BreakCall);
+    event_breaks!(BreakCall);
+    event_by_mod!(BreakCall);
+});
 event_host!(HostBrokenEvent, BrokenCall {
     event_state!(BrokenCall);
     event_tool!(BrokenCall);
@@ -2271,6 +2345,8 @@ event_host!(HostBrokenEvent, BrokenCall {
     event_world!(BrokenCall);
     event_hud!(BrokenCall);
     event_client!(BrokenCall);
+    event_breaks!(BrokenCall);
+    event_by_mod!(BrokenCall);
 });
 event_host!(HostPlacedEvent, PlacedEventCall {
     event_state!(PlacedEventCall);
@@ -2278,16 +2354,61 @@ event_host!(HostPlacedEvent, PlacedEventCall {
     event_world!(PlacedEventCall);
     event_hud!(PlacedEventCall);
     event_client!(PlacedEventCall);
+    event_breaks!(PlacedEventCall);
 });
 event_host!(HostJoinedEvent, JoinedCall {
     event_tell!(JoinedCall);
     event_hud!(JoinedCall);
     event_world!(JoinedCall);
     event_client!(JoinedCall);
-    fn give(&mut self, r: Resource<JoinedCall>, item: String, count: i32) {
-        if let Ok(c) = self.table.get_mut(&r) {
-            c.0.gifts.push((item, count));
+    event_give!(JoinedCall);
+    event_breaks!(JoinedCall);
+});
+event_host!(HostUseEvent, UseEventCall {
+    event_tell!(UseEventCall);
+    event_hud!(UseEventCall);
+    event_give!(UseEventCall);
+    event_world!(UseEventCall);
+    event_breaks!(UseEventCall);
+    fn hand(&mut self, r: Resource<UseEventCall>) -> weld::api::hooks::Hand {
+        match self.lent(&r).map(|c| c.1) {
+            Some(steel_utils::types::InteractionHand::OffHand) => weld::api::hooks::Hand::Off,
+            _ => weld::api::hooks::Hand::Main,
         }
+    }
+    fn held(&mut self, r: Resource<UseEventCall>) -> Resource<Held> {
+        let stack = self.lent(&r).map(|c| c.0.tool.clone()).unwrap_or_else(steel_registry::item_stack::ItemStack::empty);
+        self.lend(Held::new(stack))
+    }
+    fn block(&mut self, r: Resource<UseEventCall>) -> Option<weld::api::hooks::Pos> {
+        self.lent(&r).and_then(|c| c.2).map(|(pos, _)| hook_wire::pos(pos.into()))
+    }
+    fn face(&mut self, r: Resource<UseEventCall>) -> Option<weld::api::hooks::Face> {
+        self.lent(&r).and_then(|c| c.2).map(|(_, face)| hook_wire::face(face.into()))
+    }
+    fn state(&mut self, r: Resource<UseEventCall>) -> Option<Resource<BlockView>> {
+        let state = self.lent(&r).and_then(|c| c.2.map(|_| c.0.state))?;
+        Some(self.lend(state))
+    }
+    fn entity(&mut self, r: Resource<UseEventCall>) -> Option<weld::api::hooks::EntityInfo> {
+        self.lent(&r).and_then(|c| c.3.clone())
+    }
+});
+event_host!(HostChatEvent, ChatCall {
+    event_tell!(ChatCall);
+    fn message(&mut self, r: Resource<ChatCall>) -> String {
+        self.lent(&r).map(|c| c.1.clone()).unwrap_or_default()
+    }
+});
+event_host!(HostPlayerEvent, PlayerCall {
+    event_tell!(PlayerCall);
+    event_hud!(PlayerCall);
+    event_give!(PlayerCall);
+    event_world!(PlayerCall);
+    event_breaks!(PlayerCall);
+    event_client!(PlayerCall);
+    fn after_death(&mut self, r: Resource<PlayerCall>) -> bool {
+        self.lent(&r).is_some_and(|c| c.0.after_death)
     }
 });
 event_host!(HostLeftEvent, LeftCall { event_world!(LeftCall); });
@@ -2304,6 +2425,9 @@ fn deliver(player: &crate::player::Player, owner: &'static str, call: EventCall)
         super::hud::Hud { player }.apply(h, change);
     }
     call.client.deliver(player, owner);
+    for pos in call.breaks {
+        super::player_breaks::queue(player, pos.into());
+    }
 }
 
 impl State {
@@ -2553,6 +2677,50 @@ impl weld::api::hooks::HostServerEvent for State {
 
 fn no_entity() -> weld::api::hooks::EntityInfo {
     weld::api::hooks::EntityInfo { kind: String::new(), uuid: String::new(), pos: hook_wire::pos(super::hooks::Pos { x: 0, y: 0, z: 0 }), health: None, player_name: None, main_hand: String::new(), off_hand: String::new() }
+}
+
+/// A WebAssembly mod's use handler number `n` (item, block or entity use: one list in the mod). Messages and
+/// HUD changes are sent now; gifts and breaks go back to the event, applied unless a mod cancels.
+pub(crate) fn call_use(live: Option<&mut Live>, n: u32, ev: &super::events_ii::UseEvent<'_>) -> Result<super::events_ii::UseVerdict, String> {
+    let mut call = EventCall::new(ev.world, ev.owner, ev.player, ev.pos());
+    call.tool = ev.held.stack.clone();
+    if let Some((_, _, state)) = ev.block {
+        call.state = BlockView { state };
+    }
+    let block = ev.block.map(|(pos, face, _)| (pos, face));
+    let entity = ev.entity().map(entity_info);
+    let ((verdict,), UseEventCall(mut call, ..)): ((weld::api::hooks::UseVerdict,), UseEventCall) =
+        call_hook(live, "call-use", UseEventCall(call, ev.hand, block, entity), |c| (n, c))?;
+    ev.gifts.borrow_mut().append(&mut call.gifts);
+    ev.breaks.borrow_mut().extend(call.breaks.drain(..).map(steel_utils::BlockPos::from));
+    deliver(ev.player, ev.owner, call);
+    Ok(match verdict {
+        weld::api::hooks::UseVerdict::Pass => super::events_ii::UseVerdict::Pass,
+        weld::api::hooks::UseVerdict::Cancel => super::events_ii::UseVerdict::Cancel,
+        weld::api::hooks::UseVerdict::Handled => super::events_ii::UseVerdict::Handled,
+    })
+}
+
+/// A WebAssembly mod's `on_chat` handler number `n`.
+pub(crate) fn call_chat(live: Option<&mut Live>, n: u32, ev: &super::events_ii::ChatEvent<'_>) -> Result<super::events::Verdict, String> {
+    let call = EventCall::new(&ev.player.get_world(), "", ev.player, ev.pos());
+    let ((verdict,), ChatCall(call, _)): ((weld::api::hooks::Verdict,), ChatCall) =
+        call_hook(live, "call-chat", ChatCall(call, ev.message.to_owned()), |c| (n, c))?;
+    deliver(ev.player, "", call);
+    Ok(match verdict {
+        weld::api::hooks::Verdict::Allow => super::events::Verdict::Allow,
+        weld::api::hooks::Verdict::Cancel => super::events::Verdict::Cancel,
+    })
+}
+
+/// A WebAssembly mod's `on_player_tick` (or, `respawn`, `on_player_respawned`) handler number `n`.
+pub(crate) fn call_player_event(live: Option<&mut Live>, n: u32, ev: &super::events_ii::PlayerEvent<'_>, respawn: bool) -> Result<(), String> {
+    let mut call = EventCall::new(ev.world, ev.owner, ev.player, ev.pos());
+    call.after_death = ev.after_death();
+    let export = if respawn { "call-player-respawned" } else { "call-player-tick" };
+    let ((), PlayerCall(call)): ((), PlayerCall) = call_hook(live, export, PlayerCall(call), |c| (n, c))?;
+    deliver(ev.player, ev.owner, call);
+    Ok(())
 }
 
 /// A WebAssembly mod's `on_entity_damage` handler number `n`: its verdict, and the amount it set.
@@ -2821,6 +2989,12 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                     EventKind::ServerTick => e.server_tick.push((owner, Hook::Wasm(n))),
                     EventKind::ServerStarted => e.server_started.push((owner, Hook::Wasm(n))),
                     EventKind::ServerStopping => e.server_stopping.push((owner, Hook::Wasm(n))),
+                    EventKind::ItemUse => e.item_use.push((owner, Hook::Wasm(n))),
+                    EventKind::BlockUse => e.block_use.push((owner, Hook::Wasm(n))),
+                    EventKind::EntityUse => e.entity_use.push((owner, Hook::Wasm(n))),
+                    EventKind::Chat => e.chat.push((owner, Hook::Wasm(n))),
+                    EventKind::PlayerTick => e.player_tick.push((owner, Hook::Wasm(n))),
+                    EventKind::PlayerRespawned => e.player_respawned.push((owner, Hook::Wasm(n))),
                 }
             }
             Op::ChangeDrops(block, loot) => reg.change_drops(block, loot),
@@ -3615,6 +3789,71 @@ mod tests {
         assert_eq!(bread, 1, "joining gives a loaf");
         events.player_left(&player, world);
         assert!(!owner.is_off());
+    }
+
+    /// hello_wasm's step 9b handlers, as WebAssembly: a broken sea lantern breaks the one on it as the player
+    /// (its own handler runs again for that break, without a deadlock, and doesn't queue more), a glowstone use is
+    /// cancelled and its gift dropped, a chat line is filtered, a respawn kit is given, a fall does no harm.
+    #[test]
+    fn a_packages_9b_handlers_run() {
+        use steel_registry::blocks::block_state_ext::BlockStateExt as _;
+        use steel_registry::vanilla_blocks::{GLOWSTONE, SEA_LANTERN, STONE};
+        use steel_utils::types::{GameType, InteractionHand, UpdateFlags};
+        use steel_utils::{BlockPos, ChunkPos, Direction};
+
+        use crate::entity::LivingEntity as _;
+        use crate::inventory::container::Container as _;
+        use crate::mods::weld_api::events::set_test_events;
+        use crate::mods::weld_api::events_ii::UseVerdict;
+        use crate::test_support::TestPlayerBuilder;
+
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let events = std::mem::take(&mut reg.events);
+        assert_eq!((events.block_use.len(), events.chat.len(), events.player_respawned.len(), events.entity_damage.len()), (1, 1, 1, 1));
+        let fixture = crate::test_support::fresh_test_world("wasm_events_9b");
+        let world = &fixture.world;
+        crate::test_support::insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let player = TestPlayerBuilder::new(Arc::clone(world), "EventTester", 4105).build();
+        player.set_game_mode(GameType::Survival);
+        player.set_client_loaded(true);
+        let bread = || -> i32 { player.inventory.lock().items().iter().filter(|s| s.item().key.path == "bread").map(|s| s.count).sum() };
+
+        let (low, high) = (BlockPos::new(2, 64, 2), BlockPos::new(2, 65, 2));
+        for pos in [low, high] {
+            world.set_block(pos, SEA_LANTERN.default_state(), UpdateFlags::UPDATE_ALL);
+        }
+        let use_on = Some((low, Direction::Up, GLOWSTONE.default_state()));
+        assert_eq!(events.use_event(&events.block_use, "on_block_use", &player, world, InteractionHand::MainHand, use_on, None), UseVerdict::Cancel);
+        assert_eq!(bread(), 0, "a cancelled use's gift is dropped");
+        assert!(events.chat_event(&player, "hello"));
+        assert!(!events.chat_event(&player, "a secret"));
+
+        let events = set_test_events(events);
+        let ev = crate::mods::weld_api::events::events().unwrap();
+        world.set_block(low, STONE.default_state(), UpdateFlags::UPDATE_ALL);
+        ev.block_broken(&player, world, low, SEA_LANTERN.default_state());
+        assert!(!world.get_block_state(high).is_air(), "queued, not yet broken");
+        crate::mods::weld_api::events_ii::player_tick(&player);
+        assert!(world.get_block_state(high).is_air(), "the stacked lantern broke at the player's tick");
+        crate::mods::weld_api::events_ii::player_tick(&player);
+
+        #[derive(Debug)]
+        enum Kind {
+            Death,
+        }
+        crate::mods::weld_api::events_ii::player_respawned(&(), &(), &(), &(), &(), &Kind::Death, &&player, &mut ());
+        assert_eq!(bread(), 1, "the respawn kit");
+        let health = player.get_health();
+        let fall = crate::entity::damage::DamageSource::environment(&steel_registry::vanilla_damage_types::FALL);
+        player.hurt_server(world, &fall, 6.0);
+        assert!((player.get_health() - health).abs() < 1e-4, "no fall damage");
+        drop(events);
     }
 
     /// hello_wasm's `on_loot` (its loot handler 0): gravel also drops a glowstone dust; stacks it doesn't touch

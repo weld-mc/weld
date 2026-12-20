@@ -67,6 +67,7 @@ pub mod loot;
 pub mod menus;
 pub mod migrate;
 pub mod package;
+pub mod player_breaks;
 pub mod convert;
 pub mod question;
 pub use question::{capture_cancel, console_line, console_reader};
@@ -90,9 +91,10 @@ pub use loot_event::loot_generated;
 pub use menus::{forget_player, mark_with_client, menu_removed};
 pub use keys::{tick_keys, weld_payload};
 pub use events::{block_break, block_broken, block_placed, player_joined_event, player_left_event, resend_kept_block_entities};
+pub use player_breaks::break_effect_viewer;
 pub use writes::{set_block_ended, set_block_if_unchanged_started, set_block_started};
 pub use events_ii::{
-    block_use, break_effect_viewer, chat, entity_damage, entity_damaged, entity_died, entity_dies, entity_use, item_use, player_respawned,
+    block_use, chat, entity_damage, entity_damaged, entity_died, entity_dies, entity_use, item_use, player_respawned,
     server_started, server_stopping, server_tick,
 };
 
@@ -463,6 +465,33 @@ impl<'a> Registrar<'a> {
     /// Once at shutdown, after players were disconnected and before their data and the worlds are saved.
     pub fn on_server_stopping(&mut self, handler: impl Fn(&events_ii::ServerEvent<'_>) + Send + Sync + 'static) {
         self.events.server_stopping.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+    /// A player right-clicks with an item, not at a block (`events_ii`): `UseVerdict::Cancel` stops it,
+    /// `Handled` says the mod did it. Also asked when using a block with an item that works on air too (an ender
+    /// pearl): a protection mod cancels both.
+    pub fn on_item_use(&mut self, handler: impl Fn(&events_ii::ItemUseEvent<'_>) -> events_ii::UseVerdict + Send + Sync + 'static) {
+        self.events.item_use.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+    /// A player right-clicks a block, before the block's own use and placing (a cancel stops both).
+    pub fn on_block_use(&mut self, handler: impl Fn(&events_ii::BlockUseEvent<'_>) -> events_ii::UseVerdict + Send + Sync + 'static) {
+        self.events.block_use.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+    /// A player right-clicks an entity (feeding, trading, leads, saddles).
+    pub fn on_entity_use(&mut self, handler: impl Fn(&events_ii::EntityUseEvent<'_>) -> events_ii::UseVerdict + Send + Sync + 'static) {
+        self.events.entity_use.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+    /// A player's chat line, before it is sent: `Verdict::Cancel` drops it. Commands (`/me`, `/msg`) aren't asked.
+    /// It holds up the server's chat while it runs: keep it short.
+    pub fn on_chat(&mut self, handler: impl Fn(&events_ii::ChatEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        self.events.chat.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+    /// Every living player, every tick: keep it short (a slow check belongs in `on_server_tick`, once a tick).
+    pub fn on_player_tick(&mut self, handler: impl Fn(&events_ii::PlayerTickEvent<'_>) + Send + Sync + 'static) {
+        self.events.player_tick.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+    /// A player is back in the world after dying (`ev.after_death()`) or leaving the End.
+    pub fn on_player_respawned(&mut self, handler: impl Fn(&events_ii::RespawnEvent<'_>) + Send + Sync + 'static) {
+        self.events.player_respawned.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
     }
 
     /// Runs on every loot roll (block drops, chests, mobs, fishing...), and may change its items

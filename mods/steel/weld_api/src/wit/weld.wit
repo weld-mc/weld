@@ -222,6 +222,10 @@ interface hooks {
     /// Game events (0.1.3), lent for the length of the handler's call.
     /// What `on-block-break` gets: a player is about to break a block.
     resource break-event {
+        /// Whether a mod queued this break (`break-block-as-player`, 0.1.14).
+        by-mod: func() -> bool;
+        /// Breaks a block as the player at their next tick (0.1.14): see broken-event's.
+        break-block-as-player: func(pos: pos);
         player-name: func() -> string;
         /// A UUID.
         player-id: func() -> string;
@@ -236,6 +240,11 @@ interface hooks {
 
     /// What `on-block-broken` gets: a player broke a block (removed; its loot comes right after).
     resource broken-event {
+        /// Whether a mod queued this break (0.1.14): a vein miner ignores its own.
+        by-mod: func() -> bool;
+        /// Breaks a block as the player at their next tick (0.1.14), with their tool, drops, events and protection;
+        /// checked again then (the same block, the same item in hand). At most 64 wait per player.
+        break-block-as-player: func(pos: pos);
         player-name: func() -> string;
         player-id: func() -> string;
         pos: func() -> pos;
@@ -254,6 +263,7 @@ interface hooks {
 
     /// What `on-block-placed` gets: a player placed a block.
     resource placed-event {
+        break-block-as-player: func(pos: pos);
         player-name: func() -> string;
         player-id: func() -> string;
         pos: func() -> pos;
@@ -271,6 +281,7 @@ interface hooks {
 
     /// What `on-player-joined` gets: a player is fully in the world.
     resource joined-event {
+        break-block-as-player: func(pos: pos);
         player-name: func() -> string;
         player-id: func() -> string;
         pos: func() -> pos;
@@ -363,6 +374,56 @@ interface hooks {
         tell: func(player-id: string, message: string);
         /// The entity's world, to change it.
         %world: func() -> %world;
+    }
+
+    /// A use handler's answer (0.1.14): `handled` means the mod did it (SteelMC's own use doesn't run).
+    enum use-verdict { pass, cancel, handled }
+
+    /// What `on-item-use`, `on-block-use` and `on-entity-use` get (0.1.14). World changes, gifts and breaks wait
+    /// until every mod answered and are dropped on a cancel; messages and HUD changes are sent anyway.
+    resource use-event {
+        player-name: func() -> string;
+        player-id: func() -> string;
+        /// Where the player is.
+        pos: func() -> pos;
+        hand: func() -> hand;
+        held: func() -> held-item;
+        /// For a block use: the block, its side clicked and its state.
+        block: func() -> option<pos>;
+        face: func() -> option<face>;
+        state: func() -> option<block-state>;
+        /// For an entity use.
+        entity: func() -> option<entity-info>;
+        tell-player: func(message: string);
+        set-hud: func(hud: u32, value: hud-value);
+        give: func(item: string, count: s32);
+        %world: func() -> %world;
+        break-block-as-player: func(pos: pos);
+    }
+
+    /// What `on-chat` gets (0.1.14): a player's chat line (signed: read only).
+    resource chat-event {
+        player-name: func() -> string;
+        player-id: func() -> string;
+        pos: func() -> pos;
+        message: func() -> string;
+        tell-player: func(message: string);
+    }
+
+    /// What `on-player-tick` and `on-player-respawned` get (0.1.14).
+    resource player-event {
+        player-name: func() -> string;
+        player-id: func() -> string;
+        pos: func() -> pos;
+        /// For a respawn: after dying (false when leaving the End, and on a tick).
+        after-death: func() -> bool;
+        tell-player: func(message: string);
+        set-hud: func(hud: u32, value: hud-value);
+        give: func(item: string, count: s32);
+        %world: func() -> %world;
+        break-block-as-player: func(pos: pos);
+        send-to-client: func(channel: string, data: list<u8>);
+        has-client-code: func() -> bool;
     }
 
     /// A player online, as the server events see them (0.1.14).
@@ -533,6 +594,13 @@ interface registrar {
     on-server-tick: func(hook: u32);
     on-server-started: func(hook: u32);
     on-server-stopping: func(hook: u32);
+    /// The three uses share one handler list in the mod (`call-use`).
+    on-item-use: func(hook: u32);
+    on-block-use: func(hook: u32);
+    on-entity-use: func(hook: u32);
+    on-chat: func(hook: u32);
+    on-player-tick: func(hook: u32);
+    on-player-respawned: func(hook: u32);
     /// Changing other blocks' drops (0.1.5): `change-drops` on a block the mod doesn't own, where the nodes
     /// at `current` (empty `pick`s) stand for `Loot::current()` (a new `loot-node` case would change the
     /// variant's type for every older package); `blocks-each`
@@ -565,7 +633,7 @@ world weld-mod {
     import hooks;
     use hooks.{use-context, drops-context, placed-context, neighbor-context, tick-context, used, drops};
     use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event, menu-context, key-context, message-context};
-    use hooks.{damage-event, hurt-event, server-event};
+    use hooks.{damage-event, hurt-event, server-event, use-event, use-verdict, chat-event, player-event};
     use registrar.{other-block};
 
     /// Runs once, in the registration window.
@@ -607,4 +675,8 @@ world weld-mod {
     export call-server-tick: func(hook: u32, ev: borrow<server-event>);
     export call-server-started: func(hook: u32, ev: borrow<server-event>);
     export call-server-stopping: func(hook: u32, ev: borrow<server-event>);
+    export call-use: func(hook: u32, ev: borrow<use-event>) -> use-verdict;
+    export call-chat: func(hook: u32, ev: borrow<chat-event>) -> verdict;
+    export call-player-tick: func(hook: u32, ev: borrow<player-event>);
+    export call-player-respawned: func(hook: u32, ev: borrow<player-event>);
 }

@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "equipment",
+  "pattern": [
+    "###",
+    " | ",
+    " | "
+  ],
+  "key": {
+    "#": "#c:gems/ruby",
+    "|": "minecraft:stick"
+  },
+  "result": {
+    "id": "example_gems:ruby_pickaxe"
+  }
+}

@@ -405,7 +405,8 @@ pub(crate) fn run_def(def: &KeyDef, player: &Player, event: Event) {
 
 /// The player's tick (after `tick_ack_block_changes`): runs the waiting key changes.
 pub fn tick_keys(player: &Player, _: &mut ()) {
-    // Messages from client parts (8f-4) run in the same place.
+    // Queued breaks and `on_player_tick` (9b), and messages from client parts (8f-4), run in the same place.
+    super::events_ii::player_tick(player);
     super::messages::tick(player);
     if defs().is_empty() {
         return;
