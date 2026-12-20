@@ -3,6 +3,24 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.17 (2026-12-20): Phase 2 step 9b, events II: using, damage and death, ticks, respawn, chat, the server
+
+Design: `docs/design/api.md` 9b (with its "As built" notes for 9b-1 and 9b-2). No Weld Client change.
+- **Damage and death** of any living entity, players included: `on_entity_damage` (cancel, or `set_amount`;
+  `/kill` and the void aren't asked), `on_entity_damaged` after a hit lands, `on_entity_death` (once; not for a
+  totem save). An `EntityView` reads the entity's type, id, position, health, held items and player name.
+- **The server**: `on_server_tick`, `on_server_started` (once, before any join) and `on_server_stopping` (before
+  the final save), on the main loop with every world idle; they reach any world and the online players.
+- **Players**: `on_item_use`, `on_block_use` and `on_entity_use` (`UseVerdict`: pass, cancel, handled; a cancel
+  drops every mod's changes from that use and resyncs the client), `on_chat` (a cancel drops the line),
+  `on_player_tick`, `on_player_respawned` (`after_death`).
+- **Breaking blocks as a player**: `break_block_as_player(pos)` queues a break that runs at the player's next tick
+  with their tool, drops, events and protection, checked again then; `by_mod()` tells a mod its own breaks.
+- The weaver hooks trait default methods (`Trait::method`).
+- WebAssembly mods: WIT `weld:api@0.1.14`, every new event in both forms.
+- Example Gems: a ruby in the off hand halves fall damage, a death message with your position, log lines at start
+  and stop, and the **ruby pickaxe**, which mines a whole ruby vein.
+
 ## 0.2.16 (2026-12-20): Phase 2 step 9a, data files I: tags, recipes, block loot tables
 
 Design: `docs/design/api.md` 9a (with its "As built" notes for 9a-1 to 9a-3). No Weld Client change.
