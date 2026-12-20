@@ -510,6 +510,276 @@ purpose (`random_sequence`, `__comment`, ...), listed in one place.
    allowed with a warning.
 2. Which Fabric API version's conventional tags match SteelMC's flat `c:` lists? The no-change test decides.
 
+## 9b. Events II: using, damage and death, ticks, respawn, chat, the server
+
+Draft 4 (2026-12-20, after review rounds 1 to 3; round 3 found nothing needing another round: the 9b-1
+spike settles the weaving details). Builds on 7b's events (`events.md` C: before events decide, after events react, one
+registration function and one WebAssembly export per event, handlers in load order, world writes queued per
+handler). What Fabric mods use is **(from knowledge)**: Fabric API's `UseItemCallback`, `UseBlockCallback`,
+`UseEntityCallback`, `ServerLivingEntityEvents.ALLOW_DAMAGE` and `AFTER_DEATH`, `ServerPlayerEvents.AFTER_RESPAWN`,
+`ServerMessageEvents.ALLOW_CHAT_MESSAGE`, `ServerTickEvents` and `ServerLifecycleEvents`.
+
+### What exists today
+
+SteelMC `steel-work` (woven), `steel-core/src` unless said. **Threads (corrected, reviews 1 and 2):** play packets run
+on `PacketProcessor`'s packet workers (`config.packet_workers` blocking threads, `server/run_loop.rs:37-50`),
+between ticks only (`close_for_tick` / `open_after_tick`), not on the network thread and not on a world's tick
+worker. Each packet has a concurrency class (`player/connection/java.rs:164-235`): **Serialized** (`UseItem`,
+`UseItemOn`, `Chat`, block breaking, movement, container clicks: never overlap each other, in submission order),
+**Exclusive** (`Attack`, `Interact`, `CustomPayload`: a global barrier), and **PlayerLocal** (player-owned work:
+`ClientCommand`, `ChatCommand`, inputs), the only class that may overlap another player's handler. World
+writes are only safe in SteelMC's serialized world-mutation phase (`world/block_updates/mod.rs:171,221`):
+Serialized and Exclusive packets, world ticks and the main loop qualify.
+
+| Event | Where SteelMC does it | Thread, how often |
+|---|---|---|
+| Use an item (right-click air) | `player/game_mode/item_interaction.rs:154` `use_item`: spectator check, then the item behaviour's `use_item`; called by `handle_use_item` (`:200`) for the packet's hand | a packet worker; per click |
+| Use a block (right-click a block) | `item_interaction.rs:21` `use_item_on`: spectator check, sneak suppression, the block's `use_item_on`, `use_without_item`, then the item's `use_on` (placing); `handle_use_item_on` then always sends the block and its neighbour on the face (`block_interaction.rs:84`) | a packet worker; per click, per hand |
+| Use an entity (right-click a mob) | `player/game_mode/entity_interaction.rs:795` `Player::interact_on`: spectator check, `entity.interact`, then equippables and the item | a packet worker; per click |
+| Damage | `entity/living_entity.rs:708` `LivingEntity::hurt_server`, a **trait default method** (the only definition today; `Player::hurt`, `player/mod.rs:843`, does its prechecks and difficulty scaling and calls it at `:891`; `Entity::kill` and void damage come through `hurt` with `GENERIC_KILL` / `OUT_OF_WORLD`); its body is `default_hurt_server` (`:721`), whose first refusals are invulnerability, already dying and fire resistance, then `is_sleeping`, then the damage cooldown | an attack, a player's fall: a packet worker (Exclusive `Attack`, Serialized movement); `/kill`: the main loop (commands run there); fire, mobs: the world's worker; lava, fire and cactus try every tick and the cooldown refuses most |
+| Death | the only `die` call is in `default_hurt_server` (`:813`), after the totem check; `die` is a trait default (`:1305`) that `Player` overrides (`player/mod.rs:955`, not calling the base); both return early if removed or already processed. Mobs below the world are discarded, not killed (`entity/mod.rs:1144`) | as damage; per death |
+| Player tick | `Player::tick_living_entity`; Weld already hooks it after `tick_ack_block_changes` (`player/mod.rs:1892`: `tick_keys`, `resend_kept_block_entities`), where `block_breaking` is not locked | the player's world worker; per player per tick |
+| Respawn | `player/lifecycle/respawn.rs:543` `finish_respawn_replacement`: a **new `Player`** replaces the dead one (`replacement`), installed, bound to the session, then `server.resend_player_context(&replacement)` (`:656`); also for leaving the End (`RespawnRequestKind::EndCredits`); the transition is still pending there (`finish_respawn_request` follows) | a server job's poll (`tick_jobs`, after the worlds' tick is awaited), on the main loop; per respawn |
+| Chat | `player/chat/mod.rs:504` `handle_chat`: last-seen, characters, visibility, signature checks, then `self.server().queue_player_chat(self, outgoing)` (`:567`), its only caller (`server/mod.rs:960`) | a packet worker; per message |
+| Server tick | `server/run_loop.rs:190` `run_game_tick` (takes `self` by value): `advance_server_tick` (Weld's `next_tick` at its head), commands, `tick_worlds_game` (all worlds in parallel on `WorldTickWorkers`, awaited), jobs, joins, world changes, then `tick_command_data_autosave` (`:391`, `&Arc<Self>`) with packets still closed | the main loop (a tokio task); once a tick |
+| Server started | `steel/src/lib.rs` `SteelServer::start`; Weld already has a `head` there (`capture_server`), after Weld's init and before `server.run` is spawned | main, once |
+| Server stopping | `server/run_loop.rs:94` `save_and_shutdown`: required jobs, disconnects, then saves; chunk generation is stopped before the first save | main loop, once |
+
+**Weld's weaver can't reach trait default methods** (`src/inject.rs:72-110` `collect_fns` walks `fn` items and
+`impl` blocks only, not `trait` items). Damage and death need it: the one shared body is a trait default.
+
+### Options
+
+**Damage and death sites**
+
+| | How | For | Against |
+|---|---|---|---|
+| D1 | Teach the weaver `Trait::method` (a default body): `target = "LivingEntity::default_hurt_server"` | one site for every living entity, players included; the tool gap is small and Weld's own | a weaver change (tested by unit tests, not reviews) |
+| D2 | Hook every caller of `hurt_server` (attacks, fire, fall, projectiles, ...) | no weaver change | dozens of sites, and new ones upstream are missed |
+| D3 | Hook `Player::hurt` and each mob's `hurt` | no weaver change | covers only what has an override; mobs without one are missed |
+
+**Chosen: D1.** The death event is an `after` on the `die` call inside `default_hurt_server`, which covers players
+(dispatching to `Player::die`) and every mob, and runs only for a real death (not a totem save).
+
+**Breaking more blocks from a handler (the vein-miner example)**
+
+| | How | For | Against |
+|---|---|---|---|
+| V1 | Call `destroy_block` again inside the broken event (the hook holds the manager) | same call | reentrancy inside SteelMC's function: the thread-local wrong-tool flag (`destroy_block_ended` clears it) and the drops' marks are per break (review 1: the lock itself isn't the problem, the hook has `&self`) |
+| V2 | A **player action** queued by the handler, run at the player's next tick spot (`tick_keys`, lock free) through SteelMC's own `destroy_block` | vanilla's path for each block (tool damage, Fortune, stats, events, drops); no reentrancy | up to one tick later (50 ms) |
+| V3 | Weld does the break itself (set air, drops, damage the tool) | immediate | copies vanilla's steps, drifts as upstream changes |
+
+**Chosen: V2.** Each queued break fires the break events again (so a protection mod can cancel it); a vein miner
+tells its own breaks apart with `ev.by_mod()` (true for a break a mod queued). A cap per player per tick
+(`events.player_breaks_per_tick`, default 64, the rest carried to the next tick) bounds the work. Each entry
+keeps its world and the state it expects (review 1): it is skipped if the player is in another world or the
+block changed, and it checks `world.may_interact` (spawn protection, the border), which the packet path checks
+before `destroy_block` (`block_breaking.rs:244-270`). The queue is cleared on death, a world change and leaving.
+`destroy_block` is private: a `[[widen]]`. The breaker gets the break's particles and sound (SteelMC leaves the
+breaker out, `destroy_block_effect(.., Some(player.id()))`, since their client predicted it): an `arg` hook on
+that argument (`block_breaking.rs:449`) passes `None` during a queued break (review 3; it only runs for a real
+removal). Review 2
+adds: an entry is skipped for an unbreakable block (`destroy_time < 0`, unless the player can instabuild:
+`destroy_block` has no hardness check, the packet path's progress counter is what stops bedrock), and when the
+held item changed since it was queued (a broken or switched pickaxe would break ore for nothing): compared by
+item type and selected slot only, since `destroy_block` damages the tool after the broken event queued the
+entries (review 3). Unbreakable is judged as the packet path does: `destroy_time < 0` and not Creative. The queue
+lives per player (by profile id). Entries are popped one at a time, the queue's lock not held during
+`destroy_block` (break handlers queue more); the runner locks `player.block_breaking` itself (free at the spot), and run outside any `ModRef::enter` (a WebAssembly mod's own break
+handler would deadlock on its instance lock).
+
+**Before events' answers**
+
+| | How | For | Against |
+|---|---|---|---|
+| A1 | `Verdict` (`Allow`, `Cancel`) as 7b | one shape for every before event | a mod can't say "handled, succeed" |
+| A2 | Fabric's `ActionResult` (`Pass`, `Success`, `Fail`, ...) | richer | a second shape; `Success` without doing anything confuses clients |
+
+**Chosen: A1** for damage and chat, with `Cancel` meaning "nothing happens, and the client is put back"
+(below). The use events get their own answer (reviews 1 and 2), `UseVerdict { Pass, Cancel, Handled }`:
+`Handled` means the mod did the work, SteelMC returns `SuccessServer` (review 3: only that one swings the
+player's own arm, `swing.rs:36`, since their client predicted a pass; no resync), for a wand or a right-click
+harvest. So use handlers may queue world writes and player breaks (safe: the use packets are
+Serialized); they apply after the dispatch unless the final answer is `Cancel`, which drops them. Under `Pass` they land
+before SteelMC's own handling, so vanilla sees the mod's result (documented). Item use doesn't fire for an
+empty hand (`handle_use_item` returns first, `item_interaction.rs:222`). The first
+`Cancel` or `Handled` ends the dispatch; later mods aren't asked.
+
+### Chosen design
+
+```rust
+// Uses: Pass, Cancel or Handled; the first Cancel or Handled ends it. Writes queued, dropped on Cancel.
+reg.on_item_use(|ev: &ItemUseEvent| -> UseVerdict)      // right-click air: hand, held item
+reg.on_block_use(|ev: &BlockUseEvent| -> UseVerdict)    // right-click a block, before its on_used: pos, face, hand, held
+reg.on_entity_use(|ev: &EntityUseEvent| -> UseVerdict)  // right-click an entity: the entity, hand, held
+// Before (decide): first Cancel wins, later mods aren't asked. No world writes; tell_player, hud, values.
+reg.on_entity_damage(|ev: &DamageEvent| -> Verdict)    // any living entity: the entity, damage type, amount, attacker
+reg.on_entity_damaged(|ev: &DamagedEvent| ..)          // after: the hit landed (after `actually_hurt`), the amount taken
+reg.on_chat(|ev: &ChatEvent| -> Verdict)               // a player's chat line: the text (read only: it is signed)
+
+// After (react): world writes, queued per handler as 7b.
+reg.on_entity_death(|ev: &DeathEvent| ..)              // after die: the entity, damage type, killer
+reg.on_player_tick(|ev: &PlayerTickEvent| ..)          // every player, every tick
+reg.on_player_respawned(|ev: &RespawnEvent| ..)        // the new player is in the world
+reg.on_server_tick(|ev: &ServerTickEvent| ..)          // the end of each server tick (worlds idle)
+reg.on_server_started(|ev: &ServerEvent| ..)           // once, at the end of the first tick, before any join completes
+reg.on_server_stopping(|ev: &ServerEvent| ..)          // once, after players left, before their data and the world are saved
+
+// New on the contexts with a player (break, broken, placed, joined, tick, respawn, use):
+ev.break_block_as_player(pos)    // queued; the player's next tick spot runs vanilla's destroy_block (V2)
+ev.by_mod() -> bool              // on break/broken: this break was queued by a mod
+```
+
+- **Entities in the API** (new, small): an `EntityView` borrowed for the call, with methods `kind()`, `uuid()`,
+  `pos()`, `player()` (name and id), `health()`; read only when asked (review 1: copying three entities per hit
+  per handler adds up), copied for WebAssembly. 9i gives entities their own calls. Damage gives `damage_type()`
+  (`minecraft:fall`), `amount()` and `set_amount(f32)` (free at this site: the hook has `&mut amount`; NaN and
+  negatives become 0, since SteelMC turns NaN into `f32::MAX`, an instant kill),
+  `attacker()` (the causing entity) and `direct()` (the arrow).
+- **Sites** (each a `count = 1` spike first):
+  - item use: `head` on `use_item` (`item_interaction.rs:154`), before SteelMC's spectator check, as Fabric's
+    callback comes first **(from knowledge)**; a spectator's use is passed to mods too. A cancel returns
+    `Some(InteractionResult::Fail)` and resends the held slot (`broadcast_inventory_changes` sends only slots the
+    server changed).
+  - block use: `head` on `use_item_on` (`:21`), so a cancel also stops placing (`use_on`), as Fabric's. Fires per
+    hand, as SteelMC calls it; the context says which. A cancel returns `Fail` and resends the slot; the block and
+    its neighbour are sent by SteelMC anyway (`block_interaction.rs:84`), and a block entity goes through 7b's
+    `resend_kept_block_entities` (the client rebuilds a predicted block with an empty one at the ack). Using a
+    block with an item that also works on air (an ender pearl) sends a second packet: a protection mod cancels
+    both `on_block_use` and `on_item_use` (documented, as Fabric's).
+  - entity use: `head` on `Player::interact_on` (`entity_interaction.rs:795`); a cancel returns `Fail` and
+    resends the slot.
+  - damage (review 1): `before` on the `is_sleeping` call in `LivingEntity::default_hurt_server` (D1, `count = 1`,
+    `fn_args_mut`), after SteelMC's cheap refusals and before any side effect; a cancel returns `Some(false)` (no
+    damage, knockback or sound), what SteelMC returns for invulnerability. The damage cooldown can still swallow
+    a hit after the event (documented: a mod counting hits uses death or its own timer). The amount is after
+    difficulty scaling for players, raw for mobs (documented). **Not asked** when the source bypasses
+    invulnerability (`/kill`, the void): nothing should cancel those.
+  - death (review 2): `after` on the `die` call in `default_hurt_server` (`:813`), `call_args` for the source, and
+    a `before` on the same call that records in a thread-local whether this call will process the death
+    (`!is_removed()` and not yet `death_processed`, `living_base/mod.rs:1998`): after the call both cases look the
+    same. The after hook fires only when the before said so; the marks are a small stack, in case a death
+    happens inside another's `die` (review 3).
+  - The hooks in a trait default take `&Self` with `Self: ?Sized` (SteelMC's note, `living_entity.rs:1315`): they
+    are generic, `fn hurt<E: LivingEntity + ?Sized>(e: &E, ..)`, and use `e.as_living_entity()`. A Weld test scans
+    `steel-core/src` (review 2): `default_hurt_server` is never overridden, every `fn hurt_server` override calls
+    it (the Ender Dragon's is described as doing so; its amount is then per part, documented), and `die` is
+    overridden only by `Player` (an upstream change that bypasses the events fails the test, not silently).
+  - player tick: in Weld's existing `tick_keys` spot (`player/mod.rs:1892`): the queued player actions run
+    first, then the handlers. A dead player (`is_dead_or_dying`) isn't ticked by mods.
+  - respawn: `after` on `resend_player_context` in `finish_respawn_replacement` (`respawn.rs:656`, `call_args`:
+    the replacement), so the new player is fully in the world when handlers give items or set HUD lines.
+    `ev.after_death()` is false for leaving the End (Fabric's `alive`), from `kind`, so the injection also takes
+    `fn_args` (the spike checks every parameter can be borrowed there). The transition is still pending, so a
+    handler that teleports may be refused: tested, and documented if so. It runs on the main loop with packets
+    closed, so writes are safe.
+  - chat (review 1): `head` on `Server::queue_player_chat` (`server/mod.rs:960`, its one caller is `handle_chat`
+    after every check): the hook has the player and `&mut` the message. A cancel returns `Some(Ok(()))`; the
+    sender sees nothing go out (Fabric's behaviour; a mod tells them why). `/me`, `/say` and `/msg` are commands,
+    not chat, and don't fire it (as Fabric; documented).
+  - server tick (review 1): `head` on `Server::tick_command_data_autosave` (`run_loop.rs:391`): every tick, after
+    joins and world changes, worlds idle and packets closed, so writes apply at once to any world (the chunk
+    sending task runs alongside; chunks are locked). It runs while `/tick freeze` is on too (documented).
+  - started (reviews 2 and 3): once, `before` the `process_player_joins` call in the first `run_game_tick`
+    (`run_loop.rs:276`): after the first world tick (at `SteelServer::start` no chunk is known to be loaded, and
+    `set_block_with_limit` drops a write to an unloaded chunk, `block_updates/mod.rs:203-211`), and before any
+    join completes (the accept loop starts with `server.run`, so a join can be waiting). Worlds idle, packets
+    closed: the server events' one thread and write rule.
+  - stopping (reviews 2 and 3): `before` the one `Vec::new` call in `save_and_shutdown` (`run_loop.rs:119`,
+    `count = 1`; calls inside its loops would fire per player or world): after the disconnect loop and before the
+    players' data is captured (`PersistentPlayerData::from_player`, `:123`), so changes to players and blocks are
+    both saved. Players are still online then, so `ev.players()` works. Writes land in loaded chunks only
+    (generation has stopped; documented); the spike checks a `set_block` there needs no chunk task.
+    **Spike:** whether 7b's leave events run at shutdown at all (`reserve_player_disconnect`, `:104`, may skip
+    them), which 7b claimed.
+- **Server contexts** have no world of their own: `ev.world("minecraft:overworld")` gives a `World` for a
+  dimension, `ev.players()` the online players (name, id, dimension, pos), `ev.tell(player_id, text)`.
+- **Threads** (rewritten, reviews 1 and 2): use, chat and break events run in Serialized packets, attacks and
+  entity uses in Exclusive ones, between ticks; ticks, fire and mob damage on their world's worker, worlds in
+  parallel; server events on the main loop while worlds are idle. So a native mod's state must be `Sync`
+  (`ModState` is: worlds tick in parallel), and a WebAssembly mod's calls are serialised by its instance lock
+  (`ModRef::enter`). **Rule: no Weld hook that applies world writes fires from a PlayerLocal packet** (the
+  existing ones comply; 9b's do). Nothing runs on the network thread.
+- **Failures**: a failing before handler counts as `Allow`, an after handler's writes are dropped, and
+  `on_mod_failure` applies (7b's rule). A damage handler that panics doesn't stop the damage.
+- **Recursion**: a queued player break fires break/broken again; `by_mod()` lets a mod ignore its own, and the
+  per-tick cap bounds a mod that doesn't (review 1: a depth rule on top added nothing).
+- **WebAssembly**: WIT `weld:api@0.1.14`: one `on-<event>(hook)` and one `call-<event>` export each, an `entity`
+  record, `break-block-as-player` and `by-mod`; `weld-mod` wraps them. Copies in, results out, as 7b.
+- **Example Gems**: a **ruby pickaxe** (`copy_of("minecraft:iron_pickaxe")`, its own look and recipe as data
+  files, `c:tools/pickaxe`) that vein-mines: breaking ruby ore with it queues the connected ruby ore (up to 16).
+
+### Performance budget
+
+- No handlers: one length check per site (7b's rule), including the damage and player-tick sites.
+- A slow use or chat handler holds up every Serialized packet on the server, not only its player's (review 2):
+  the docs say so, and 7b's per-call time limit applies. The CI
+  benchmarks (chunk encoding) don't cover these paths; a unit bench times `hurt_server` and the player tick
+  with no handlers against the unhooked code (within noise).
+- Player tick with handlers: a native handler is a function call; a WebAssembly one a guest call (about a
+  microsecond each, measured in 7b's spike): 100 players and 3 mods are 300 calls a tick, well under 1 ms. The
+  docs say so, and that `on_server_tick` with a loop is the cheaper way to do a slow check.
+- Damage with handlers: per hit, not per tick.
+
+### Bugs we could cause, and the tests
+
+| Bug | Consequence | Test | Step |
+|---|---|---|---|
+| The weaver changes a trait default wrongly (generics, `?Sized` self, a body that's a single expression) | the build fails or the hook misses | unit tests in `src/inject.rs` for trait defaults: head, before a call, after, with `fn_args` | 9b-1 |
+| A trait default named like an inherent method (`Player::hurt` vs `LivingEntity::hurt`) is picked | the wrong function is hooked | unit: an ambiguous target is an error naming both | 9b-1 |
+| Damage cancel still knocks back or plays a sound | looks like a hit | unit: a cancelled hit leaves health, velocity and the hurt time unchanged | 9b-2 |
+| A mod cancels `/kill` or the void (review 1) | unkillable players | unit: `kill` and `OUT_OF_WORLD` ask no handler | 9b-2 |
+| An upstream `hurt_server` or `die` override skips the events (review 1) | silent: no events for that mob | unit: the source scan finds one of each | 9b-2 |
+| `set_amount` on a refused hit, or a negative amount | odd damage | unit: the set amount is what `actually_hurt` gets; negative becomes 0 (SteelMC's rule after the site) | 9b-2 |
+| Death fires for a totem save, twice, or for an entity already removed | mods count wrong | unit: a totem save fires nothing; a death fires once, for a player and a mob | 9b-2 |
+| Reading the attacker deadlocks on a lock the attack holds (review 1, speculative) | hang | unit: a player hits a player, the handler reads both | 9b-2 |
+| A write-applying hook fires from a PlayerLocal packet (review 2) | a world write outside the mutation phase | review of every 9b site's packet class (table above); unit: a use handler's write lands | 9b-3 |
+| A use handler's writes or breaks survive a later mod's Cancel (review 2) | half a cancelled action | unit: mod A queues a write and passes, mod B cancels, nothing changes | 9b-3 |
+| Death fires when `die` returned early (review 2) | false deaths | unit: a removed entity hurt to death fires nothing | 9b-2 |
+| `set_amount(NaN)` kills (review 2) | instant deaths | unit: NaN becomes 0 | 9b-2 |
+| A cancelled block use leaves a ghost block or a wrong item count on the client | desync | unit: the block, its neighbour on the face and the slot are sent; in game: cancel a placement, nothing stays | 9b-3 |
+| A cancelled use still places, opens a chest or uses the item | the cancel does nothing | unit: cancel on a chest, a placement, an ender pearl | 9b-3 |
+| A queued player break deadlocks or runs while `block_breaking` is locked | server hangs | unit: queue a break from `on_block_broken`, it runs at the next tick spot | 9b-4 |
+| Vein mining loops (a break queues breaks forever) | the server stalls | unit: the per-tick cap and depth 1; in game: a big vein spreads over ticks | 9b-4 |
+| A queued break ignores protection or the tool | griefing past a protection mod, free drops | unit: a mod's `on_block_break` cancel stops a queued break, spawn protection stops one; the tool takes damage | 9b-4 |
+| A queued break runs in the wrong world, on a changed block, or after death (review 1) | breaks elsewhere, events on air | unit: queue, change world or the block, nothing breaks; death clears the queue | 9b-4 |
+| Vein-mined blocks vanish without effects for the breaker (review 1) | looks broken | in game: particles and sound on each | 9b-4 |
+| A queued break breaks bedrock, or breaks ore after the pickaxe broke (review 2) | griefing, lost ore | unit: bedrock is skipped in survival; a changed held item skips the rest | 9b-4 |
+| A WebAssembly mod's break handler deadlocks on its own queued break (review 2) | hang | unit: a WebAssembly mod queues a break from `on_block_broken` and handles the next break | 9b-4 |
+| Started writes are lost (unloaded chunks), stopping loses player changes (review 2) | silent loss | unit: a started write near spawn lands; an item given on stopping is in the saved player | 9b-6 |
+| A respawn kit is given on leaving the End (review 1) | free items | unit: `after_death()` is false for an End exit | 9b-5 |
+| The respawn event sees the dead player (items given are lost) | lost items | unit and in game: an item given on respawn is in the new inventory | 9b-5 |
+| Chat cancel still sends, or a handler's work runs on the network thread | spam, thread rule broken | unit: a cancelled line isn't queued; the handler runs on a packet worker | 9b-5 |
+| Server tick writes race a world tick | corrupt chunks | design: the site is outside `tick_worlds_game`; unit: a write from `on_server_tick` lands | 9b-6 |
+| Stopping writes miss the final save | lost changes | unit: a write from `on_server_stopping` is in the saved chunk | 9b-6 |
+| A respawned or reconnected player's HUD, keys or client code is keyed by the old `Player` | lost HUD lines | check: Weld keys players by profile id (`keys.rs:413`); a unit test respawns with a HUD line | 9b-5 |
+
+### Build order
+
+Two sub-steps, each ending in one in-game test (Sjims, 2026-12-20: six thin stages became two). The bug table's
+step column maps onto them: its 9b-2 and 9b-6 rows are 9b-1's, its 9b-3, 9b-4 and 9b-5 rows 9b-2's.
+
+1. **9b-1: the weaver, entity and server events.** The weaver learns trait default methods
+   (`syn::TraitItem::Fn` with a body; one without is refused by name; unit tests). Then a spike weaves every 9b
+   site, 9b-2's included, with an empty hook (`count = 1`) and builds, before any event is written (review 1: two
+   sites in draft 1 couldn't be woven). Then damage (`set_amount`), after-damage and death with `EntityView`;
+   server tick, started and stopping; both forms. Example Gems: a ruby in the off hand halves fall damage, a
+   death message, a log line on start and stop.
+2. **9b-2: player events and vein mining.** Item, block and entity use (`UseVerdict`, the client resync); chat;
+   respawn; player tick; `break_block_as_player` and `by_mod`; Example Gems' ruby pickaxe vein-mines ruby ore.
+   WIT 0.1.14 finished; the release.
+
+### Open questions
+
+1. **Entity use is added to the outline**: **decided, yes** (Sjims, 2026-12-20: "the less a dev has to do a
+   woven mod the better"; Carry On, leads and saddles need it). In 9b-2.
+2. **Breaks from a handler run up to one tick late** (V2): **accepted** (Sjims, 2026-12-20). Vein mining and tree
+   felling don't notice (FallingTree does the same); a mod needing the same tick has no way yet.
+3. **Damage amounts can be changed** (`set_amount`): **decided, yes** (Sjims, as 1).
+4. **Chat text can't be changed** (signed messages); a mod that rewrites chat sends its own system message.
+5. **An after-damage event** (`on_entity_damaged`, after `actually_hurt`, Fabric's `AFTER_DAMAGE`):
+   **decided, yes** (Sjims, 2026-12-20), in 9b-1.
+
 ## 7. Cross-cutting, for every sub-step
 
 - **Both forms, always**: each call in `weld_api` and in WIT (a patch version per sub-step), `weld-mod` wrapping it.
@@ -540,4 +810,5 @@ purpose (`random_sequence`, `__comment`, ...), listed in one place.
 | Date | Decision | Why |
 |---|---|---|
 | 2026-12-20 | 9a reads data files at start into SteelMC's types (tags, recipes) and Weld's `Loot` (block loot); WIT 0.1.13 is a version bump with no new functions | build-free for packages; files are read on the host, so guests need no new types; the bump dates packages (review rounds 1–2) |
+| 2026-12-20 | 9b: damage and death through the weaver learning trait defaults (D1); breaks from handlers queued to the player's tick (V2); `Cancel` plus `Handled` for uses; chat and server tick at `head`s of `queue_player_chat` and `tick_command_data_autosave`; `/kill` and the void not asked; `set_amount` (review 1) | one site for every entity; no reentrancy in `destroy_block`; the draft's sites couldn't be woven (by-value `self`, a receiver with a call) |
 | 2026-12-20 | Finish line: the top 100 Fabric mods needing the server, minus engine changes and Java libraries | Sjims's "every kind of mod" made measurable; engine changes are woven or step 10, Java libraries Phase 4 |
