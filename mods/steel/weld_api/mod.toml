@@ -569,3 +569,17 @@ call = "start"
 arg = 0
 count = 1
 hook = "capture_cancel"
+
+# Recipes from mods' data files (api.md 9a-2): the recipe registry has no remove, so weld's insert adds one.
+[[widen]]
+file = "steel-registry/src/recipe/registry.rs"
+visibility = "crate"
+target = "RecipeRegistry::recipes"
+[[widen]]
+file = "steel-registry/src/recipe/registry.rs"
+visibility = "crate"
+target = "RecipeRegistry::by_key"
+[[widen]]
+file = "steel-registry/src/recipe/registry.rs"
+visibility = "crate"
+target = "RecipeRegistry::by_type"

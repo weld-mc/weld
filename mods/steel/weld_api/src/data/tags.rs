@@ -294,7 +294,7 @@ fn vanilla() -> &'static (Vec<(&'static str, String, Source)>, Vec<String>) {
             // Vanilla's tags for registries SteelMC keeps no tags for (`game_event`, `villager_trade`, ...): not ours.
             let read = match super::classify(path) {
                 Ok(super::Kind::Tag { folder, tag }) => read_file(VANILLA, path, bytes, None).map(|s| s.map(|s| (folder, tag, s))),
-                Err(_) => continue,
+                _ => continue,
             };
             match read {
                 Ok(Some(t)) => out.push(t),

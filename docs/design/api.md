@@ -448,6 +448,28 @@ purpose (`random_sequence`, `__comment`, ...), listed in one place.
   tag, data-only packages and patches, old packages' files, paths; end to end, Example Gems' ore in `c:ores`
   through `#c:ores/ruby`. Example Gems' `c:ores` call became files (`data/c/tags/...`).
 
+### As built: 9a-2, recipes
+
+- **Reader** (`data::recipes`): every kind vanilla 26.3's files use, mirroring SteelMC's build generator
+  (`steel-registry/build/recipes`) field for field, defaults included (cooking times 200/100, `show_notification`
+  true, transmute 1..1, book cloning 0..1). Strict: unknown fields, the pre-1.21.2 `{"item": ...}` ingredient,
+  unequal pattern rows, unused keys, counts outside 1 to 99 are errors naming the field. **Changed from the
+  design:** a shaped pattern's surrounding spaces are kept as written, not trimmed: SteelMC keeps vanilla's
+  (`mace`, `spyglass`, `creaking_heart` and four more are padded), and the test demands equality.
+- **The test**: all 1,763 vanilla recipe files read into exactly SteelMC's compiled recipe (compared by `Debug`,
+  wrapper name aside); the 279 brewing files are refused by name.
+- **Results** with components (suspicious stew, potion) go through two helpers in weld's steel-registry insert,
+  since `ItemStackTemplate::from_extracted` and the component hash are crate-private.
+- **Applying**, after the late pass and the last tag resolve: mods' own recipes first, then overrides of other
+  namespaces. An override replaces; a file whose conditions fail removes the recipe (`weld::remove_recipe`, by
+  widening `RecipeRegistry`'s three fields to the crate and rebuilding its maps); a second mod overriding the
+  same key is an error naming both; a special kind under a mod's own namespace is refused. Tag ingredients must
+  name an existing item tag (an empty one warns). Old packages' recipe mistakes are warnings (D19).
+- **Example Gems**: a ruby block (copy of the emerald block, looking like redstone's, registered last so earlier
+  ids stay), its `c:storage_blocks` tags, and four recipe files: nine rubies (`#c:gems/ruby`) to the block, back
+  to nine, and smelting and blasting the ore (`#c:ores/ruby`). Tested by matching real crafting and smelting
+  inputs against the registry.
+
 ### Open questions
 
 1. Is a mod allowed to `replace: true` a vanilla tag? Fabric allows it; it can break vanilla behaviour. Proposed:

@@ -1248,6 +1248,8 @@ pub(crate) fn data_and_late_pass(reg: &mut Registrar<'_>, woven: &[&str]) {
     reg.resolve_tags(false);
     changes::run_late(reg);
     reg.resolve_tags(true);
+    // Recipes last: they may name any item, and their tag ingredients and conditions need the resolved tags.
+    data::recipes::apply(reg, &files);
 }
 
 /// The client parts of the mods that registered (8f): the woven ones (`CLIENT_CODE`, built and checked by the

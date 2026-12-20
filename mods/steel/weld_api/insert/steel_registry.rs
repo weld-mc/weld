@@ -79,3 +79,45 @@ pub fn light_override(
     let (first, table) = LIGHT.get()?;
     *table.get(usize::from(state.0.checked_sub(*first)?))?
 }
+
+// ---- Recipes from mods' data files (api.md 9a-2) ----
+
+/// Takes a recipe out before the freeze (a mod's file disables it): `RecipeRegistry` has no remove. Its two maps
+/// are rebuilt from the list, as `freeze` does; returns whether there was one.
+pub fn remove_recipe(recipes: &mut crate::recipe::RecipeRegistry, key: &Identifier) -> bool {
+    let Some(index) = recipes.by_key.get(key).copied() else { return false };
+    recipes.recipes.remove(index);
+    recipes.by_key.clear();
+    recipes.by_type.clear();
+    for (index, recipe) in recipes.recipes.iter().copied().enumerate() {
+        recipes.by_key.insert(recipe.key().clone(), index);
+        recipes.by_type.entry(recipe.recipe_type().key.clone()).or_default().push(index);
+    }
+    true
+}
+
+/// A recipe result with suspicious stew effects, made as SteelMC's generated recipes make theirs.
+pub fn stew_result(
+    item: crate::items::ItemRef,
+    count: i32,
+    effects: crate::data_components::vanilla_components::SuspiciousStewEffects,
+) -> crate::item_stack_template::ItemStackTemplate {
+    use crate::data_components::{DataComponentPatch, vanilla_components};
+    let hash = DataComponentPatch::compute_single_extracted_hash(vanilla_components::SUSPICIOUS_STEW_EFFECTS.key(), &effects);
+    let mut components = DataComponentPatch::new();
+    components.set(vanilla_components::SUSPICIOUS_STEW_EFFECTS, effects);
+    crate::item_stack_template::ItemStackTemplate::from_extracted(item, count, components, hash)
+}
+
+/// A recipe result with potion contents, made as SteelMC's generated recipes make theirs.
+pub fn potion_result(
+    item: crate::items::ItemRef,
+    count: i32,
+    contents: crate::data_components::vanilla_components::PotionContents,
+) -> crate::item_stack_template::ItemStackTemplate {
+    use crate::data_components::{DataComponentPatch, vanilla_components};
+    let hash = DataComponentPatch::compute_single_extracted_hash(vanilla_components::POTION_CONTENTS.key(), &contents);
+    let mut components = DataComponentPatch::new();
+    components.set(vanilla_components::POTION_CONTENTS, contents);
+    crate::item_stack_template::ItemStackTemplate::from_extracted(item, count, components, hash)
+}

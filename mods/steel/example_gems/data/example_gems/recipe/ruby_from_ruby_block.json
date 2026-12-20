@@ -1,0 +1,11 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "group": "ruby",
+  "ingredients": [
+    "example_gems:ruby_block"
+  ],
+  "result": {
+    "id": "example_gems:ruby",
+    "count": 9
+  }
+}

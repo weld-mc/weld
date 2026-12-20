@@ -2,10 +2,11 @@
 //! once at start inside the registration window. Woven mods' files are embedded by the weave (`DATA`); packages
 //! carry theirs. Vanilla's own tag files (`VANILLA_DATA`) are read by the same code, as the base of the tag graph.
 //!
-//! 9a-1 reads tags (`tags`); recipes and loot tables follow. Every mistake goes to the registrar's errors with
+//! Tags (`tags`, 9a-1) and recipes (`recipes`, 9a-2) are read; loot tables follow. Every mistake goes to the registrar's errors with
 //! the mod and the file named, so one start lists them all.
 
 pub mod conditions;
+pub mod recipes;
 pub mod tags;
 
 use std::borrow::Cow;
@@ -28,6 +29,8 @@ pub(crate) struct DataFile {
 pub(crate) enum Kind {
     /// `data/<ns>/tags/<folder>/<path>.json`: the tag `<ns>:<path>` of a tagged registry.
     Tag { folder: &'static str, tag: String },
+    /// `data/<ns>/recipe/<path>.json`: the recipe `<ns>:<path>`.
+    Recipe { key: String },
 }
 
 /// The patch of weld_api from which packages' data files are read.
@@ -52,7 +55,7 @@ pub(crate) fn files(reg: &mut Registrar<'_>, woven: &[&str]) -> Vec<DataFile> {
     out
 }
 
-/// Reads the tag files among `files` into the registrar's tag graph (the other kinds wait for their sub-step).
+/// Reads the tag files among `files` into the registrar's tag graph (recipes are read after the late pass).
 pub(crate) fn read_tags(reg: &mut Registrar<'_>, files: &[DataFile]) {
     let mods: Vec<&str> = reg.out.mods.clone();
     for f in files {
@@ -70,7 +73,7 @@ pub(crate) fn read_tags(reg: &mut Registrar<'_>, files: &[DataFile]) {
                 continue;
             }
         };
-        let Kind::Tag { folder, tag } = kind;
+        let Kind::Tag { folder, tag } = kind else { continue };
         let mut ctx = conditions::Ctx { mods: &mods, registry: &*reg.registry, tags_ready: false, warnings: Vec::new() };
         let read = tags::read_file(f.owner, &f.path, &f.bytes, Some(&mut ctx));
         for w in ctx.warnings {
@@ -111,7 +114,14 @@ pub(crate) fn classify(path: &str) -> Result<Kind, String> {
             }
             Ok(Kind::Tag { folder, tag: format!("{ns}:{name}") })
         }
-        "recipe" | "loot_table" | "predicate" => Err(format!("Weld doesn't read `{kind}` files yet")),
+        "recipe" => {
+            let Some(name) = inner.strip_suffix(".json") else { return Err("a recipe file must be a .json file".into()) };
+            if name.is_empty() || !name.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/')) {
+                return Err(format!("\"{name}\" is not a valid recipe name (a-z, 0-9, _, -, . and /)"));
+            }
+            Ok(Kind::Recipe { key: format!("{ns}:{name}") })
+        }
+        "loot_table" | "predicate" => Err(format!("Weld doesn't read `{kind}` files yet")),
         "recipes" | "loot_tables" => Err(format!("`{kind}/` is the folder's old name; since 1.21 it's `{}/`", kind.trim_end_matches('s'))),
         _ => Err(format!("Weld doesn't read `{kind}` data files")),
     }
@@ -162,13 +172,15 @@ mod tests {
         assert_eq!(classify("data/c/tags/item/gems.json"), tag("item", "c:gems"));
         assert_eq!(classify("data/minecraft/tags/block/mineable/pickaxe.json"), tag("block", "minecraft:mineable/pickaxe"));
         assert_eq!(classify("data/gems/tags/worldgen/biome/has_shrine.json"), tag("worldgen/biome", "gems:has_shrine"));
+        assert_eq!(classify("data/gems/recipe/tools/ruby_pick.json"), Ok(Kind::Recipe { key: "gems:tools/ruby_pick".into() }));
         for (path, want) in [
             ("data/c/tags/game_event/x.json", "aren't supported"),
             ("data/c/tags/worldgen/feature/x.json", "aren't supported"),
             ("data/c/tags/item/x.txt", ".json"),
             ("data/C/tags/item/x.json", "not a valid namespace"),
             ("data/c/tags/item/X.json", "not a valid tag name"),
-            ("data/gems/recipe/a.json", "doesn't read `recipe` files yet"),
+            ("data/gems/loot_table/a.json", "doesn't read `loot_table` files yet"),
+            ("data/gems/recipe/A.json", "not a valid recipe name"),
             ("data/gems/recipes/a.json", "old name"),
             ("data/gems/advancement/a.json", "doesn't read `advancement`"),
             ("data/pack.mcmeta", "under a namespace"),

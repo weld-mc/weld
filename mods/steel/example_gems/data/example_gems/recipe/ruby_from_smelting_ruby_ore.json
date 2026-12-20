@@ -1,0 +1,10 @@
+{
+  "type": "minecraft:smelting",
+  "group": "ruby",
+  "ingredient": "#c:ores/ruby",
+  "result": {
+    "id": "example_gems:ruby"
+  },
+  "experience": 1.0,
+  "cookingtime": 200
+}

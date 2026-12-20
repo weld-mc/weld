@@ -1,5 +1,5 @@
-//! Example Gems: a ruby ore, a ruby, a ruby lamp, a ruby candy, and a ruby polisher with its own screen. Written against `weld_mod` only (`mode = "api"`), so
-//! the same source is woven into the server or built as a WebAssembly package (`weld mod build`); Weld's tests
+//! Example Gems: a ruby ore, a ruby, a ruby lamp, a ruby candy, a ruby polisher with its own screen, and a ruby
+//! block with its recipes as data files. Written against `weld_mod` only (`mode = "api"`), so the same source is woven into the server or built as a WebAssembly package (`weld mod build`); Weld's tests
 //! check the two give the same content and pass the same Flint test. With Weld Client players see them as they
 //! are (textures in `assets/`); without it, the server requires Weld Client by default.
 
@@ -153,6 +153,17 @@ pub fn register(reg: &mut Registrar) {
         })
         .register();
 
+    // A storage block of nine rubies. Its recipes (both ways, and smelting the ore) and its `c:storage_blocks`
+    // tags are data files (`data/`), as a Fabric mod ships them. Registered last, so the earlier ids stay put.
+    let block = reg
+        .block("ruby_block")
+        .copy_of("minecraft:emerald_block")
+        .looks_like("minecraft:redstone_block")
+        .mined_with(Tool::Pickaxe, Tier::Iron)
+        .drops(Loot::itself())
+        .register();
+    reg.block_item(block);
+
     // Its creative tab, for players with Weld Client: all of the mod's items, a ruby on the tab.
     reg.creative_tab().icon("ruby").name("Gems");
 
@@ -204,6 +215,25 @@ mod tests {
     use steel_utils::Identifier;
 
     use crate::bootstrap::init_globals;
+
+    /// The recipe files (api.md 9a-2): nine rubies make a block and back, and the ore smelts into a ruby. The
+    /// ingredients name tags (`#c:gems/ruby`, `#c:ores/ruby`), which the mod's tag files fill.
+    #[test]
+    fn rubies_craft_into_a_block_and_back_and_the_ore_smelts() {
+        use steel_registry::item_stack::ItemStack;
+        use steel_registry::recipe::{CraftingInput, SingleItemRecipeInput};
+        use steel_registry::recipe::vanilla_recipe_types::{CRAFTING, SMELTING};
+        init_globals();
+        let item = |name: &str| REGISTRY.items.by_key(&Identifier::new("example_gems", name.to_owned())).unwrap();
+        let grid = |n: usize, what: &str| CraftingInput::new(n, n, vec![ItemStack::new(item(what)); n * n]);
+        let crafts = |input: &CraftingInput| REGISTRY.recipes.find_match(&CRAFTING, input).map(|r| r.key().to_string());
+        assert_eq!(crafts(&grid(3, "ruby")).as_deref(), Some("example_gems:ruby_block"));
+        assert_eq!(crafts(&grid(1, "ruby_block")).as_deref(), Some("example_gems:ruby_from_ruby_block"));
+        assert_eq!(crafts(&grid(2, "ruby")), None, "four rubies make nothing");
+        let ore = SingleItemRecipeInput::new(ItemStack::new(item("ruby_ore")));
+        let smelt = REGISTRY.recipes.find_match(&SMELTING, &ore).expect("the ore smelts");
+        assert_eq!((smelt.key().to_string().as_str(), smelt.data().result.item().key.path.as_ref()), ("example_gems:ruby_from_smelting_ruby_ore", "ruby"));
+    }
 
     #[test]
     fn the_ruby_ore_and_ruby_are_in_the_registry() {
