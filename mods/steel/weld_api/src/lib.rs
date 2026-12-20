@@ -221,6 +221,8 @@ pub struct Registered {
     pub packages: Vec<package::PackageInfo>,
     /// The vanilla blocks whose drops a mod changed, by block id (`changes`).
     pub changed: std::collections::HashMap<usize, loot::Declared>,
+    /// The loot tables read from data files (`Rule::File`), and the blocks whose table one overrides.
+    pub loot_files: data::loot::FileTables,
     /// The light of each modded block state whose block set its own (`light`, `light_when`).
     pub light: Vec<(steel_utils::BlockStateId, steel_registry::blocks::BlockLightProperties)>,
     /// One creative tab per mod with items, in load order (`Registrar::creative_tab`).
@@ -341,6 +343,8 @@ pub struct Registrar<'a> {
     changes: Vec<changes::Change>,
     /// The mods that change drops or go through blocks, in load order (`changes::Registrar::note_order`).
     change_order: Vec<&'static str>,
+    /// Blocks whose table a data file overrides, and the mod: a replacing `change_drops` conflicts (api.md 9a-3).
+    loot_replaced: std::collections::HashMap<usize, &'static str>,
     /// Each package's block and item handles (`package::replay`).
     package_handles: std::collections::HashMap<&'static str, package::Handles>,
     /// Each mod's creative tab settings, if it set any (`creative_tab`).
@@ -370,6 +374,7 @@ impl<'a> Registrar<'a> {
             late: Vec::new(),
             changes: Vec::new(),
             change_order: Vec::new(),
+            loot_replaced: std::collections::HashMap::new(),
             package_handles: std::collections::HashMap::new(),
             tabs: Vec::new(),
             tags: data::tags::Graph::default(),
@@ -1246,6 +1251,8 @@ pub(crate) fn data_and_late_pass(reg: &mut Registrar<'_>, woven: &[&str]) {
     let files = data::files(reg, woven);
     data::read_tags(reg, &files);
     reg.resolve_tags(false);
+    // Loot files before the late pass: an override is the base every `change_drops` builds on.
+    data::loot::apply(reg, &files);
     changes::run_late(reg);
     reg.resolve_tags(true);
     // Recipes last: they may name any item, and their tag ingredients and conditions need the resolved tags.

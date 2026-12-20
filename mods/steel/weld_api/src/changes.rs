@@ -198,7 +198,8 @@ pub(crate) fn run_late(reg: &mut Registrar<'_>) {
 
 fn apply_changes(reg: &mut Registrar<'_>) {
     // Who replaced each block's drops without `current()`, to name both when a second mod does too.
-    let mut replaced: HashMap<usize, &'static str> = HashMap::new();
+    // A data file overriding a block's table replaces its drops too (api.md 9a-3).
+    let mut replaced: HashMap<usize, &'static str> = std::mem::take(&mut reg.loot_replaced);
     let mut changes = std::mem::take(&mut reg.changes);
     let rank = |owner| reg.change_order.iter().position(|o| *o == owner).unwrap_or(usize::MAX);
     changes.sort_by_key(|c| rank(c.owner)); // stable: one mod's changes keep their order

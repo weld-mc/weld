@@ -2,10 +2,11 @@
 //! once at start inside the registration window. Woven mods' files are embedded by the weave (`DATA`); packages
 //! carry theirs. Vanilla's own tag files (`tags::VANILLA_DATA`, embedded by the build-script insert) are read by the same code, as the base of the tag graph.
 //!
-//! Tags (`tags`, 9a-1) and recipes (`recipes`, 9a-2) are read; loot tables follow. Every mistake goes to the registrar's errors with
+//! Tags (`tags`, 9a-1), recipes (`recipes`, 9a-2) and block loot tables with their predicates (`loot`, 9a-3). Every mistake goes to the registrar's errors with
 //! the mod and the file named, so one start lists them all.
 
 pub mod conditions;
+pub mod loot;
 pub mod recipes;
 pub mod tags;
 
@@ -31,6 +32,10 @@ pub(crate) enum Kind {
     Tag { folder: &'static str, tag: String },
     /// `data/<ns>/recipe/<path>.json`: the recipe `<ns>:<path>`.
     Recipe { key: String },
+    /// `data/<ns>/loot_table/<path>.json`: the loot table `<ns>:<path>`.
+    LootTable { key: String },
+    /// `data/<ns>/predicate/<path>.json`: the predicate `<ns>:<path>`, which loot tables may name.
+    Predicate { key: String },
 }
 
 /// The patch of weld_api from which packages' data files are read.
@@ -114,14 +119,19 @@ pub(crate) fn classify(path: &str) -> Result<Kind, String> {
             }
             Ok(Kind::Tag { folder, tag: format!("{ns}:{name}") })
         }
-        "recipe" => {
-            let Some(name) = inner.strip_suffix(".json") else { return Err("a recipe file must be a .json file".into()) };
+        "recipe" | "loot_table" | "predicate" => {
+            let what = kind.replace('_', " ");
+            let Some(name) = inner.strip_suffix(".json") else { return Err(format!("a {what} file must be a .json file")) };
             if name.is_empty() || !name.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/')) {
-                return Err(format!("\"{name}\" is not a valid recipe name (a-z, 0-9, _, -, . and /)"));
+                return Err(format!("\"{name}\" is not a valid {what} name (a-z, 0-9, _, -, . and /)"));
             }
-            Ok(Kind::Recipe { key: format!("{ns}:{name}") })
+            let key = format!("{ns}:{name}");
+            Ok(match kind {
+                "recipe" => Kind::Recipe { key },
+                "loot_table" => Kind::LootTable { key },
+                _ => Kind::Predicate { key },
+            })
         }
-        "loot_table" | "predicate" => Err(format!("Weld doesn't read `{kind}` files yet")),
         "recipes" | "loot_tables" => Err(format!("`{kind}/` is the folder's old name; since 1.21 it's `{}/`", kind.trim_end_matches('s'))),
         _ => Err(format!("Weld doesn't read `{kind}` data files")),
     }
@@ -173,13 +183,15 @@ mod tests {
         assert_eq!(classify("data/minecraft/tags/block/mineable/pickaxe.json"), tag("block", "minecraft:mineable/pickaxe"));
         assert_eq!(classify("data/gems/tags/worldgen/biome/has_shrine.json"), tag("worldgen/biome", "gems:has_shrine"));
         assert_eq!(classify("data/gems/recipe/tools/ruby_pick.json"), Ok(Kind::Recipe { key: "gems:tools/ruby_pick".into() }));
+        assert_eq!(classify("data/gems/loot_table/blocks/ore.json"), Ok(Kind::LootTable { key: "gems:blocks/ore".into() }));
+        assert_eq!(classify("data/gems/predicate/rare.json"), Ok(Kind::Predicate { key: "gems:rare".into() }));
         for (path, want) in [
             ("data/c/tags/game_event/x.json", "aren't supported"),
             ("data/c/tags/worldgen/feature/x.json", "aren't supported"),
             ("data/c/tags/item/x.txt", ".json"),
             ("data/C/tags/item/x.json", "not a valid namespace"),
             ("data/c/tags/item/X.json", "not a valid tag name"),
-            ("data/gems/loot_table/a.json", "doesn't read `loot_table` files yet"),
+            ("data/gems/loot_table/A.json", "not a valid loot table name"),
             ("data/gems/recipe/A.json", "not a valid recipe name"),
             ("data/gems/recipes/a.json", "old name"),
             ("data/gems/advancement/a.json", "doesn't read `advancement`"),

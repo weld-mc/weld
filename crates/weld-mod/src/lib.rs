@@ -1717,6 +1717,8 @@ fn wire_node(n: loot::Node) -> wire::LootNode {
         Node::ChanceByLevel(enchantment, chances, then) => W::ChanceByLevel(wire::ChanceByLevel { enchantment, chances, then }),
         Node::Pick(list) => W::Pick(list),
         Node::Like(b) => W::Like(b),
+        // Only the server builds file tables (`Loot::file`); a mod's `Loot` never holds one.
+        Node::File(_) => unreachable!("a mod's loot never holds a data file's table"),
         Node::Nested(l) => W::Nested(l),
         Node::CorrectTool => W::CorrectTool,
         Node::SilkTouch => W::SilkTouch,

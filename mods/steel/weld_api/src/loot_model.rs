@@ -30,6 +30,8 @@ pub(super) enum Rule {
     Nested(Loot),
     /// `Loot::current()`: the changed block's drops as they stood; replaced by them when the change applies.
     Current,
+    /// A loot table read from a data file, by its key (server only: a guest never builds one).
+    File(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -312,7 +314,7 @@ impl Loot {
             Rule::Current => true,
             Rule::Branches { arms, otherwise } => arms.iter().any(|(_, l)| l.uses_current()) || otherwise.as_ref().is_some_and(Self::uses_current),
             Rule::Chance(_, l) | Rule::ChanceByLevel(_, _, l) | Rule::Nested(l) => l.uses_current(),
-            Rule::Item(_) | Rule::Pick(_) | Rule::Like(_) => false,
+            Rule::Item(_) | Rule::Pick(_) | Rule::Like(_) | Rule::File(_) => false,
         })
     }
 
@@ -336,9 +338,17 @@ impl Loot {
                     }
                 }
                 Rule::Chance(_, l) | Rule::ChanceByLevel(_, _, l) | Rule::Nested(l) => l.put_current(current),
-                Rule::Item(_) | Rule::Pick(_) | Rule::Like(_) => {}
+                Rule::Item(_) | Rule::Pick(_) | Rule::Like(_) | Rule::File(_) => {}
             }
         }
+    }
+
+    /// The loot table a data file gave (`data/<ns>/loot_table/blocks/...`), by key: how the server holds one.
+    #[doc(hidden)]
+    pub fn file(key: &str) -> Self {
+        let mut l = Self::new();
+        l.rules.push(Rule::File(key.to_owned()));
+        l
     }
 
     /// Adds the block's own item (in a spelled-out `Loot`; the preset is `Loot::itself()`).
@@ -448,6 +458,8 @@ pub enum Node {
     Like(String),
     Nested(u32),
     Current,
+    /// A data file's table; only the server builds one (`Loot::file`), and the WIT has no such node.
+    File(String),
     CorrectTool,
     SilkTouch,
     Shears,
@@ -507,6 +519,7 @@ impl Loot {
                 Rule::Like(b) => Node::Like(b.clone()),
                 Rule::Nested(l) => Node::Nested(l.push_nodes(out)),
                 Rule::Current => Node::Current,
+                Rule::File(k) => Node::File(k.clone()),
             };
             rules.push(push(out, node));
         }
@@ -589,6 +602,7 @@ impl Reader<'_> {
                 Node::Like(b) => Rule::Like(b),
                 Node::Nested(l) => Rule::Nested(self.loot(l, r)?),
                 Node::Current => Rule::Current,
+                Node::File(k) => Rule::File(k),
                 _ => return Err(format!("loot node {r} should be a rule, but is a condition or a loot")),
             };
             out.rules.push(rule);

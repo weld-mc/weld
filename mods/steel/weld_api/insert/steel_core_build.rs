@@ -126,8 +126,9 @@ fn unexpected(stmt: &str) -> ! {
     panic!("Weld (weld_api): SteelMC's generated block behaviours changed shape, near `{shown}`; update insert/steel_core_build.rs")
 }
 
-/// The folders of vanilla's data that `weld_api` reads (api.md 9a): the tags, for the tag graph.
-const VANILLA_FOLDERS: &[&str] = &["tags"];
+/// The folders of vanilla's data that `weld_api` reads (api.md 9a): the tags, for the tag graph, and the
+/// predicates loot tables name (`minecraft:tool/can_silk_touch`).
+const VANILLA_FOLDERS: &[&str] = &["tags", "predicate"];
 
 /// Hook (`after` the `loot_tables::build` call in `main`): writes `weld_vanilla_data.rs` to `OUT_DIR`, vanilla's
 /// data files as `("data/minecraft/...", include_bytes!(...))`, sorted by path, for `weld_api::data`. Done here,

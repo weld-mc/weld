@@ -26,6 +26,7 @@ use steel_registry::{REGISTRY, RegistryEntry, RegistryExt, RegistryHolderSet, Ta
 use steel_utils::random::Random;
 use steel_utils::{BlockPos, BlockStateId, Identifier};
 
+use super::data::loot::FileTables;
 use crate::behavior::BlockLootContext;
 use crate::block_entity::BlockEntity;
 use crate::entity::{entity_loot_ref, loot_equipment};
@@ -94,7 +95,7 @@ impl Loot {
                     blocks.push(b.clone());
                     *itself = true;
                 }
-                Rule::Current => {}
+                Rule::Current | Rule::File(_) => {}
             }
         }
     }
@@ -121,6 +122,8 @@ pub(crate) struct Env<'e> {
     pub state: BlockStateId,
     /// The tool, only when a player mined the block (`None` for explosions, pistons, commands).
     pub mined_with: Option<&'e ItemStack>,
+    /// The loot tables data files gave (`Rule::File`, and overrides `Loot::like` follows).
+    pub files: &'e FileTables,
 }
 
 fn item_named(key: &str) -> Option<ItemRef> {
@@ -254,18 +257,30 @@ impl Loot {
                         }
                     }
                 }
+                Rule::File(key) => {
+                    let Ok(id) = key.parse::<Identifier>() else { continue };
+                    out.extend(env.files.items(&id, ctx)?);
+                }
                 Rule::Like(key) => {
                     let Some(source) = key.parse::<Identifier>().ok().and_then(|id| REGISTRY.blocks.by_key(&id)) else {
                         continue;
                     };
-                    let table_key = source.config.loot_table.cloned().unwrap_or_else(|| Identifier::vanilla(format!("blocks/{}", source.key.path)));
-                    let Some(table) = LOOT_TABLES.by_key(&table_key) else { continue };
                     let source_item = REGISTRY.items.by_block(source);
                     // The vanilla table reads the block state for state-dependent drops (a double slab):
                     // give it the source block's state with the same properties.
                     let original = ctx.block_state;
                     ctx.block_state = original.map(|s| same_state_of(s, source));
-                    let items = table.get_random_items(ctx);
+                    // A data file that overrides the source's table is followed (api.md 9a-3), else its own table.
+                    let items = match env.files.overrides.get(&source.id()) {
+                        Some(file) => env.files.items(file, ctx),
+                        None => {
+                            let table_key = source.config.loot_table.cloned().unwrap_or_else(|| Identifier::vanilla(format!("blocks/{}", source.key.path)));
+                            match LOOT_TABLES.by_key(&table_key) {
+                                Some(table) => table.get_random_items(ctx),
+                                None => Ok(Vec::new()),
+                            }
+                        }
+                    };
                     ctx.block_state = original;
                     for mut stack in items? {
                         if stack.item.key == source_item.key {
@@ -320,6 +335,17 @@ impl Declared {
     /// Another mod's change (`change_drops`): `Loot::current()` in it is the drops so far.
     pub(crate) fn change(&mut self, loot: Loot) {
         self.loot = loot.with_current(std::mem::take(&mut self.loot));
+        self.declared = true;
+    }
+
+    /// Whether drops were declared (`.drops(..)`, a change, or a data file).
+    pub(crate) const fn is_declared(&self) -> bool {
+        self.declared
+    }
+
+    /// Drops from a data file (api.md 9a-3): the block's own table, or another mod's file overriding it.
+    pub(crate) fn declare(&mut self, loot: Loot) {
+        self.loot = loot;
         self.declared = true;
     }
 
@@ -476,7 +502,8 @@ pub fn drops(state: BlockStateId, context: &BlockLootContext<'_>) -> Option<Vec<
     let player_mined = PLAYER_MINED.with(|m| m.replace(false));
     let empty = ItemStack::empty();
     let tool = context.tool().unwrap_or(&empty);
-    let env = Env { block, state, mined_with: player_mined.then_some(tool) };
+    let files = super::registered().map_or_else(FileTables::none, |r| &r.loot_files);
+    let env = Env { block, state, mined_with: player_mined.then_some(tool), files };
     let itself = REGISTRY.items.by_block(block);
     let world = context.world();
     let result = world.with_loot_random(Some(declared.table), 0, |rng| {
@@ -549,7 +576,7 @@ mod tests {
                     ctx = ctx.with_explosion(r);
                 }
                 let items = if ours {
-                    let env = Env { block, state, mined_with: None };
+                    let env = Env { block, state, mined_with: None, files: FileTables::none() };
                     loot.evaluate(&mut ctx, &env, itself).unwrap()
                 } else {
                     table.get_random_items(&mut ctx).unwrap()
@@ -605,7 +632,7 @@ mod tests {
     fn drops_in(loot: &Loot, block: BlockRef, state: BlockStateId, held: &ItemStack, mined: bool) -> Vec<(String, i32)> {
         let mut rng = RandomSource::Legacy(LegacyRandom::from_seed(1));
         let mut ctx = LootContext::new(&mut rng).with_tool(held).with_block_state(state);
-        let env = Env { block, state, mined_with: mined.then_some(held) };
+        let env = Env { block, state, mined_with: mined.then_some(held), files: FileTables::none() };
         summary(&loot.evaluate(&mut ctx, &env, REGISTRY.items.by_block(block)).unwrap())
     }
 
@@ -719,7 +746,7 @@ mod tests {
             let mut rng = RandomSource::Legacy(LegacyRandom::from_seed(seed));
             let mut ctx = LootContext::new(&mut rng).with_tool(&held).with_explosion(1000.0);
             let state = REGISTRY.blocks.get_default_state_id(block);
-            let env = Env { block, state, mined_with: None };
+            let env = Env { block, state, mined_with: None, files: FileTables::none() };
             let loot = Loot::new().item("minecraft:coal").count(2..=4).explosion_proof();
             let got = summary(&loot.evaluate(&mut ctx, &env, REGISTRY.items.by_block(block)).unwrap());
             assert!(matches!(got.as_slice(), [(k, 2..=4)] if k == "minecraft:coal"), "{got:?}");

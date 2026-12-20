@@ -285,7 +285,7 @@ impl Walk<'_> {
 
 /// Vanilla's data files, extracted by SteelMC's build from the server jar and listed by weld_api's build-script
 /// insert (`write_vanilla_data`): `(data/minecraft/... path, bytes)`.
-const VANILLA_DATA: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/weld_vanilla_data.rs"));
+pub(crate) const VANILLA_DATA: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/weld_vanilla_data.rs"));
 
 /// Vanilla's tag files (`VANILLA_DATA`), read once: `(folder, tag, source)`, and any
 /// mistakes reading them (reported at the first final resolve).

@@ -472,6 +472,38 @@ purpose (`random_sequence`, `__comment`, ...), listed in one place.
   to nine, and smelting and blasting the ore (`#c:ores/ruby`). Tested by matching real crafting and smelting
   inputs against the registry.
 
+### As built: 9a-3, block loot tables
+
+- **Changed from the design: one new rule, not a dozen.** 26.3's tables (one `condition` and one `modifier` per
+  pool, entry or table, not lists) are read into a vanilla-shaped tree (`data::loot`: pools, entries,
+  conditions, modifiers, number providers), run by an interpreter that mirrors SteelMC's loot compiler
+  (`steel-core/build/loot_tables`) step for step: candidate expansion and weighted selection (a single entry
+  draws nothing), alternatives and sequences short-circuiting, modifiers innermost first, stack splitting. `Loot`
+  gains only `Rule::File(key)` (`Loot::file`, hidden; the WIT is unchanged, and the guest side's conversion
+  can't meet one). Growing `Loot`'s own nodes to cover pools and weights would have made matching vanilla's
+  random numbers a second design; mirroring the compiler gives it by construction, as recipes did.
+- **The test**: all 1,154 vanilla block tables Weld reads give the same drops and leave the random source in
+  the same place as SteelMC's compiled ones, over up to 8 states per block, 7 tools (hand, shears, a pickaxe,
+  Silk Touch, Fortune 1 to 3), with and without an explosion, 16 seeds: 1.16 million runs (the design said 300
+  seeds; 16 over every state and tool covers more paths in 2 s). The 47 refused are exactly the ones SteelMC
+  only fails on when run: `copy_components` beyond the custom name (36), `copy_state` (8), `location_check`
+  (2), `dynamic` (1); all refused by name, for 9f.
+- **Supported**: entries `item`, `empty`, `tag` (named tags, `expand`), `loot_table` (by key or inline),
+  `alternatives`, `sequence`, `group`; conditions `survives_explosion`, `killed_by_player`, `match_block`
+  (with state), `match_tool` (items, count, enchantments, component presence), `random_chance`, `table_bonus`,
+  `random_chance_with_enchanted_bonus`, `inverted`, `any_of`, `all_of`, `entity_properties` (type and flags),
+  and predicate files by id (vanilla's, embedded with the tags, and mods' `data/<ns>/predicate/`); modifiers
+  `set_count`, `explosion_decay`, `discard`, `apply_bonus` (all three formulas), `enchanted_count_increase`,
+  `limit_count`, `furnace_smelt`, `filtered`, `sequence`, `copy_components` (the block entity's name); numbers
+  `constant`, `uniform`, `binomial`. Anything else is an error naming the JSON path.
+- **Applying** (after the first tag resolve, before the late pass): a mod's own `blocks/<b>` table is its block's
+  drops (an error next to `.drops(..)`); another namespace's overrides (vanilla's through `changed`, a mod's in
+  place, its owner kept); both are wrapped in `correct_tool()`. `Loot::like` follows an override. An override
+  seeds `change_drops`' replaced map, so a replacing change on it stops the start naming both, as do two
+  overrides. A file whose conditions fail removes the table (the block drops nothing). Only block tables are
+  read; others are refused until 9h/9i.
+- **Example Gems**: the ruby block's drops became `data/example_gems/loot_table/blocks/ruby_block.json`.
+
 ### Open questions
 
 1. Is a mod allowed to `replace: true` a vanilla tag? Fabric allows it; it can break vanilla behaviour. Proposed:

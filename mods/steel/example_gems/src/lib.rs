@@ -153,14 +153,14 @@ pub fn register(reg: &mut Registrar) {
         })
         .register();
 
-    // A storage block of nine rubies. Its recipes (both ways, and smelting the ore) and its `c:storage_blocks`
-    // tags are data files (`data/`), as a Fabric mod ships them. Registered last, so the earlier ids stay put.
+    // A storage block of nine rubies. Its drops (`loot_table/blocks/ruby_block.json`), its recipes (both ways,
+    // and smelting the ore) and its `c:storage_blocks` tags are data files (`data/`), as a Fabric mod ships
+    // them. Registered last, so the earlier ids stay put.
     let block = reg
         .block("ruby_block")
         .copy_of("minecraft:emerald_block")
         .looks_like("minecraft:redstone_block")
         .mined_with(Tool::Pickaxe, Tier::Iron)
-        .drops(Loot::itself())
         .register();
     reg.block_item(block);
 
@@ -360,6 +360,12 @@ mod tests {
         let drops = BlockLootContext::new(world, pos).get_drops(REGISTRY.blocks.get_default_state_id(lamp));
         assert_eq!(drops.len(), 1);
         assert!(std::ptr::eq(drops[0].item(), REGISTRY.items.by_block(lamp)), "the lamp drops itself");
+
+        // The ruby block's drops are a data file (`loot_table/blocks/ruby_block.json`): itself.
+        let block = REGISTRY.blocks.by_key(&Identifier::new("example_gems", "ruby_block")).unwrap();
+        let drops = BlockLootContext::new(world, pos).with_tool(&pickaxe).get_drops(REGISTRY.blocks.get_default_state_id(block));
+        assert_eq!(drops.len(), 1);
+        assert!(std::ptr::eq(drops[0].item(), REGISTRY.items.by_block(block)), "the ruby block drops itself, from its file");
     }
 
 }
