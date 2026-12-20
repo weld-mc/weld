@@ -134,6 +134,7 @@ fn layouts_the_client_couldnt_draw_or_steel_would_refuse_are_refused() {
     assert!(bad.0.is_none());
     let _ = reg.menu("lonely").slot("a", 0, 0).inventory_hotbar_fallback().label("x").register();
     let _ = reg.menu("Polisher").register();
+    reg.resolve_tags(true);
     let errors = reg.errors.join("\n");
     for expected in [
         "slot \"a\" and slot \"b\" overlap",

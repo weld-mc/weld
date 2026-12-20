@@ -134,6 +134,79 @@ fn assets_rs(mods: &[Mod]) -> Result<String> {
     Ok(s)
 }
 
+/// The mods' data files (`mods/<server>/<id>/data/<namespace>/**`, api.md 9a), embedded for `weld_api`, which
+/// reads and checks them at start (the same code reads packages'). Any namespace: tags add to others'.
+fn data_rs(mods: &[Mod]) -> Result<String> {
+    let mut s = String::from(
+        "\n/// The mods' data files: `(mod, path, bytes)`, in load order, each mod's sorted by path (`weld_api::data`).\n\
+         pub const DATA: &[(&str, &str, &[u8])] = &[\n",
+    );
+    for m in mods {
+        let dir = m.dir.join("data");
+        if !dir.is_dir() {
+            continue;
+        }
+        let dir = dir.canonicalize().with_context(|| format!("reading {}", dir.display()))?;
+        for entry in WalkDir::new(&dir).sort_by_file_name() {
+            let entry = entry?;
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let rel = entry.path().strip_prefix(&dir)?;
+            let rel_text = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+            if rel.components().count() < 2 {
+                bail!("mod `{}`: data file `data/{rel_text}` must be under a namespace (`data/<namespace>/...`)", m.id());
+            }
+            s += &format!(
+                "    ({:?}, {:?}, include_bytes!({:?})),\n",
+                m.id(),
+                format!("data/{rel_text}"),
+                entry.path().display().to_string()
+            );
+        }
+    }
+    s += "];\n";
+    Ok(s)
+}
+
+/// The folders of vanilla's data that `weld_api` reads (api.md 9a): the tags, for the tag graph.
+const VANILLA_FOLDERS: &[&str] = &["tags"];
+
+/// Vanilla's data files (`vanilla_data` in weld.toml), embedded by a path relative to the generated file, so any
+/// work copy of the server builds: `(path as data/minecraft/..., bytes)`, sorted by path.
+fn vanilla_data_rs(server: &Server) -> Result<String> {
+    let mut s = String::from(
+        "\n/// Vanilla's data files from the server's source: `(path, bytes)` (`weld_api::data`).\n\
+         pub const VANILLA_DATA: &[(&str, &[u8])] = &[\n",
+    );
+    if let Some(rel) = &server.vanilla_data {
+        let root = server.work.join(rel);
+        if !root.is_dir() {
+            bail!("vanilla_data: {} is not a folder", root.display());
+        }
+        // From <core>/src/mods/mod.rs back to the server root.
+        let up = "../".repeat(server.mods_dir().components().count());
+        for folder in VANILLA_FOLDERS {
+            let dir = root.join(folder);
+            for entry in WalkDir::new(&dir).sort_by_file_name() {
+                let entry = entry?;
+                if !entry.file_type().is_file() || entry.path().extension().is_none_or(|e| e != "json") {
+                    continue;
+                }
+                let inner = entry.path().strip_prefix(&root)?;
+                let inner = inner.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+                s += &format!(
+                    "    ({:?}, include_bytes!({:?})),\n",
+                    format!("data/minecraft/{inner}"),
+                    format!("{up}{}/{inner}", rel.trim_end_matches('/'))
+                );
+            }
+        }
+    }
+    s += "];\n";
+    Ok(s)
+}
+
 /// The mods' client parts (8f), built and checked now, embedded for `weld_api`'s content bundle: `(id, source
 /// link, the module)`.
 fn client_code_rs(mods: &[Mod]) -> Result<String> {
@@ -204,6 +277,8 @@ fn mods_rs(server: &Server, mods: &[Mod]) -> Result<String> {
         }
         s += "];\n";
         s += &assets_rs(mods)?;
+        s += &data_rs(mods)?;
+        s += &vanilla_data_rs(server)?;
         s += &client_code_rs(mods)?;
         s += &WELD_MOD.replace("LOG", log);
     }
@@ -537,6 +612,20 @@ mod tests {
         let bad = temp_mod("rubies", &["assets/minecraft/textures/stone.png"]);
         let err = assets_rs(std::slice::from_ref(&bad)).unwrap_err().to_string();
         assert!(err.contains("must be under `assets/rubies/`"), "{err}");
+        let _ = fs::remove_dir_all(&m.dir);
+        let _ = fs::remove_dir_all(&bad.dir);
+    }
+
+    #[test]
+    fn data_files_are_embedded_in_any_namespace_but_under_one() {
+        let m = temp_mod("datagems", &["data/c/tags/item/gems.json", "data/datagems/recipe/a.json"]);
+        let out = data_rs(std::slice::from_ref(&m)).unwrap();
+        let c = out.find("(\"datagems\", \"data/c/tags/item/gems.json\", include_bytes!(").unwrap();
+        let own = out.find("(\"datagems\", \"data/datagems/recipe/a.json\", include_bytes!(").unwrap();
+        assert!(c < own, "sorted by path:\n{out}");
+        let bad = temp_mod("loose", &["data/pack.mcmeta"]);
+        let err = data_rs(std::slice::from_ref(&bad)).unwrap_err().to_string();
+        assert!(err.contains("must be under a namespace"), "{err}");
         let _ = fs::remove_dir_all(&m.dir);
         let _ = fs::remove_dir_all(&bad.dir);
     }

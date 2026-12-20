@@ -1,8 +1,9 @@
 //! WebAssembly mods (design: docs/design/wasm.md §2): `.weld` packages from the server's `mods/` folder,
 //! loaded in the registration window after the woven mods.
 //!
-//! A package is a zip: `mod.toml`, `mod.wasm` (a WebAssembly component built for `wasm32-wasip2`),
-//! `assets/<id>/...` (into the content bundle) and `data/<id>/...` (reserved). Anything else refuses it.
+//! A package is a zip: `mod.toml`, `mod.wasm` (a WebAssembly component built for `wasm32-wasip2`; a data-only
+//! package has none), `assets/<id>/...` (into the content bundle) and `data/<namespace>/...` (read by `data`,
+//! api.md 9a). Anything else refuses it.
 //!
 //! Registration crosses the boundary as a list: the mod's `register` export calls the `registrar`
 //! imports, which only record what it asked for; after `register` returns, the list is replayed into
@@ -60,7 +61,7 @@ use weld::api::log::Level;
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 12;
+pub const API_PATCH: u32 = 13;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -110,6 +111,24 @@ pub struct PackageInfo {
     pub assets: Vec<(String, Vec<u8>)>,
     /// Its client part (8f), checked: `(source link, client.wasm)`.
     pub client: Option<(String, Vec<u8>)>,
+    /// Its data files, `(data/<namespace>/..., bytes)`, until `data::files` takes them.
+    pub data: Vec<(String, Vec<u8>)>,
+}
+
+impl PackageInfo {
+    /// The weld_api patch it was built for (`api_version`'s `P`).
+    #[must_use]
+    pub fn api_patch(&self) -> u32 {
+        patch_of(&self.api_version).flatten().unwrap_or(0)
+    }
+}
+
+/// `"0.1"` is `Some(None)`, `"0.1.P"` is `Some(Some(P))`; another minor is `None`.
+fn patch_of(version: &str) -> Option<Option<u32>> {
+    if version == API_MINOR {
+        return Some(None);
+    }
+    version.strip_prefix(API_MINOR)?.strip_prefix('.')?.parse().ok().map(Some)
 }
 
 /// `mod.toml` of a package.
@@ -147,8 +166,10 @@ struct ClientManifest {
 pub(crate) struct Package {
     file: String,
     manifest: Manifest,
-    wasm: Vec<u8>,
+    /// Its code; `None` for a data-only package.
+    wasm: Option<Vec<u8>>,
     assets: Vec<(String, Vec<u8>)>,
+    data: Vec<(String, Vec<u8>)>,
     /// `client.wasm`, checked (`client_check`).
     client: Option<Vec<u8>>,
 }
@@ -193,7 +214,14 @@ fn read_package(file: &str, bytes: &[u8]) -> Result<Package, String> {
     let text = String::from_utf8(toml_bytes).map_err(|_| "mod.toml is not UTF-8".to_owned())?;
     let manifest: Manifest = toml::from_str(&text).map_err(|e| format!("mod.toml: {e}"))?;
     check_manifest(&manifest)?;
-    let wasm = files.remove("mod.wasm").ok_or("it has no mod.wasm")?;
+    // A package without code only ships data, and must say which weld_api reads it (it imports nothing to tell).
+    let wasm = files.remove("mod.wasm");
+    if wasm.is_none() && patch_of(&manifest.weld_api).flatten().is_none_or(|p| p < super::data::DATA_PATCH) {
+        return Err(format!(
+            "it has no mod.wasm (a package without code must say weld_api = \"{API_MINOR}.{}\" or newer)",
+            super::data::DATA_PATCH
+        ));
+    }
     if let Some(source) = manifest.client.as_ref().and_then(|c| c.source.as_deref())
         && (!source.starts_with("https://") || source.len() > 256 || source.chars().any(char::is_whitespace))
     {
@@ -210,20 +238,21 @@ fn read_package(file: &str, bytes: &[u8]) -> Result<Package, String> {
         (None, Some(_)) => return Err("it has a client.wasm, but mod.toml has no [client]".into()),
     };
     let assets_prefix = format!("assets/{}/", manifest.id);
-    let data_prefix = format!("data/{}/", manifest.id);
     let mut assets = Vec::new();
-    for (name, data) in files {
+    let mut data = Vec::new();
+    for (name, bytes) in files {
         if name.starts_with(&assets_prefix) {
-            assets.push((name, data));
-        } else if name.starts_with(&data_prefix) {
-            // Reserved: no data files are read yet (wasm.md §1).
+            assets.push((name, bytes));
+        } else if name.starts_with("data/") {
+            // Any namespace: a mod adds to others' tags and overrides vanilla's files (`data` checks the rest).
+            data.push((name, bytes));
         } else {
             return Err(format!(
-                "`{name}` doesn't belong in a package (only mod.toml, mod.wasm, client.wasm, {assets_prefix}... and {data_prefix}...)"
+                "`{name}` doesn't belong in a package (only mod.toml, mod.wasm, client.wasm, {assets_prefix}... and data/...)"
             ));
         }
     }
-    Ok(Package { file: file.to_owned(), manifest, wasm, assets, client })
+    Ok(Package { file: file.to_owned(), manifest, wasm, assets, data, client })
 }
 
 fn check_manifest(m: &Manifest) -> Result<(), String> {
@@ -234,11 +263,20 @@ fn check_manifest(m: &Manifest) -> Result<(), String> {
     if m.mode != "api" {
         return Err(format!("mod.toml: mode is \"{}\"; a package must be mode = \"api\"", m.mode));
     }
-    if m.weld_api != API_MINOR {
-        return Err(format!(
-            "mod.toml: built for weld_api {}, but this server has weld_api {API_MINOR}.{API_PATCH}",
-            m.weld_api
-        ));
+    match patch_of(&m.weld_api) {
+        None => {
+            return Err(format!(
+                "mod.toml: built for weld_api {}, but this server has weld_api {API_MINOR}.{API_PATCH}",
+                m.weld_api
+            ));
+        }
+        Some(Some(p)) if p > API_PATCH => {
+            return Err(format!(
+                "mod.toml: built for weld_api {}, newer than this server's weld_api {API_MINOR}.{API_PATCH}",
+                m.weld_api
+            ));
+        }
+        Some(_) => {}
     }
     if let Some(bad) = m.requires.iter().find(|r| !valid(r)) {
         return Err(format!("mod.toml: requires \"{bad}\", which is not a mod id"));
@@ -279,12 +317,17 @@ fn check_imports(engine: &Engine, component: &Component, manifest: &Manifest) ->
             return Err(format!("its code imports `{name}`, which this server doesn't provide"));
         }
     }
-    // A mod that never calls the server imports no weld:api: mod.toml's version stands.
+    // A mod that never calls the server imports no weld:api: mod.toml's version stands. Else the newer of the
+    // two (mod.toml may name a patch: api.md 9a).
     let Some(api) = api else { return Ok(manifest.weld_api.clone()) };
-    if !api.starts_with(&format!("{}.", manifest.weld_api)) {
+    if !api.starts_with(&format!("{API_MINOR}.")) {
         return Err(format!("mod.toml says weld_api {}, but its code was built for {api}", manifest.weld_api));
     }
-    Ok(api)
+    let named = patch_of(&manifest.weld_api).flatten();
+    Ok(match named {
+        Some(p) if patch_of(&api).flatten().is_some_and(|a| p > a) => manifest.weld_api.clone(),
+        _ => api,
+    })
 }
 
 /// Orders packages: a package's `requires` first, then by id. Errors name the package.
@@ -1293,7 +1336,8 @@ impl std::fmt::Debug for Live {
 /// the instance, kept running for its hooks.
 fn run_register(package: &Package, owner: &'static str) -> Result<(Vec<Op>, String, Live), String> {
     let engine = engine();
-    let component = Component::new(engine, &package.wasm).map_err(|e| format!("its code doesn't load: {e:#}"))?;
+    let wasm = package.wasm.as_deref().ok_or("it has no code")?;
+    let component = Component::new(engine, wasm).map_err(|e| format!("its code doesn't load: {e:#}"))?;
     let api = check_imports(engine, &component, &package.manifest)?;
     let linker = linker(engine, &component).map_err(|e| format!("linking: {e:#}"))?;
     let stdout = LogPipe::new(owner, false);
@@ -2628,10 +2672,17 @@ fn load_one(reg: &mut Registrar<'_>, package: Package) {
     let owner: &'static str = Box::leak(package.manifest.id.clone().into_boxed_str());
     reg.owner = owner;
     reg.out.mods.push(owner);
-    match run_register(&package, owner) {
-        Ok((ops, api_version, live)) => {
-            replay(reg, ops);
-            super::hooks::ModRef::of(owner).keep_instance(live);
+    // A data-only package registers nothing: its files are read with the other mods' (`data`).
+    let ran = match &package.wasm {
+        Some(_) => run_register(&package, owner).map(|(ops, api, live)| (Some((ops, live)), api)),
+        None => Ok((None, package.manifest.weld_api.clone())),
+    };
+    match ran {
+        Ok((code, api_version)) => {
+            if let Some((ops, live)) = code {
+                replay(reg, ops);
+                super::hooks::ModRef::of(owner).keep_instance(live);
+            }
             reg.out.packages.push(PackageInfo {
                 id: owner,
                 name: Box::leak(package.manifest.name.clone().unwrap_or_else(|| owner.to_owned()).into_boxed_str()),
@@ -2642,6 +2693,7 @@ fn load_one(reg: &mut Registrar<'_>, package: Package) {
                     let source = package.manifest.client.and_then(|c| c.source).unwrap_or_default();
                     (source, code)
                 }),
+                data: package.data,
             });
         }
         Err(e) => reg.error(format_args!("(package {}) {e}", package.file)),
@@ -2735,7 +2787,7 @@ mod tests {
         let p = read(&[("mod.toml", TOML), ("mod.wasm", b"\0asm"), ("assets/t/lang/en_us.json", b"{}"), ("data/t/x.json", b"{}")])
             .expect("a well-formed package");
         assert_eq!(p.manifest.id, "t");
-        assert_eq!(p.assets.len(), 1, "assets kept, data reserved");
+        assert_eq!((p.assets.len(), p.data.len()), (1, 1), "assets and data kept");
         for (files, want) in [
             (vec![("mod.wasm", &b""[..])], "no mod.toml"),
             (vec![("mod.toml", TOML)], "no mod.wasm"),
@@ -2751,6 +2803,25 @@ mod tests {
             assert!(err.contains(want), "{err:?} should contain {want:?}");
         }
         assert!(read_package("x.weld", b"not a zip").unwrap_err().contains("not a zip"));
+    }
+
+    /// api.md 9a (bug D8): data in any namespace; a package without code must name the patch that reads its data;
+    /// a newer patch than the server's is refused by name; a patch in mod.toml goes with older code.
+    #[test]
+    fn data_files_data_only_packages_and_patches_in_mod_toml() {
+        let toml = |v: &str| format!("id = \"t\"\nversion = \"1.0.0\"\nmode = \"api\"\nweld_api = \"{v}\"\n");
+        let p = read(&[("mod.toml", toml("0.1.13").as_bytes()), ("data/c/tags/item/gems.json", b"{}"), ("data/minecraft/tags/block/logs.json", b"{}")])
+            .expect("a data-only package");
+        assert!(p.wasm.is_none() && p.data.len() == 2);
+        let err = read(&[("mod.toml", toml("0.1").as_bytes()), ("data/c/tags/item/gems.json", b"{}")]).unwrap_err();
+        assert!(err.contains("no mod.wasm") && err.contains("weld_api = \"0.1.13\""), "{err}");
+        let err = read(&[("mod.toml", toml("0.1.99").as_bytes()), ("mod.wasm", b"")]).unwrap_err();
+        assert!(err.contains("built for weld_api 0.1.99, newer than this server's"), "{err}");
+        let err = read(&[("mod.toml", toml("0.2.1").as_bytes()), ("mod.wasm", b"")]).unwrap_err();
+        assert!(err.contains("built for weld_api 0.2.1"), "{err}");
+        assert_eq!(patch_of("0.1"), Some(None));
+        assert_eq!(patch_of("0.1.13"), Some(Some(13)));
+        assert_eq!(patch_of("0.10.1"), None, "0.10 is not 0.1");
     }
 
     #[test]
@@ -2773,7 +2844,7 @@ mod tests {
             _register: false,
             client: None,
         };
-        Package { file: format!("{id}.weld"), manifest, wasm: Vec::new(), assets: Vec::new(), client: None }
+        Package { file: format!("{id}.weld"), manifest, wasm: Some(Vec::new()), assets: Vec::new(), data: Vec::new(), client: None }
     }
 
     #[test]
@@ -2865,7 +2936,7 @@ mod tests {
         assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.12"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.13"));
         // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
         let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
         assert_eq!(reg.out.drops[0].loot, glow);
@@ -3247,7 +3318,7 @@ mod tests {
         let mut reg = Registrar::new(&mut registry);
         let packages = vec![read_package("example_gems.weld", &gems).unwrap(), read_package("ore_pieces.weld", &pieces).unwrap()];
         load_packages(&mut reg, packages, &["weld_api"]);
-        super::super::changes::run_late(&mut reg);
+        super::super::data_and_late_pass(&mut reg, &["weld_api"]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         assert_eq!(ours(&reg.out.client), ours(&woven.client), "the same pieces, in the same order, with the same models");
         let changed = |m: &std::collections::HashMap<usize, super::super::loot::Declared>| {

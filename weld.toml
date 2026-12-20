@@ -27,3 +27,5 @@ flint = ["flint-dev"]
 run = ["run", "-q", "-p", "steel", "--"]
 # `weld steel check` builds and tests in its own copy, so development goes on in steel-work meanwhile.
 check_work = "steel-check"
+# Vanilla's data files as JSON (SteelMC keeps them for its build): weld_api reads their tags like mods' data files.
+vanilla_data = "steel-utils/build_assets/builtin_datapacks/minecraft"

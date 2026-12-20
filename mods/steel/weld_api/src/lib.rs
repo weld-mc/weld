@@ -53,6 +53,7 @@ pub mod companion;
 pub mod adapter;
 pub mod content;
 pub mod changes;
+pub mod data;
 pub mod events;
 pub mod loot_event;
 pub mod hooks;
@@ -344,6 +345,8 @@ pub struct Registrar<'a> {
     package_handles: std::collections::HashMap<&'static str, package::Handles>,
     /// Each mod's creative tab settings, if it set any (`creative_tab`).
     tabs: Vec<(&'static str, CreativeTab)>,
+    /// Every tag source mods added, by file or call (`data::tags`): tags are only written by resolving it.
+    tags: data::tags::Graph,
 }
 
 impl<'a> Registrar<'a> {
@@ -369,7 +372,25 @@ impl<'a> Registrar<'a> {
             change_order: Vec::new(),
             package_handles: std::collections::HashMap::new(),
             tabs: Vec::new(),
+            tags: data::tags::Graph::default(),
         }
+    }
+
+    /// Resolves the tag graph and writes the tags that changed (`data::tags`); `last` reports the mistakes.
+    pub(crate) fn resolve_tags(&mut self, last: bool) {
+        self.tags.resolve(self.registry, last, &mut self.errors);
+    }
+
+    /// Adds `entry` to a tag of `folder`'s registry, which must exist once the tags are resolved (a mod's own
+    /// data file may create it).
+    fn add_to_tag(&mut self, folder: &'static str, what: &str, tag: &str, entry: &Identifier) {
+        let Some(id) = tag.parse::<Identifier>().ok() else {
+            self.error(format_args!("{what} tag \"{tag}\" doesn't exist"));
+            return;
+        };
+        let id = id.to_string();
+        self.tags.need(folder, id.clone(), format!("mod `{}`: {what} tag \"{tag}\" doesn't exist", self.owner));
+        self.tags.add(folder, id, data::tags::Source::call(self.owner, entry));
     }
 
     /// The mod whose `register` is running.
@@ -603,19 +624,12 @@ impl<'a> Registrar<'a> {
         self.out.migrations.renames.push((old, new));
     }
 
-    /// Adds a block to a block tag that already exists (e.g. "minecraft:mineable/pickaxe").
+    /// Adds a block to a block tag (e.g. "minecraft:mineable/pickaxe"): vanilla's, the server's, or one a mod's
+    /// data file creates. The block is then in every tag that includes it too.
     pub fn block_tag(&mut self, tag: &str, block: ModBlock) {
         let Some(i) = block.0 else { return };
         let key = self.infos[i].block.key.clone();
-        let Some(tag_id) = tag.parse::<Identifier>().ok().filter(|t| self.registry.blocks.tag_keys().any(|k| k == t))
-        else {
-            self.error(format_args!("block tag \"{tag}\" doesn't exist"));
-            return;
-        };
-        self.registry.blocks.modify_tag(&tag_id, |mut keys| {
-            keys.push(key);
-            keys
-        });
+        self.add_to_tag("block", "block", tag, &key);
     }
 
     /// Starts a mod screen, `<mod id>:<name>` (client.md 8c): its slots, buttons and progress bars, and the
@@ -697,19 +711,12 @@ impl<'a> Registrar<'a> {
         }
     }
 
-    /// Adds an item to an item tag that already exists (e.g. "minecraft:gems"... any vanilla item tag).
+    /// Adds an item to an item tag (e.g. "minecraft:planks"): vanilla's, the server's, or one a mod's data file
+    /// creates. The item is then in every tag that includes it too.
     pub fn item_tag(&mut self, tag: &str, item: ModItem) {
         let Some(item) = item.0 else { return };
-        let Some(tag_id) = tag.parse::<Identifier>().ok().filter(|t| self.registry.items.tag_keys().any(|k| k == t))
-        else {
-            self.error(format_args!("item tag \"{tag}\" doesn't exist"));
-            return;
-        };
         let key = item.key.clone();
-        self.registry.items.modify_tag(&tag_id, |mut keys| {
-            keys.push(key);
-            keys
-        });
+        self.add_to_tag("item", "item", tag, &key);
     }
 }
 
@@ -941,17 +948,15 @@ impl BlockBuilder<'_, '_> {
             let table = light.table(&reg.registry.blocks, first, source.state_count());
             reg.out.light.extend((first.0..).map(steel_utils::BlockStateId).zip(table));
         }
+        // Through the tag graph like every tag write. The `incorrect_for_*` tags are added by hand: vanilla has no
+        // `needs_netherite_tool`, so a Netherite-tier block reaches them only this way (api.md 9a, bug D4b).
         if let Some((tool, tier)) = self.mined {
             let tags = [tool.mineable_tag()].into_iter().chain(tier.needs_tag()).chain(tier.incorrect_tags().iter().copied());
             for tag in tags {
-                let tag: Identifier = tag.parse().expect("vanilla tag names parse");
-                if !reg.registry.blocks.tag_keys().any(|k| *k == tag) {
-                    continue;
+                let id: Identifier = tag.parse().expect("vanilla tag names parse");
+                if reg.registry.blocks.tag_keys().any(|k| *k == id) {
+                    reg.tags.add("block", id.to_string(), data::tags::Source::call(reg.owner, &block.key));
                 }
-                reg.registry.blocks.modify_tag(&tag, |mut keys| {
-                    keys.push(block.key.clone());
-                    keys
-                });
             }
         }
         reg.out.blocks.push(block);
@@ -1221,7 +1226,7 @@ fn register_all(registry: &mut Registry) {
     let woven: Vec<&str> = super::VERSIONS.iter().map(|(id, _)| *id).filter(|id| replaced.as_deref() != Some(*id)).collect();
     package::load_dir(&mut reg, std::path::Path::new(package::MODS_DIR), &woven, instead);
     collect_client_code(&mut reg, &woven);
-    changes::run_late(&mut reg);
+    data_and_late_pass(&mut reg, &woven);
     loot::check_declared(&mut reg);
     reg.build_tabs();
     if !reg.errors.is_empty() {
@@ -1233,6 +1238,16 @@ fn register_all(registry: &mut Registry) {
     events::freeze(std::mem::take(&mut reg.events));
     steel_registry::weld::set_light_overrides(&reg.out.light);
     let _ = REGISTERED.set(reg.out);
+}
+
+/// After every mod registered: the data files (api.md 9a: tags, resolved before the late pass, which reads them,
+/// and after it, which may add to them), and the late pass (`changes`).
+pub(crate) fn data_and_late_pass(reg: &mut Registrar<'_>, woven: &[&str]) {
+    let files = data::files(reg, woven);
+    data::read_tags(reg, &files);
+    reg.resolve_tags(false);
+    changes::run_late(reg);
+    reg.resolve_tags(true);
 }
 
 /// The client parts of the mods that registered (8f): the woven ones (`CLIENT_CODE`, built and checked by the
@@ -1423,6 +1438,7 @@ mod tests {
         let mut reg = super::Registrar::new(&mut registry);
         reg.owner = "t";
         register(&mut reg);
+        reg.resolve_tags(true);
         reg.errors
     }
 
@@ -1440,6 +1456,7 @@ mod tests {
             .mined_with(super::loot::Tool::Pickaxe, super::loot::Tier::Iron)
             .register();
         let item = reg.block_item(ore);
+        reg.resolve_tags(true);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         let out = std::mem::take(&mut reg.out);
         let block = out.blocks[0];
@@ -1663,6 +1680,47 @@ mod tests {
         for (e, want) in errors.iter().zip(expected) {
             assert!(e.starts_with("mod `t`: ") && e.contains(want), "{e:?} should contain {want:?}");
         }
+    }
+
+    /// Bug D4b: vanilla has no `needs_netherite_tool`, so the tiers below are added by hand, through the graph.
+    #[test]
+    fn a_netherite_tier_block_drops_nothing_for_a_diamond_pickaxe() {
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = super::Registrar::new(&mut registry);
+        reg.owner = "t";
+        let _ = reg.block("hard").copy_of("minecraft:obsidian").mined_with(super::loot::Tool::Pickaxe, super::loot::Tier::Netherite).register();
+        reg.resolve_tags(true);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        drop(reg);
+        let block = registry.blocks.by_key(&"t:hard".parse().unwrap()).unwrap();
+        for tool in ["wooden", "gold", "stone", "copper", "iron", "diamond"] {
+            let tag: steel_utils::Identifier = format!("minecraft:incorrect_for_{tool}_tool").parse().unwrap();
+            assert!(steel_registry::TaggedRegistryExt::is_in_tag(&registry.blocks, block, &tag), "{tag}");
+        }
+        let tag: steel_utils::Identifier = "minecraft:mineable/pickaxe".parse().unwrap();
+        assert!(steel_registry::TaggedRegistryExt::is_in_tag(&registry.blocks, block, &tag));
+    }
+
+    /// Bug D5: a call may name a tag the mod's own data file creates (calls run first, tags are checked after).
+    #[test]
+    fn a_tag_call_may_name_a_tag_a_file_creates() {
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = super::Registrar::new(&mut registry);
+        reg.owner = "t";
+        let gem = reg.item("gem").copy_of("minecraft:diamond").register();
+        reg.item_tag("c:gems/gem", gem);
+        let file = super::data::tags::read_file("t", "data/c/tags/item/gems/gem.json", br#"{"values": []}"#, None).unwrap().unwrap();
+        reg.tags.add("item", "c:gems/gem".into(), file);
+        let menu = reg.menu("box").size(176, 166);
+        let _ = menu.slot("in", 8, 8).accepts_tag("c:gems/gem").register();
+        reg.resolve_tags(true);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        drop(reg);
+        let tag: steel_utils::Identifier = "c:gems/gem".parse().unwrap();
+        let gem = registry.items.by_key(&"t:gem".parse().unwrap()).unwrap();
+        assert!(steel_registry::TaggedRegistryExt::is_in_tag(&registry.items, gem, &tag));
     }
 
     #[test]

@@ -41,6 +41,10 @@ pub struct Server {
     /// Default: the work copy's name plus `-check`.
     #[serde(default)]
     pub check_work: Option<PathBuf>,
+    /// Vanilla's data files as JSON in the server's source, relative to the server root (`.../minecraft`):
+    /// `weld_api` reads their tags (and later more) the way it reads mods' `data/` (api.md 9a).
+    #[serde(default)]
+    pub vanilla_data: Option<String>,
 }
 
 impl Server {

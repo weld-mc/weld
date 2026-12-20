@@ -173,7 +173,6 @@ impl Layout {
             }
             match &s.accepts {
                 Accepts::Item(id) if registry.items.by_key(id).is_none() => out.push(format!("slot \"{}\": \"{id}\" is not an item", s.name)),
-                Accepts::Tag(t) if !registry.items.tag_keys().any(|k| k == t) => out.push(format!("slot \"{}\": item tag \"{t}\" doesn't exist", s.name)),
                 _ => {}
             }
             squares.push((format!("slot \"{}\"", s.name), s.x - 1, s.y - 1, SLOT_SIZE, SLOT_SIZE));
@@ -529,6 +528,13 @@ impl<'r, 'a> MenuBuilder<'r, 'a> {
             problems.push("is not a valid name (a-z, 0-9, _)".to_owned());
         }
         problems.extend(layout.problems(reg.registry));
+        // A slot's tag may come from a mod's data file: checked once the tags are resolved.
+        for s in &layout.slots {
+            if let Accepts::Tag(t) = &s.accepts {
+                let error = format!("mod `{}`: menu \"{name}\": slot \"{}\": item tag \"{t}\" doesn't exist", reg.owner(), s.name);
+                reg.tags.need("item", t.to_string(), error);
+            }
+        }
         if !problems.is_empty() {
             for p in problems {
                 reg.error(format_args!("menu \"{name}\": {p}"));

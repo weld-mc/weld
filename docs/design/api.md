@@ -416,6 +416,38 @@ purpose (`random_sequence`, `__comment`, ...), listed in one place.
 3. **9a-3** loot files: the new `Loot` nodes, predicate files, overrides as the base, the exact test. Example Gems:
    the ore's drops move from code to `loot_table/blocks/ruby_ore.json`. Then the release, tested in game.
 
+### As built: 9a-1, files, tags and conditions
+
+- **Files.** The weave embeds each mod's `data/**` as `DATA` (any namespace, must be under one) and vanilla's tag
+  files as `VANILLA_DATA`, from `vanilla_data` in weld.toml (`steel-utils/build_assets/builtin_datapacks/
+  minecraft`), by a path relative to the generated file so any work copy builds. **Changed from the design:**
+  vanilla's files are embedded as JSON and read by the same reader as mods' (not a generated table): one reader,
+  which the no-change test then checks on all of vanilla's files. Vanilla's tags for registries SteelMC keeps
+  none for (`game_event`, `villager_trade`) are skipped.
+- **Packages** keep `data/<any namespace>/...`; `mod.wasm` is optional when `mod.toml` says `weld_api = "0.1.13"`
+  or newer; a patch above the server's is refused by name; the CLI packs `data/` too. WIT and `API_PATCH` are
+  0.1.13 with no new functions. An old package's (below 0.1.13) unread data file is a warning.
+- **Fabric's conventional tags**: `mods/steel/weld_api/data/c/tags/` (526 files from Fabric API `0.169.0+26.3`,
+  Apache-2.0, `THIRD_PARTY.md`), read as weld_api's own data files. Measured before building: with them,
+  366 of SteelMC's 391 `c:` tags resolve to its exact list; the other 25 only gain newer entries (poplar fences,
+  concrete slabs: SteelMC's list is older). So the server's list is the base and Fabric's includes go on top.
+- **Conditions, as Fabric reads them** (checked in Fabric API's source, `fabric-resource-conditions-api-v1`):
+  the dispatch key is `condition`; a single condition or a list; `fabric:true`, `false`, `not`, `and`, `or`,
+  `all_mods_loaded`, `any_mods_loaded`, `tags_populated`, `features_enabled`, `registry_contains` (the
+  registry defaults to items). **Changed from the design:** an unknown or unreadable condition counts as met with
+  a warning (Fabric's rule: "Unknown/invalid conditions will be skipped and considered successful"), for both
+  loaders; not an error. Fabric applies conditions to recipes, loot tables and other JSON files, **not to tag
+  files**; Weld reads them on tag files too (mod-loaded kinds; a tag condition there warns). A skipped file is
+  absent, so a lower pack's file with its id isn't used (the removal rule, for 9a-2 and 9a-3).
+- **Tags.** `data::tags::Graph`; `block_tag`, `item_tag`, `mined_with` and menu slots go through it; resolved by
+  `data_and_late_pass` before and after `run_late` (not split yet: loot files come in 9a-3). A call alone doesn't
+  create a tag (a typo is still an error); a file does. JSON depth: serde_json's own limit (128).
+- **Tests** (14 new): the no-change check (every vanilla tag in all 22 registries equals SteelMC's), includes
+  (`logs_that_burn` → `logs` → `completes_find_tree_tutorial`), created tags and `replace`, missing and optional
+  entries, cycles, strict reading, conditions of both loaders, Netherite tier, a call and a menu naming a file's
+  tag, data-only packages and patches, old packages' files, paths; end to end, Example Gems' ore in `c:ores`
+  through `#c:ores/ruby`. Example Gems' `c:ores` call became files (`data/c/tags/...`).
+
 ### Open questions
 
 1. Is a mod allowed to `replace: true` a vanilla tag? Fabric allows it; it can break vanilla behaviour. Proposed:

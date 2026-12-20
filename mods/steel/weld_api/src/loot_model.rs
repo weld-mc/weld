@@ -125,8 +125,9 @@ impl Tier {
     }
 
     /// The tools' tags of blocks they can't mine for drops (`incorrect_for_*_tool`) that a block needing
-    /// this tier belongs in: every lower tier's. SteelMC stores tags flattened, so `needs_*_tool` alone
-    /// doesn't reach these.
+    /// this tier belongs in: every lower tier's. Vanilla has no `needs_netherite_tool` (and its
+    /// `incorrect_for_diamond_tool` is empty), so a Netherite-tier block reaches these only this way; for the
+    /// lower tiers the tag graph's includes give the same.
     #[must_use]
     pub const fn incorrect_tags(self) -> &'static [&'static str] {
         const ALL: [&str; 6] = [

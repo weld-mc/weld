@@ -70,7 +70,9 @@ pub fn build(dir: &Path) -> Result<PathBuf> {
         .context("cargo built no .wasm (is the crate a `cdylib`?)")?;
     let wasm = fs::read(&wasm_path).with_context(|| format!("reading {}", wasm_path.display()))?;
     let api = check_imports(&wasm)?;
-    if !api.is_empty() && !api.starts_with(&format!("{}.", manifest.weld_api)) {
+    // mod.toml names the minor ("0.1") or a patch too ("0.1.13", a data-only package's way to say which reads it).
+    let minor = manifest.weld_api.splitn(3, '.').take(2).collect::<Vec<_>>().join(".");
+    if !api.is_empty() && !api.starts_with(&format!("{minor}.")) {
         bail!("mod.toml says weld_api {}, but the code was built for {api}", manifest.weld_api);
     }
 
@@ -90,6 +92,22 @@ pub fn build(dir: &Path) -> Result<PathBuf> {
             if !name.starts_with(&format!("assets/{}/", manifest.id)) {
                 bail!("`{name}` must be under `assets/{}/` (a mod ships only its own namespace)", manifest.id);
             }
+            files.push((name, fs::read(entry.path())?));
+        }
+    }
+    // Data files (api.md 9a): any namespace (tags add to others'); the server checks the rest when it reads them.
+    let data = dir.join("data");
+    if data.is_dir() {
+        for entry in WalkDir::new(&data).sort_by_file_name() {
+            let entry = entry?;
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let rel = entry.path().strip_prefix(dir)?;
+            if rel.components().count() < 3 {
+                bail!("`{}` must be under a namespace (`data/<namespace>/...`)", rel.display());
+            }
+            let name = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
             files.push((name, fs::read(entry.path())?));
         }
     }
