@@ -37,6 +37,8 @@ pub(crate) enum Change {
     Block { pos: BlockPos, state: BlockStateId },
     Tick { pos: BlockPos, block: BlockRef, delay: i32 },
     Drop { pos: BlockPos, stacks: Vec<ItemStack> },
+    /// A saved data change (api.md 9c): `Some` sets, `None` removes.
+    Data { slot: super::saved::Slot, key: &'static str, value: Option<Vec<u8>> },
 }
 
 /// A change, and the world it's for.
@@ -74,6 +76,22 @@ pub(crate) fn queue(world: &Arc<World>, change: Change) {
             }
         }
     });
+}
+
+/// Whether a call that may write is running on this thread.
+pub(crate) fn is_open() -> bool {
+    QUEUE.with_borrow(Option::is_some)
+}
+
+/// The open call's latest pending change to a saved data key: `Some(value)` if it has one (`value` `None` for a
+/// removal), so a `get` sees the call's own `set`.
+pub(crate) fn pending_data(slot: &super::saved::Slot, key: &str) -> Option<Option<Vec<u8>>> {
+    QUEUE.with_borrow(|q| {
+        q.as_ref()?.iter().rev().find_map(|w| match &w.change {
+            Change::Data { slot: s, key: k, value } if s == slot && *k == key => Some(value.clone()),
+            _ => None,
+        })
+    })
 }
 
 /// Opens the queue for a call (`hooks::ModRef::enter_writing`) that may queue up to `cap` changes.
@@ -127,6 +145,7 @@ impl Writes {
                         w.world.pop_resource(pos, stack);
                     }
                 }
+                Change::Data { slot, key, value } => super::saved::apply(slot, key, value),
             }
         }
     }

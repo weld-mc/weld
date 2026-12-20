@@ -1093,7 +1093,7 @@ pub fn set_server(server: &Arc<Server>) {
     let _ = SERVER.set(Arc::downgrade(server));
 }
 
-fn server() -> Option<Arc<Server>> {
+pub(crate) fn server() -> Option<Arc<Server>> {
     SERVER.get().and_then(Weak::upgrade)
 }
 

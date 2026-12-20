@@ -205,6 +205,21 @@ pub fn register(reg: &mut Registrar) {
             ev.break_block_as_player(pos);
         }
     });
+
+    // Step 9c's saved data: each player's mined ruby ore, and everyone's, kept across restarts and told on
+    // joining.
+    let mined = reg.player_data::<u32>("rubies_mined");
+    let everyone = reg.server_data::<u32>("rubies_mined");
+    reg.on_block_broken(move |ev| {
+        if ev.state().is("example_gems:ruby_ore") {
+            mined.update(&ev.player_id(), |n| *n.get_or_insert(0) += 1);
+            everyone.update(&ev.world(), |n| *n.get_or_insert(0) += 1);
+        }
+    });
+    reg.on_player_joined(move |ev| {
+        let (mine, all) = (mined.get(&ev.player_id()).unwrap_or(0), everyone.get(&ev.world()).unwrap_or(0));
+        ev.tell_player(&format!("You have mined {mine} ruby ore (everyone: {all})."));
+    });
 }
 
 /// The most ruby ore one pickaxe swing mines, after the first block.

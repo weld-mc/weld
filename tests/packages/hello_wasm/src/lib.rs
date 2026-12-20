@@ -179,6 +179,17 @@ pub fn register(reg: &mut Registrar) {
         ev.tell_player(&format!("Welcome, {}! hello_wasm gives you a loaf of bread.", ev.player_name()));
         ev.give("minecraft:bread", 1);
     });
+    // Saved data (step 9c): visits per player, joins per world.
+    let visits = reg.player_data::<u32>("visits");
+    let joins = reg.world_data::<u32>("joins");
+    reg.on_player_joined(move |ev| {
+        let n = visits.update(&ev.player_id(), |n| {
+            *n.get_or_insert(0) += 1;
+            n.unwrap_or(0)
+        });
+        joins.update(&ev.world(), |n| *n.get_or_insert(0) += 1);
+        ev.tell_player(&format!("Visit {}.", n.unwrap_or(0)));
+    });
     // Changing other blocks' drops (step 7d), in the late pass: emerald ore also drops an emerald shard, an
     // item registered right there (its handle is numbered after the ones from `register`).
     reg.blocks().with_tag("c:ores").each(|reg, ore| {

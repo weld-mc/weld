@@ -1432,6 +1432,7 @@ pub mod prelude {
     pub use super::menus::{Fill, MenuContext, ModMenu};
     pub use super::hooks::{Drops, Pos, State, Used};
     pub use super::loot::{Loot, Tier, Tool};
+    pub use super::saved::{PlayerData, ServerData, WorldData};
     pub use super::state::ModState;
     pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, OtherBlock, Registrar};
 }
@@ -1905,6 +1906,12 @@ pub struct Registrar {
     _private: (),
 }
 
+/// Declares a saved data key with the server; the key, kept for the mod's calls.
+fn declare(scope: host::DataScope, key: &str) -> &'static str {
+    host::declare_data(scope, key);
+    Box::leak(key.to_owned().into_boxed_str())
+}
+
 /// A block a mod registered. If its registration failed, the error is reported when registration
 /// ends and anything done with it is skipped.
 #[derive(Debug, Clone, Copy)]
@@ -2003,6 +2010,21 @@ impl Registrar {
     /// A player is back in the world after dying (`ev.after_death()`) or leaving the End.
     pub fn on_player_respawned(&mut self, handler: impl Fn(&events_ii::RespawnEvent<'_>) + Send + Sync + 'static) {
         host::on_player_respawned(events_ii::add_player(true, Box::new(handler)));
+    }
+
+    /// A value kept per player across restarts (api.md 9c), as JSON: `get`, `set`, `update`, `remove` by the
+    /// player's id (`ev.player_id()`). Per domain, like SteelMC's player files. `key`: lowercase letters, digits
+    /// and `_-./`, once per mod.
+    pub fn player_data<T>(&mut self, key: &str) -> saved::PlayerData<T> {
+        saved::PlayerData::new(declare(host::DataScope::Player, key))
+    }
+    /// A value kept per world (dimension) across restarts, reached through a hook's world (`ev.world()`).
+    pub fn world_data<T>(&mut self, key: &str) -> saved::WorldData<T> {
+        saved::WorldData::new(declare(host::DataScope::World, key))
+    }
+    /// A value kept for the whole server (every world of a domain), reached through a hook's world.
+    pub fn server_data<T>(&mut self, key: &str) -> saved::ServerData<T> {
+        saved::ServerData::new(declare(host::DataScope::Server, key))
     }
 
     /// Goes through blocks (vanilla and every mod's) at the end of registration: `.with_tag(..).each(..)`.
@@ -2435,6 +2457,149 @@ impl ItemBuilder {
 }
 
 /// Messages to the server log, under the mod's id.
+/// Saved data (api.md 9c): values kept across restarts per player, world and server, as JSON (`serde`). The
+/// same as woven: declared in `register` (`Registrar::player_data`), applied with the hook's world changes.
+pub mod saved {
+    use std::marker::PhantomData;
+
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+
+    use super::hooks::World;
+    use super::host_hooks as host;
+
+    fn decode<T: DeserializeOwned>(key: &str, bytes: &[u8]) -> Option<T> {
+        match serde_json::from_slice(bytes) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                super::log::warn(&format!("saved data `{key}` doesn't read as its type any more ({e}): treated as unset, kept until it's set"));
+                None
+            }
+        }
+    }
+
+    fn encode<T: Serialize>(key: &str, value: &T) -> Option<Vec<u8>> {
+        serde_json::to_vec(value).map_err(|e| super::log::error(&format!("saved data `{key}` couldn't be written as JSON ({e}): not changed"))).ok()
+    }
+
+    /// `f` on the decoded value, then the change to keep: `Some(Some)` to set, `Some(None)` to remove, `None`
+    /// to leave it (unchanged, or undecodable and left unset).
+    fn update<T: Serialize + DeserializeOwned, R>(key: &str, old: Option<Vec<u8>>, f: impl FnOnce(&mut Option<T>) -> R) -> (R, Option<Option<Vec<u8>>>) {
+        let mut value = old.as_deref().and_then(|b| decode(key, b));
+        let undecodable = old.is_some() && value.is_none();
+        let out = f(&mut value);
+        let change = match value {
+            Some(v) => encode(key, &v).map(Some),
+            None if !undecodable && old.is_some() => Some(None),
+            None => None,
+        };
+        (out, change)
+    }
+
+    macro_rules! handle {
+        ($name:ident, $doc:literal) => {
+            #[doc = $doc]
+            pub struct $name<T> {
+                key: &'static str,
+                _value: PhantomData<fn() -> T>,
+            }
+            impl<T> Clone for $name<T> {
+                fn clone(&self) -> Self {
+                    *self
+                }
+            }
+            impl<T> Copy for $name<T> {}
+            impl<T> $name<T> {
+                pub(crate) const fn new(key: &'static str) -> Self {
+                    Self { key, _value: PhantomData }
+                }
+            }
+        };
+    }
+
+    handle!(PlayerData, "A value kept per player (`Registrar::player_data`), by the player's id.");
+    handle!(WorldData, "A value kept per world (`Registrar::world_data`).");
+    handle!(ServerData, "A value kept for the whole server (per domain: `Registrar::server_data`).");
+
+    impl<T: Serialize + DeserializeOwned> PlayerData<T> {
+        /// The player's value; `None` when unset or the player isn't online.
+        #[must_use]
+        pub fn get(&self, player_id: &str) -> Option<T> {
+            decode(self.key, &host::player_data(player_id, self.key)?)
+        }
+        /// Sets the player's value; nothing if they aren't online.
+        pub fn set(&self, player_id: &str, value: T) {
+            if let Some(bytes) = encode(self.key, &value) {
+                host::set_player_data(player_id, self.key, Some(&bytes));
+            }
+        }
+        /// Removes the player's value.
+        pub fn remove(&self, player_id: &str) {
+            host::set_player_data(player_id, self.key, None);
+        }
+        /// Reads, changes and keeps the player's value (`None` when unset; leave it `None` to remove it).
+        pub fn update<R>(&self, player_id: &str, f: impl FnOnce(&mut Option<T>) -> R) -> Option<R> {
+            let (out, change) = update(self.key, host::player_data(player_id, self.key), f);
+            if let Some(change) = change {
+                host::set_player_data(player_id, self.key, change.as_deref());
+            }
+            Some(out)
+        }
+    }
+
+    impl<T: Serialize + DeserializeOwned> WorldData<T> {
+        /// The world's value.
+        #[must_use]
+        pub fn get(&self, world: &World) -> Option<T> {
+            decode(self.key, &world.0.data(self.key)?)
+        }
+        /// Sets the world's value.
+        pub fn set(&self, world: &World, value: T) {
+            if let Some(bytes) = encode(self.key, &value) {
+                world.0.set_data(self.key, Some(&bytes));
+            }
+        }
+        /// Removes the world's value.
+        pub fn remove(&self, world: &World) {
+            world.0.set_data(self.key, None);
+        }
+        /// Reads, changes and keeps the world's value.
+        pub fn update<R>(&self, world: &World, f: impl FnOnce(&mut Option<T>) -> R) -> R {
+            let (out, change) = update(self.key, world.0.data(self.key), f);
+            if let Some(change) = change {
+                world.0.set_data(self.key, change.as_deref());
+            }
+            out
+        }
+    }
+
+    impl<T: Serialize + DeserializeOwned> ServerData<T> {
+        /// The server's value (the domain of `world`).
+        #[must_use]
+        pub fn get(&self, world: &World) -> Option<T> {
+            decode(self.key, &world.0.server_data(self.key)?)
+        }
+        /// Sets the server's value.
+        pub fn set(&self, world: &World, value: T) {
+            if let Some(bytes) = encode(self.key, &value) {
+                world.0.set_server_data(self.key, Some(&bytes));
+            }
+        }
+        /// Removes the server's value.
+        pub fn remove(&self, world: &World) {
+            world.0.set_server_data(self.key, None);
+        }
+        /// Reads, changes and keeps the server's value.
+        pub fn update<R>(&self, world: &World, f: impl FnOnce(&mut Option<T>) -> R) -> R {
+            let (out, change) = update(self.key, world.0.server_data(self.key), f);
+            if let Some(change) = change {
+                world.0.set_server_data(self.key, change.as_deref());
+            }
+            out
+        }
+    }
+}
+
 pub mod log {
     use super::host_log::{Level, log};
 

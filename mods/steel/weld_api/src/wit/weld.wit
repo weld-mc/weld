@@ -3,7 +3,7 @@
 // Versions (wasm.md §1): additions go in a patch version while on 0.1 (a mod built for 0.1.0 runs on a
 // 0.1.1 server); the server reads a mod's version from its imports. Builders and contexts are resources,
 // not records, so they can grow without breaking older mods.
-package weld:api@0.1.14;
+package weld:api@0.1.15;
 
 /// Declared drops (`loot_model.rs`): a mod's `Loot` as a flat list of nodes. Children come before their
 /// parent, the root is last, and a node only points back (the server refuses a list that doesn't). Added in
@@ -95,7 +95,19 @@ interface hooks {
         schedule-tick: func(pos: pos, delay: s32);
         /// Drops items (key, count) as a broken block does.
         drop-items: func(pos: pos, items: list<tuple<string, s32>>);
+        /// The world's saved value for a declared key (`declare-data`), as JSON bytes (0.1.15).
+        data: func(key: string) -> option<list<u8>>;
+        /// Sets (`some`) or removes (`none`) the world's value, applied with the hook's changes.
+        set-data: func(key: string, value: option<list<u8>>);
+        /// The same, for the whole server (the world's domain).
+        server-data: func(key: string) -> option<list<u8>>;
+        set-server-data: func(key: string, value: option<list<u8>>);
     }
+
+    /// A player's saved value for a declared key, by the player's id (0.1.15); none when unset or offline.
+    player-data: func(player-id: string, key: string) -> option<list<u8>>;
+    /// Sets (`some`) or removes (`none`) a player's value, applied with the hook's changes.
+    set-player-data: func(player-id: string, key: string, value: option<list<u8>>);
 
     /// What `on-used` gets: a player right-clicked one of the mod's blocks (once per hand).
     resource use-context {
@@ -601,6 +613,11 @@ interface registrar {
     on-chat: func(hook: u32);
     on-player-tick: func(hook: u32);
     on-player-respawned: func(hook: u32);
+
+    /// Where a saved data key's values live (0.1.15).
+    enum data-scope { player, %world, server }
+    /// Declares a saved data key: lowercase letters, digits and `_-./`, once per mod.
+    declare-data: func(scope: data-scope, key: string);
     /// Changing other blocks' drops (0.1.5): `change-drops` on a block the mod doesn't own, where the nodes
     /// at `current` (empty `pick`s) stand for `Loot::current()` (a new `loot-node` case would change the
     /// variant's type for every older package); `blocks-each`

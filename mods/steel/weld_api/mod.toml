@@ -461,6 +461,44 @@ at = "head"
 async = true
 hook = "steel_login::weld::on_config"
 
+# Saved data (api.md 9c): a player's mod data is read and written beside their player file, per domain.
+[[inject]]
+file = "steel-core/src/player/player_data_storage/file_storage.rs"
+target = "FilePlayerDataStorage::load_domain_player_data"
+at = "before"
+call = "player_data_file"
+count = 1
+fn_args = true
+call_args = true
+async = true
+hook = "player_loading"
+
+[[inject]]
+file = "steel-core/src/player/player_data_storage/file_storage.rs"
+target = "FilePlayerDataStorage::save_domain_player_data"
+at = "before"
+call = "write_atomic_player_data"
+count = 1
+fn_args = true
+call_args = true
+async = true
+hook = "player_saving"
+
+# ...and forgotten once the player has left (their saves are done by then).
+[[inject]]
+file = "steel-core/src/server/player_admission.rs"
+target = "Server::release_player_admission"
+at = "head"
+hook = "admission_released"
+
+# World and server data are saved with SteelMC's command data: the five-minute autosave and shutdown.
+[[inject]]
+file = "steel-core/src/server/mod.rs"
+target = "Server::save_command_data"
+at = "head"
+async = true
+hook = "command_data_saving"
+
 # Flint tests can use mods' blocks: SteelMC's Flint adapter only knows the `minecraft` namespace.
 [[insert]]
 crate = "steel-flint"

@@ -67,7 +67,7 @@ use weld::api::log::Level;
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 14;
+pub const API_PATCH: u32 = 15;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -413,6 +413,8 @@ enum Op {
     Key(KeySpec),
     /// A handler of messages from the mod's client part (0.1.12): the channel and the handler number.
     ClientMessage(String, u32),
+    /// A saved data key (0.1.15).
+    Data(super::saved::Scope, String),
 }
 
 /// A HUD element being built by a package (the `hud-builder` resource), replayed onto `Registrar::hud`.
@@ -1080,6 +1082,15 @@ impl weld::api::registrar::Host for State {
     fn on_player_respawned(&mut self, hook: u32) {
         self.ops.push(Op::Event(EventKind::PlayerRespawned, hook));
     }
+    fn declare_data(&mut self, scope: weld::api::registrar::DataScope, key: String) {
+        use weld::api::registrar::DataScope as D;
+        let scope = match scope {
+            D::Player => super::saved::Scope::Player,
+            D::World => super::saved::Scope::World,
+            D::Server => super::saved::Scope::Server,
+        };
+        self.ops.push(Op::Data(scope, key));
+    }
     fn on_client_message(&mut self, channel: String, hook: u32) {
         self.ops.push(Op::ClientMessage(channel, hook));
     }
@@ -1706,6 +1717,12 @@ impl weld::api::hooks::Host for State {
         let state = BlockView::of(&block)?;
         Some(self.lend(state))
     }
+    fn player_data(&mut self, player_id: String, key: String) -> Option<Vec<u8>> {
+        super::saved::wasm_player(self.owner, &player_id, &key)
+    }
+    fn set_player_data(&mut self, player_id: String, key: String, value: Option<Vec<u8>>) {
+        super::saved::wasm_set_player(self.owner, &player_id, &key, value);
+    }
 }
 
 impl weld::api::hooks::HostWorld for State {
@@ -1727,6 +1744,24 @@ impl weld::api::hooks::HostWorld for State {
     fn drop_items(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, items: Vec<(String, i32)>) {
         if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
             w.drop_items(hook_wire::from_pos(pos), items.iter().map(|(k, n)| (k.as_str(), *n)));
+        }
+    }
+    fn data(&mut self, r: Resource<WorldCall>, key: String) -> Option<Vec<u8>> {
+        let (world, owner, _) = self.lent(&r)?.0.as_ref()?;
+        super::saved::wasm_place(owner, world, &key, super::saved::Scope::World)
+    }
+    fn set_data(&mut self, r: Resource<WorldCall>, key: String, value: Option<Vec<u8>>) {
+        if let Some((world, owner, _)) = self.lent(&r).and_then(|w| w.0.as_ref()) {
+            super::saved::wasm_set_place(owner, world, &key, super::saved::Scope::World, value);
+        }
+    }
+    fn server_data(&mut self, r: Resource<WorldCall>, key: String) -> Option<Vec<u8>> {
+        let (world, owner, _) = self.lent(&r)?.0.as_ref()?;
+        super::saved::wasm_place(owner, world, &key, super::saved::Scope::Server)
+    }
+    fn set_server_data(&mut self, r: Resource<WorldCall>, key: String, value: Option<Vec<u8>>) {
+        if let Some((world, owner, _)) = self.lent(&r).and_then(|w| w.0.as_ref()) {
+            super::saved::wasm_set_place(owner, world, &key, super::saved::Scope::Server, value);
         }
     }
     fn drop(&mut self, r: Resource<WorldCall>) -> wasmtime::Result<()> {
@@ -3002,6 +3037,9 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             Op::Hud(spec) => replay_hud(reg, spec),
             Op::Key(spec) => replay_key(reg, spec),
             Op::ClientMessage(channel, n) => super::messages::register(reg, &channel, super::hooks::Hook::Wasm(n)),
+            Op::Data(scope, key) => {
+                reg.declare_data(&key, scope);
+            }
             Op::Each(tag, n) => {
                 let owner = reg.owner;
                 reg.note_order();
@@ -3337,7 +3375,7 @@ mod tests {
         assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.14"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.15"));
         // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
         let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
         assert_eq!(reg.out.drops[0].loot, glow);
@@ -3794,6 +3832,30 @@ mod tests {
     /// hello_wasm's step 9b handlers, as WebAssembly: a broken sea lantern breaks the one on it as the player
     /// (its own handler runs again for that break, without a deadlock, and doesn't queue more), a glowstone use is
     /// cancelled and its gift dropped, a chat line is filtered, a respawn kit is given, a fall does no harm.
+    #[test]
+    fn a_packages_saved_data_reaches_the_server() {
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let events = std::mem::take(&mut reg.events);
+        let fixture = crate::test_support::fresh_test_world("wasm_saved_9c");
+        let world = &fixture.world;
+        let player = crate::test_support::TestPlayerBuilder::new(Arc::clone(world), "Saver", 4106).build();
+        world.players.insert(Arc::clone(&player));
+        super::super::saved::test_world(world);
+        events.player_joined(&player, world);
+        events.player_joined(&player, world);
+        use super::super::saved::{Slot, read};
+        let me = Slot::Player(world.domain().to_owned(), player.gameprofile.id());
+        assert_eq!(read(&me, "hello_wasm:visits").as_deref(), Some(&b"2"[..]), "JSON, as a native mod writes it");
+        assert_eq!(read(&Slot::World(world.key.to_string()), "hello_wasm:joins").as_deref(), Some(&b"2"[..]));
+        super::super::saved::forget_player(player.gameprofile.id());
+    }
+
     #[test]
     fn a_packages_9b_handlers_run() {
         use steel_registry::blocks::block_state_ext::BlockStateExt as _;

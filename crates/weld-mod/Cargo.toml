@@ -7,3 +7,6 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 wit-bindgen = "0.64"
+# Saved data values (api.md 9c) are JSON, the same in both forms.
+serde = "1"
+serde_json = "1"

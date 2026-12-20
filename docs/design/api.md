@@ -1002,6 +1002,21 @@ let n = rubies.get(&ev.player_data());                // Option<T>
 
 Status: **ready to build** (draft 4; review 3 judged it ready once its findings were in).
 
+**As built: 9c-1** (`weld_api/src/saved.rs`, WIT 0.1.15). Where it differs from the plan above:
+- **API**: `reg.player_data::<T>(key)`, `world_data`, `server_data` give `Copy` handles with `get`, `set`, `update`,
+  `remove`. Player values go by the player's id (`ev.player_id()`, so every event and context that names a player
+  works, and WebAssembly needs only two functions); world and server values by a hook's world (`ev.world()`). A
+  key name may be used once **per scope** (Example Gems counts `rubies_mined` per player and per server).
+- **Player hooks**: `async` hooks *before* the `player_data_file` call in `load_domain_player_data` and the
+  `write_atomic_player_data` call in `save_domain_player_data` (their arguments hold the domain's player folder;
+  `FilePlayerDataStorage` sits in a private module, so a hook can't call its methods). The side file is written
+  on `spawn_blocking` (temp, sync, rename; tokio's file handle made Windows refuse the rename). An unreadable side
+  file is kept as `<uuid>.weld.bad` and the player starts empty.
+- **World and server data are read the first time they're used**, not at `World::new`: one small read, and it
+  covers every world without a second hook. Saved by the `save_command_data` head as planned; a failed write is
+  retried at the next save.
+- 7f's player scan skips Weld's `.weld` files. RAM-only worlds and memory player storage keep values in memory.
+
 ## 7. Cross-cutting, for every sub-step
 
 - **Both forms, always**: each call in `weld_api` and in WIT (a patch version per sub-step), `weld-mod` wrapping it.

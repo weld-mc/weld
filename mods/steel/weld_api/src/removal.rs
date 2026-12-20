@@ -325,6 +325,9 @@ fn scan_players(players: &Path, names: &Names, out: &mut Scan) -> io::Result<()>
             if file.extension().is_some_and(|e| e == "tmp" || e == super::convert::NEW) {
                 continue; // SteelMC deletes `.tmp` unused (file_storage.rs:466-476); `.weld-new` is a removal's
             }
+            if file.file_name().is_some_and(|n| n.to_string_lossy().contains(".weld")) {
+                continue; // Weld's own saved mod data (`<uuid>.weld`, api.md 9c): not a SteelMC player file
+            }
             out.player_files += 1;
             match scan_player_file(&file, names) {
                 Ok(found) if !found.is_empty() => {

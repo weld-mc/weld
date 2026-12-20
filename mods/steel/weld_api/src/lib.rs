@@ -72,6 +72,7 @@ pub mod convert;
 pub mod question;
 pub use question::{capture_cancel, console_line, console_reader};
 pub mod removal;
+pub mod saved;
 pub mod settings;
 pub mod swap;
 pub mod world;
@@ -93,6 +94,7 @@ pub use keys::{tick_keys, weld_payload};
 pub use events::{block_break, block_broken, block_placed, player_joined_event, player_left_event, resend_kept_block_entities};
 pub use player_breaks::break_effect_viewer;
 pub use writes::{set_block_ended, set_block_if_unchanged_started, set_block_started};
+pub use saved::{admission_released, command_data_saving, player_loading, player_saving};
 pub use events_ii::{
     block_use, chat, entity_damage, entity_damaged, entity_died, entity_dies, entity_use, item_use, player_respawned,
     server_started, server_stopping, server_tick,
@@ -358,6 +360,8 @@ pub struct Registrar<'a> {
     tabs: Vec<(&'static str, CreativeTab)>,
     /// Every tag source mods added, by file or call (`data::tags`): tags are only written by resolving it.
     tags: data::tags::Graph,
+    /// The saved data keys declared so far (`<mod>:<key>`, by scope), to refuse one declared twice.
+    data_keys: std::collections::HashSet<(String, saved::Scope)>,
 }
 
 impl<'a> Registrar<'a> {
@@ -385,6 +389,7 @@ impl<'a> Registrar<'a> {
             package_handles: std::collections::HashMap::new(),
             tabs: Vec::new(),
             tags: data::tags::Graph::default(),
+            data_keys: std::collections::HashSet::new(),
         }
     }
 
@@ -498,6 +503,37 @@ impl<'a> Registrar<'a> {
     /// (`loot_event`). It can't change the world, and should be short.
     pub fn on_loot(&mut self, handler: impl Fn(&mut loot_event::LootEvent<'_, '_>) + Send + Sync + 'static) {
         self.events.loot.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+
+    /// A value kept per player across restarts (api.md 9c), as `serde_json`: `get`, `set`, `update`, `remove` by
+    /// the player's id (`ev.player_id()`). Per domain, like SteelMC's player files. `key`: lowercase letters, digits
+    /// and `_-./`, once per mod.
+    pub fn player_data<T>(&mut self, key: &str) -> saved::PlayerData<T> {
+        saved::PlayerData::new(self.declare_data(key, saved::Scope::Player))
+    }
+    /// A value kept per world (dimension) across restarts, reached through a hook's world (`ev.world()`).
+    pub fn world_data<T>(&mut self, key: &str) -> saved::WorldData<T> {
+        saved::WorldData::new(self.declare_data(key, saved::Scope::World))
+    }
+    /// A value kept for the whole server (every world of a domain), reached through a hook's world.
+    pub fn server_data<T>(&mut self, key: &str) -> saved::ServerData<T> {
+        saved::ServerData::new(self.declare_data(key, saved::Scope::Server))
+    }
+
+    /// Declares a saved data key: its full name, or a registration error (and a handle that does nothing harmful:
+    /// its key is the mod's, unsaved by anything else).
+    pub(crate) fn declare_data(&mut self, key: &str, scope: saved::Scope) -> &'static str {
+        let full = format!("{}:{key}", self.owner);
+        if !self.data_keys.insert((full.clone(), scope)) {
+            self.error(format!("saved data key `{key}` is declared twice"));
+        }
+        match saved::declare(self.owner, key, scope) {
+            Ok(k) => k,
+            Err(e) => {
+                self.error(e);
+                Box::leak(full.into_boxed_str())
+            }
+        }
     }
 
     fn error(&mut self, message: impl std::fmt::Display) {
