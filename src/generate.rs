@@ -405,14 +405,14 @@ pub mod weld_mod {
         pub use super::hud::{Anchor, ModHud};
         pub use super::keys::{KeyContext, ModKey};
         pub use super::menus::{Fill, MenuContext, ModMenu};
-        pub use super::saved::{PlayerData, ServerData, WorldData};
+        pub use super::saved::{BlockData, ChunkData, PlayerData, ServerData, WorldData};
         pub use super::state::ModState;
         pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};
     }
 
     /// Saved data: values kept per player, world and server across restarts (`Registrar::player_data`).
     pub mod saved {
-        pub use super::super::weld_api::saved::{PlayerData, ServerData, WorldData};
+        pub use super::super::weld_api::saved::{BlockData, ChunkData, PlayerData, ServerData, WorldData};
     }
 
     /// A mod's own state (`weld_api::state`).

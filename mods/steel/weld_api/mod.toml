@@ -499,6 +499,26 @@ at = "head"
 async = true
 hook = "command_data_saving"
 
+# Chunk and block data (api.md 9c-2): every chunk's load reads its region's entries, and its finalize ends its use.
+[[inject]]
+file = "steel-core/src/chunk/chunk_holder.rs"
+target = "ChunkHolder::apply_empty_step"
+at = "head"
+async = true
+hook = "chunk_loading"
+
+[[inject]]
+file = "steel-core/src/world/entity_management.rs"
+target = "World::on_entity_chunk_unload_finalized"
+at = "head"
+hook = "chunk_unloaded"
+
+# The world's folder (beside its `level.toml`), for the region side files (`<world>/weld/`).
+[[widen]]
+file = "steel-core/src/level_data/mod.rs"
+visibility = "crate"
+target = "LevelDataManager::path"
+
 # Flint tests can use mods' blocks: SteelMC's Flint adapter only knows the `minecraft` namespace.
 [[insert]]
 crate = "steel-flint"

@@ -102,6 +102,12 @@ interface hooks {
         /// The same, for the whole server (the world's domain).
         server-data: func(key: string) -> option<list<u8>>;
         set-server-data: func(key: string, value: option<list<u8>>);
+        /// The chunk at `pos`'s value, and the block at `pos`'s (it goes with that block); none where the chunk
+        /// isn't loaded.
+        chunk-data: func(pos: pos, key: string) -> option<list<u8>>;
+        set-chunk-data: func(pos: pos, key: string, value: option<list<u8>>);
+        block-data: func(pos: pos, key: string) -> option<list<u8>>;
+        set-block-data: func(pos: pos, key: string, value: option<list<u8>>);
     }
 
     /// A player's saved value for a declared key, by the player's id (0.1.15); none when unset or offline.
@@ -618,6 +624,9 @@ interface registrar {
     enum data-scope { player, %world, server }
     /// Declares a saved data key: lowercase letters, digits and `_-./`, once per mod.
     declare-data: func(scope: data-scope, key: string);
+    /// Declares a chunk or block data key (a separate enum: a new case would change `data-scope` for older mods).
+    enum place-scope { chunk, block }
+    declare-place-data: func(scope: place-scope, key: string);
     /// Changing other blocks' drops (0.1.5): `change-drops` on a block the mod doesn't own, where the nodes
     /// at `current` (empty `pick`s) stand for `Loot::current()` (a new `loot-node` case would change the
     /// variant's type for every older package); `blocks-each`

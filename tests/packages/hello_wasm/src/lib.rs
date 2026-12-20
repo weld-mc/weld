@@ -182,6 +182,13 @@ pub fn register(reg: &mut Registrar) {
     // Saved data (step 9c): visits per player, joins per world.
     let visits = reg.player_data::<u32>("visits");
     let joins = reg.world_data::<u32>("joins");
+    // ...and block data (9c-2): a placed sea lantern is marked.
+    let marked = reg.block_data::<bool>("marked");
+    reg.on_block_placed(move |ev| {
+        if ev.state().is("minecraft:sea_lantern") {
+            marked.set(&ev.world(), ev.pos(), true);
+        }
+    });
     reg.on_player_joined(move |ev| {
         let n = visits.update(&ev.player_id(), |n| {
             *n.get_or_insert(0) += 1;

@@ -145,7 +145,7 @@ impl Writes {
                         w.world.pop_resource(pos, stack);
                     }
                 }
-                Change::Data { slot, key, value } => super::saved::apply(slot, key, value),
+                Change::Data { slot, key, value } => super::saved::apply(Some(&w.world), slot, key, value),
             }
         }
     }
@@ -184,27 +184,38 @@ fn stopped(innermost: &'static str) {
 /// Hook (`head` on `World::set_block_with_limit`): a `set_block` starts with this update limit; writes applied
 /// inside it (from a `placed` hook) carry it on. `set_block_ended` pops it.
 pub fn set_block_started(
-    _world: &Arc<World>,
-    _pos: &mut BlockPos,
-    _state: &mut BlockStateId,
+    world: &Arc<World>,
+    pos: &mut BlockPos,
+    state: &mut BlockStateId,
     _flags: &mut UpdateFlags,
     limit: &mut i32,
 ) -> Option<bool> {
+    super::saved::block_changing(world, *pos, &block_of(*state));
     LIMITS.with_borrow_mut(|l| l.push(*limit));
     None
 }
 
 /// Hook (`head` on `World::set_block_if_unchanged_with_limit`), as `set_block_started`.
 pub fn set_block_if_unchanged_started<R>(
-    _world: &Arc<World>,
-    _pos: &mut BlockPos,
-    _expected: &mut BlockStateId,
-    _state: &mut BlockStateId,
+    world: &Arc<World>,
+    pos: &mut BlockPos,
+    expected: &mut BlockStateId,
+    state: &mut BlockStateId,
     _flags: &mut UpdateFlags,
     limit: &mut i32,
 ) -> Option<R> {
+    use crate::world::LevelReader as _;
+    if world.get_block_state(*pos) == *expected {
+        super::saved::block_changing(world, *pos, &block_of(*state));
+    }
     LIMITS.with_borrow_mut(|l| l.push(*limit));
     None
+}
+
+/// A state's block key (for saved block data, which goes with its block).
+fn block_of(state: BlockStateId) -> String {
+    use steel_registry::blocks::block_state_ext::BlockStateExt as _;
+    state.get_block().key.to_string()
 }
 
 /// Hook (`tail` on both): the `set_block` ended.

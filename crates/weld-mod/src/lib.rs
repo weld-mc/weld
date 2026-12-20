@@ -1432,7 +1432,7 @@ pub mod prelude {
     pub use super::menus::{Fill, MenuContext, ModMenu};
     pub use super::hooks::{Drops, Pos, State, Used};
     pub use super::loot::{Loot, Tier, Tool};
-    pub use super::saved::{PlayerData, ServerData, WorldData};
+    pub use super::saved::{BlockData, ChunkData, PlayerData, ServerData, WorldData};
     pub use super::state::ModState;
     pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, OtherBlock, Registrar};
 }
@@ -2026,6 +2026,17 @@ impl Registrar {
     pub fn server_data<T>(&mut self, key: &str) -> saved::ServerData<T> {
         saved::ServerData::new(declare(host::DataScope::Server, key))
     }
+    /// A value kept per chunk, by a hook's world and any position in the chunk. Only loaded chunks have values.
+    pub fn chunk_data<T>(&mut self, key: &str) -> saved::ChunkData<T> {
+        host::declare_place_data(host::PlaceScope::Chunk, key);
+        saved::ChunkData::new(Box::leak(key.to_owned().into_boxed_str()))
+    }
+    /// A value kept per block, by a hook's world and the block's position. It belongs to the block there when
+    /// it's set, and goes when that block is broken or replaced by another (pistons don't carry it).
+    pub fn block_data<T>(&mut self, key: &str) -> saved::BlockData<T> {
+        host::declare_place_data(host::PlaceScope::Block, key);
+        saved::BlockData::new(Box::leak(key.to_owned().into_boxed_str()))
+    }
 
     /// Goes through blocks (vanilla and every mod's) at the end of registration: `.with_tag(..).each(..)`.
     pub fn blocks(&mut self) -> Blocks<'_> {
@@ -2520,6 +2531,43 @@ pub mod saved {
     handle!(PlayerData, "A value kept per player (`Registrar::player_data`), by the player's id.");
     handle!(WorldData, "A value kept per world (`Registrar::world_data`).");
     handle!(ServerData, "A value kept for the whole server (per domain: `Registrar::server_data`).");
+    handle!(ChunkData, "A value kept per chunk (`Registrar::chunk_data`), by any position in it.");
+    handle!(BlockData, "A value kept per block (`Registrar::block_data`): it goes when the block there changes.");
+
+    /// The same four methods for a value at a position: `$get` and `$set` are the world's calls.
+    macro_rules! at_pos {
+        ($name:ident, $get:ident, $set:ident, $what:literal) => {
+            impl<T: Serialize + DeserializeOwned> $name<T> {
+                #[doc = concat!("The ", $what, "'s value; `None` when unset or its chunk isn't loaded.")]
+                #[must_use]
+                pub fn get(&self, world: &World, pos: super::hooks::Pos) -> Option<T> {
+                    decode(self.key, &world.0.$get(super::hooks::host_pos(pos), self.key)?)
+                }
+                #[doc = concat!("Sets the ", $what, "'s value (skipped, with a warning, where the chunk isn't loaded).")]
+                pub fn set(&self, world: &World, pos: super::hooks::Pos, value: T) {
+                    if let Some(bytes) = encode(self.key, &value) {
+                        world.0.$set(super::hooks::host_pos(pos), self.key, Some(&bytes));
+                    }
+                }
+                #[doc = concat!("Removes the ", $what, "'s value.")]
+                pub fn remove(&self, world: &World, pos: super::hooks::Pos) {
+                    world.0.$set(super::hooks::host_pos(pos), self.key, None);
+                }
+                #[doc = concat!("Reads, changes and keeps the ", $what, "'s value.")]
+                pub fn update<R>(&self, world: &World, pos: super::hooks::Pos, f: impl FnOnce(&mut Option<T>) -> R) -> R {
+                    let at = super::hooks::host_pos(pos);
+                    let (out, change) = update(self.key, world.0.$get(at, self.key), f);
+                    if let Some(change) = change {
+                        world.0.$set(at, self.key, change.as_deref());
+                    }
+                    out
+                }
+            }
+        };
+    }
+
+    at_pos!(ChunkData, chunk_data, set_chunk_data, "chunk");
+    at_pos!(BlockData, block_data, set_block_data, "block");
 
     impl<T: Serialize + DeserializeOwned> PlayerData<T> {
         /// The player's value; `None` when unset or the player isn't online.

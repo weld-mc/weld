@@ -1091,6 +1091,13 @@ impl weld::api::registrar::Host for State {
         };
         self.ops.push(Op::Data(scope, key));
     }
+    fn declare_place_data(&mut self, scope: weld::api::registrar::PlaceScope, key: String) {
+        let scope = match scope {
+            weld::api::registrar::PlaceScope::Chunk => super::saved::Scope::Chunk,
+            weld::api::registrar::PlaceScope::Block => super::saved::Scope::Block,
+        };
+        self.ops.push(Op::Data(scope, key));
+    }
     fn on_client_message(&mut self, channel: String, hook: u32) {
         self.ops.push(Op::ClientMessage(channel, hook));
     }
@@ -1762,6 +1769,24 @@ impl weld::api::hooks::HostWorld for State {
     fn set_server_data(&mut self, r: Resource<WorldCall>, key: String, value: Option<Vec<u8>>) {
         if let Some((world, owner, _)) = self.lent(&r).and_then(|w| w.0.as_ref()) {
             super::saved::wasm_set_place(owner, world, &key, super::saved::Scope::Server, value);
+        }
+    }
+    fn chunk_data(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, key: String) -> Option<Vec<u8>> {
+        let (world, owner, _) = self.lent(&r)?.0.as_ref()?;
+        super::saved::wasm_at(owner, world, hook_wire::from_pos(pos), &key, super::saved::Scope::Chunk)
+    }
+    fn set_chunk_data(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, key: String, value: Option<Vec<u8>>) {
+        if let Some((world, owner, _)) = self.lent(&r).and_then(|w| w.0.as_ref()) {
+            super::saved::wasm_set_at(owner, world, hook_wire::from_pos(pos), &key, super::saved::Scope::Chunk, value);
+        }
+    }
+    fn block_data(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, key: String) -> Option<Vec<u8>> {
+        let (world, owner, _) = self.lent(&r)?.0.as_ref()?;
+        super::saved::wasm_at(owner, world, hook_wire::from_pos(pos), &key, super::saved::Scope::Block)
+    }
+    fn set_block_data(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, key: String, value: Option<Vec<u8>>) {
+        if let Some((world, owner, _)) = self.lent(&r).and_then(|w| w.0.as_ref()) {
+            super::saved::wasm_set_at(owner, world, hook_wire::from_pos(pos), &key, super::saved::Scope::Block, value);
         }
     }
     fn drop(&mut self, r: Resource<WorldCall>) -> wasmtime::Result<()> {
@@ -3853,6 +3878,17 @@ mod tests {
         let me = Slot::Player(world.domain().to_owned(), player.gameprofile.id());
         assert_eq!(read(&me, "hello_wasm:visits").as_deref(), Some(&b"2"[..]), "JSON, as a native mod writes it");
         assert_eq!(read(&Slot::World(world.key.to_string()), "hello_wasm:joins").as_deref(), Some(&b"2"[..]));
+        // Block data: a placed sea lantern is marked, and the mark goes with it.
+        use steel_registry::blocks::block_state_ext::BlockStateExt as _;
+        super::super::saved::tests::in_use(world);
+        let lantern = steel_registry::vanilla_blocks::SEA_LANTERN.default_state();
+        let at = steel_utils::BlockPos::new(4, 64, 4);
+        world.set_block(at, lantern, steel_utils::types::UpdateFlags::UPDATE_ALL);
+        events.block_placed(&player, world, at, lantern);
+        let mark = Slot::Block(world.key.to_string(), 4, 64, 4);
+        assert_eq!(read(&mark, "hello_wasm:marked").as_deref(), Some(&b"true"[..]));
+        world.set_block(at, steel_registry::vanilla_blocks::AIR.default_state(), steel_utils::types::UpdateFlags::UPDATE_ALL);
+        assert_eq!(read(&mark, "hello_wasm:marked"), None);
         super::super::saved::forget_player(player.gameprofile.id());
     }
 

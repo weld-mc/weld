@@ -67,6 +67,9 @@ pub fn register(reg: &mut Registrar) {
     // the arrow fills over 3 seconds, a polished ruby out. Shift-clicks go where vanilla's furnace sends them;
     // what's in the screen goes back to the player when it closes, and it closes when they walk away.
     reg.item("polished_ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").stack_size(16).fire_resistant().register();
+    // Step 9c-2's block data: each polisher counts the rubies it polished, kept across restarts; breaking it
+    // loses the count.
+    let polished = reg.block_data::<u32>("polished");
     let polisher = reg
         .menu("polisher")
         .slot("input", 56, 35)
@@ -89,7 +92,7 @@ pub fn register(reg: &mut Registrar) {
                 ctx.set_data("progress", 1);
             }
         })
-        .on_tick(|ctx| {
+        .on_tick(move |ctx| {
             let progress = ctx.data("progress");
             if progress == 0 {
                 return;
@@ -102,6 +105,9 @@ pub fn register(reg: &mut Registrar) {
                 ctx.remove("input", 1);
                 ctx.insert("output", "example_gems:polished_ruby", 1);
                 ctx.set_data("progress", 0);
+                if let Some(at) = ctx.pos() {
+                    polished.update(&ctx.world(), at, |n| *n.get_or_insert(0) += 1);
+                }
                 // Players with the client part see a sparkle over the output (step 8f); others just the ruby.
                 ctx.send_to_client("polished", &[]);
             }
@@ -122,6 +128,8 @@ pub fn register(reg: &mut Registrar) {
             if !ctx.open_menu(polisher, "Ruby Polisher") {
                 ctx.tell_player("The Ruby Polisher's screen needs Weld Client.");
             }
+            let n = polished.get(&ctx.world(), ctx.pos()).unwrap_or(0);
+            ctx.tell_player(&format!("This polisher has polished {n} rubies."));
             Used::Handled
         })
         .register();

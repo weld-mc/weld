@@ -94,7 +94,7 @@ pub use keys::{tick_keys, weld_payload};
 pub use events::{block_break, block_broken, block_placed, player_joined_event, player_left_event, resend_kept_block_entities};
 pub use player_breaks::break_effect_viewer;
 pub use writes::{set_block_ended, set_block_if_unchanged_started, set_block_started};
-pub use saved::{admission_released, command_data_saving, player_loading, player_saving};
+pub use saved::{admission_released, chunk_loading, chunk_unloaded, command_data_saving, player_loading, player_saving};
 pub use events_ii::{
     block_use, chat, entity_damage, entity_damaged, entity_died, entity_dies, entity_use, item_use, player_respawned,
     server_started, server_stopping, server_tick,
@@ -518,6 +518,15 @@ impl<'a> Registrar<'a> {
     /// A value kept for the whole server (every world of a domain), reached through a hook's world.
     pub fn server_data<T>(&mut self, key: &str) -> saved::ServerData<T> {
         saved::ServerData::new(self.declare_data(key, saved::Scope::Server))
+    }
+    /// A value kept per chunk, by a hook's world and any position in the chunk. Only loaded chunks have values.
+    pub fn chunk_data<T>(&mut self, key: &str) -> saved::ChunkData<T> {
+        saved::ChunkData::new(self.declare_data(key, saved::Scope::Chunk))
+    }
+    /// A value kept per block, by a hook's world and the block's position. It belongs to the block there when
+    /// it's set, and goes when that block is broken or replaced by another (pistons don't carry it).
+    pub fn block_data<T>(&mut self, key: &str) -> saved::BlockData<T> {
+        saved::BlockData::new(self.declare_data(key, saved::Scope::Block))
     }
 
     /// Declares a saved data key: its full name, or a registration error (and a handle that does nothing harmful:

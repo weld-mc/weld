@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -50,6 +51,8 @@ pub enum Scope {
     Player,
     World,
     Server,
+    Chunk,
+    Block,
 }
 
 /// One place values live.
@@ -61,6 +64,10 @@ pub(crate) enum Slot {
     World(String),
     /// A domain.
     Server(String),
+    /// A chunk of a world: the world's key, the chunk's x and z.
+    Chunk(String, i32, i32),
+    /// A block position of a world.
+    Block(String, i32, i32, i32),
 }
 
 /// A world's or domain's entries, and whether they changed since they were last written.
@@ -108,6 +115,9 @@ pub(crate) fn declare(owner: &str, key: &str, scope: Scope) -> Result<&'static s
         return Err(format!("saved data key `{key}`: use lowercase letters, digits and `_-./`"));
     }
     let full = format!("{owner}:{key}");
+    if matches!(scope, Scope::Chunk | Scope::Block) {
+        USES_REGIONS.store(true, Ordering::Relaxed);
+    }
     lock(&DECLARED).insert((full.clone(), scope), ());
     Ok(intern(full))
 }
@@ -130,6 +140,8 @@ fn stored(slot: &Slot, key: &str) -> Option<Vec<u8>> {
         Slot::Player(domain, id) => lock(&PLAYERS).as_ref()?.get(&(domain.clone(), *id))?.get(key).cloned(),
         Slot::World(name) => lock(&WORLDS).as_ref()?.get(name)?.entries.get(key).cloned(),
         Slot::Server(domain) => lock(&SERVERS).as_ref()?.get(domain)?.entries.get(key).cloned(),
+        Slot::Chunk(world, x, z) => region_read(world, *x, *z, |c| c.entries.get(key).cloned()),
+        Slot::Block(world, x, y, z) => region_read(world, *x >> 4, *z >> 4, |c| c.blocks.get(&(*x, *y, *z))?.1.get(key).cloned()),
     }
 }
 
@@ -141,17 +153,33 @@ pub(crate) fn read(slot: &Slot, key: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// Sets (`Some`) or removes (`None`) a key: queued in the open call, else at once.
-pub(crate) fn write(world: &Arc<SteelWorld>, slot: Slot, key: &'static str, value: Option<Vec<u8>>) {
-    if writes::is_open() {
-        writes::queue(world, Change::Data { slot, key, value });
-    } else {
-        apply(slot, key, value);
+/// A key's bytes, where a block's are only its block's (`read` otherwise).
+fn read_in(world: &SteelWorld, slot: &Slot, key: &str) -> Option<Vec<u8>> {
+    match slot {
+        Slot::Block(_, x, y, z) => block_read(world, *x, *y, *z, key),
+        _ => read(slot, key),
     }
 }
 
-/// Applies one change (`writes::Writes::apply`, or `write` outside a call).
-pub(crate) fn apply(slot: Slot, key: &str, value: Option<Vec<u8>>) {
+/// Sets (`Some`) or removes (`None`) a key: queued in the open call, else at once.
+pub(crate) fn write(world: &Arc<SteelWorld>, slot: Slot, key: &'static str, value: Option<Vec<u8>>) {
+    if let Slot::Chunk(w, x, z) | Slot::Block(w, x, _, z) = &slot {
+        let (cx, cz) = if matches!(slot, Slot::Block(..)) { (*x >> 4, *z >> 4) } else { (*x, *z) };
+        if !chunk_in_use(w, cx, cz) {
+            warn_once(&format!("{key}@unloaded"), || format!("saved data `{key}`: a change for chunk {cx} {cz}, which isn't loaded, is skipped (data follows loaded chunks)"));
+            return;
+        }
+    }
+    if writes::is_open() {
+        writes::queue(world, Change::Data { slot, key, value });
+    } else {
+        apply(Some(world), slot, key, value);
+    }
+}
+
+/// Applies one change (`writes::Writes::apply`, or `write` outside a call). A block's entry records the block
+/// there now (`world`), so it goes with that block.
+pub(crate) fn apply(world: Option<&Arc<SteelWorld>>, slot: Slot, key: &str, value: Option<Vec<u8>>) {
     fn put(entries: &mut Entries, key: &str, value: Option<Vec<u8>>) {
         match value {
             Some(v) => {
@@ -177,6 +205,23 @@ pub(crate) fn apply(slot: Slot, key: &str, value: Option<Vec<u8>>) {
             let store = servers.get_or_insert_with(HashMap::new).entry(domain).or_default();
             put(&mut store.entries, key, value);
             store.dirty = true;
+        }
+        Slot::Chunk(w, x, z) => region_change(&w, x, z, |c| put(&mut c.entries, key, value)),
+        Slot::Block(w, x, y, z) => {
+            let Some(block) = world.map(|w| block_key(w, x, y, z)) else { return };
+            if value.is_some() {
+                ANY_BLOCKS.store(true, Ordering::Relaxed);
+            }
+            region_change(&w, x >> 4, z >> 4, |c| {
+                let entry = c.blocks.entry((x, y, z)).or_insert_with(|| (block.clone(), Entries::new()));
+                if entry.0 != block {
+                    *entry = (block, Entries::new()); // another block is there now: the old one's entries went with it
+                }
+                put(&mut entry.1, key, value);
+                if entry.1.is_empty() {
+                    c.blocks.remove(&(x, y, z));
+                }
+            });
         }
     }
 }
@@ -273,6 +318,267 @@ fn load_entries(data: &steel_utils::saved_data::SavedDataManager, name: WincodeS
     }
 }
 
+// ---- Chunks and blocks, by region (9c-2) ----
+
+/// A block position, as stored.
+type BlockAt = (i32, i32, i32);
+
+/// A chunk's entries, and its blocks' (with the block each belongs to).
+#[derive(Default, Clone)]
+struct ChunkEntry {
+    entries: Entries,
+    blocks: BTreeMap<BlockAt, (String, Entries)>,
+}
+
+impl ChunkEntry {
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.blocks.is_empty()
+    }
+}
+
+/// A region's (32×32 chunks) entries, the chunks of it in use, and whether they changed since they were written
+/// (`changes` counts each change, so a write knows if it's still current).
+#[derive(Default)]
+struct Region {
+    chunks: BTreeMap<(i32, i32), ChunkEntry>,
+    in_use: HashSet<(i32, i32)>,
+    dirty: bool,
+    changes: u64,
+}
+
+/// A world's key and a region's position.
+type RegionAt = (String, i32, i32);
+
+static REGIONS: Mutex<Option<HashMap<RegionAt, Region>>> = Mutex::new(None);
+/// Whether any mod declared chunk or block data: without, chunk loads cost one check.
+static USES_REGIONS: AtomicBool = AtomicBool::new(false);
+/// Whether any block entry was ever set: without, `set_block` costs one check.
+static ANY_BLOCKS: AtomicBool = AtomicBool::new(false);
+/// Region side files are written one at a time.
+static REGION_FILES: Mutex<()> = Mutex::new(());
+
+fn region_at(world: &str, cx: i32, cz: i32) -> RegionAt {
+    (world.to_owned(), cx >> 5, cz >> 5)
+}
+
+fn chunk_in_use(world: &str, cx: i32, cz: i32) -> bool {
+    lock(&REGIONS).as_ref().and_then(|r| r.get(&region_at(world, cx, cz))).is_some_and(|r| r.in_use.contains(&(cx, cz)))
+}
+
+fn region_read<R>(world: &str, cx: i32, cz: i32, f: impl FnOnce(&ChunkEntry) -> Option<R>) -> Option<R> {
+    f(lock(&REGIONS).as_ref()?.get(&region_at(world, cx, cz))?.chunks.get(&(cx, cz))?)
+}
+
+/// Changes a loaded chunk's entries (nothing for a chunk not in use: it unloaded since the change was queued).
+fn region_change(world: &str, cx: i32, cz: i32, f: impl FnOnce(&mut ChunkEntry)) {
+    let mut regions = lock(&REGIONS);
+    let Some(region) = regions.as_mut().and_then(|r| r.get_mut(&region_at(world, cx, cz))) else { return };
+    if !region.in_use.contains(&(cx, cz)) {
+        return;
+    }
+    let chunk = region.chunks.entry((cx, cz)).or_default();
+    f(chunk);
+    if chunk.is_empty() {
+        region.chunks.remove(&(cx, cz));
+    }
+    region.dirty = true;
+    region.changes += 1;
+}
+
+/// The key of the block at a position (`minecraft:air` where there's none).
+fn block_key(world: &SteelWorld, x: i32, y: i32, z: i32) -> String {
+    use steel_registry::blocks::block_state_ext::BlockStateExt as _;
+    world.get_block_state(steel_utils::BlockPos::new(x, y, z)).get_block().key.to_string()
+}
+
+/// A block entry's bytes, if it belongs to the block there now.
+fn block_read(world: &SteelWorld, x: i32, y: i32, z: i32, key: &str) -> Option<Vec<u8>> {
+    let slot = Slot::Block(world.key.to_string(), x, y, z);
+    if let Some(pending) = writes::pending_data(&slot, key) {
+        return pending;
+    }
+    let (block, bytes) = region_read(&slot_world(&slot), x >> 4, z >> 4, |c| {
+        let (block, entries) = c.blocks.get(&(x, y, z))?;
+        Some((block.clone(), entries.get(key)?.clone()))
+    })?;
+    (block == block_key(world, x, y, z)).then_some(bytes)
+}
+
+fn slot_world(slot: &Slot) -> String {
+    match slot {
+        Slot::Chunk(w, ..) | Slot::Block(w, ..) | Slot::World(w) => w.clone(),
+        Slot::Player(d, _) | Slot::Server(d) => d.clone(),
+    }
+}
+
+/// Where a world's region side files go (`<world>/weld/`); `None` for a RAM-only world.
+fn region_dir(world: &SteelWorld) -> Option<PathBuf> {
+    world.level_data.read().path.as_deref()?.parent().map(|p| p.join("weld"))
+}
+
+fn region_file(dir: &Path, rx: i32, rz: i32) -> PathBuf {
+    dir.join(format!("r.{rx}.{rz}.weld"))
+}
+
+/// A region side file's contents, as stored: per chunk, its entries and its blocks'.
+type RegionFile = Vec<((i32, i32), Vec<(String, Vec<u8>)>, Vec<(BlockAt, String, Vec<(String, Vec<u8>)>)>)>;
+
+fn encode_region(chunks: &BTreeMap<(i32, i32), ChunkEntry>) -> io::Result<Vec<u8>> {
+    let list: RegionFile = chunks
+        .iter()
+        .map(|(at, c)| {
+            let blocks = c.blocks.iter().map(|(p, (b, e))| (*p, b.clone(), e.clone().into_iter().collect())).collect();
+            (*at, c.entries.clone().into_iter().collect(), blocks)
+        })
+        .collect();
+    let payload = wincode::serialize(&list).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    let mut bytes = Vec::with_capacity(6 + payload.len());
+    bytes.extend_from_slice(&MAGIC);
+    bytes.extend_from_slice(&VERSION.to_le_bytes());
+    bytes.extend_from_slice(&payload);
+    Ok(bytes)
+}
+
+fn decode_region(bytes: &[u8]) -> io::Result<BTreeMap<(i32, i32), ChunkEntry>> {
+    let bad = |why: String| io::Error::new(io::ErrorKind::InvalidData, why);
+    if bytes.len() < 6 || bytes[..4] != MAGIC || u16::from_le_bytes([bytes[4], bytes[5]]) != VERSION {
+        return Err(bad("not a Weld region data file of this version".into()));
+    }
+    let list: RegionFile = wincode::deserialize(&bytes[6..]).map_err(|e| bad(e.to_string()))?;
+    Ok(list
+        .into_iter()
+        .map(|(at, entries, blocks)| {
+            let blocks = blocks.into_iter().map(|(p, b, e)| (p, (b, e.into_iter().collect()))).collect();
+            (at, ChunkEntry { entries: entries.into_iter().collect(), blocks })
+        })
+        .collect())
+}
+
+async fn read_region(dir: PathBuf, rx: i32, rz: i32) -> BTreeMap<(i32, i32), ChunkEntry> {
+    let path = region_file(&dir, rx, rz);
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => decode_region(&bytes).unwrap_or_else(|e| {
+            log::error!("Weld: couldn't read {} ({e}); its mod data starts empty and the file is kept as .bad", path.display());
+            let _ = std::fs::rename(&path, path.with_extension("weld.bad"));
+            BTreeMap::new()
+        }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+        Err(e) => {
+            log::error!("Weld: couldn't read {} ({e}); its mod data starts empty", path.display());
+            BTreeMap::new()
+        }
+    }
+}
+
+/// A chunk starts loading: its region's entries are read (once per region) and the chunk counts as in use until
+/// it's finalized.
+pub(crate) async fn chunk_started(world: &Arc<SteelWorld>, cx: i32, cz: i32) {
+    if !USES_REGIONS.load(Ordering::Relaxed) {
+        return;
+    }
+    let name = world.key.to_string();
+    let at = region_at(&name, cx, cz);
+    loop {
+        {
+            let mut regions = lock(&REGIONS);
+            if let Some(region) = regions.get_or_insert_with(HashMap::new).get_mut(&at) {
+                region.in_use.insert((cx, cz));
+                return;
+            }
+        }
+        // Not in memory: read it (written before it was dropped, so the file is current), then use it unless
+        // another chunk of the region got there first.
+        let chunks = match region_dir(world) {
+            Some(dir) => read_region(dir, at.1, at.2).await,
+            None => BTreeMap::new(),
+        };
+        lock(&REGIONS).get_or_insert_with(HashMap::new).entry(at.clone()).or_insert_with(|| Region { chunks, ..Region::default() });
+    }
+}
+
+/// A chunk is gone (`on_entity_chunk_unload_finalized`): it no longer counts as in use.
+pub(crate) fn chunk_finalized(world: &str, cx: i32, cz: i32) {
+    if let Some(region) = lock(&REGIONS).as_mut().and_then(|r| r.get_mut(&region_at(world, cx, cz))) {
+        region.in_use.remove(&(cx, cz));
+    }
+}
+
+/// A block is about to change: entries of the block there go if it becomes another block.
+pub(crate) fn block_changing(world: &SteelWorld, pos: steel_utils::BlockPos, new_block: &str) {
+    if !ANY_BLOCKS.load(Ordering::Relaxed) {
+        return;
+    }
+    let (x, y, z) = (pos.x(), pos.y(), pos.z());
+    let name = world.key.to_string();
+    let mut regions = lock(&REGIONS);
+    let Some(region) = regions.as_mut().and_then(|r| r.get_mut(&region_at(&name, x >> 4, z >> 4))) else { return };
+    let Some(chunk) = region.chunks.get_mut(&(x >> 4, z >> 4)) else { return };
+    if chunk.blocks.get(&(x, y, z)).is_some_and(|(b, _)| b != new_block) {
+        chunk.blocks.remove(&(x, y, z));
+        if chunk.is_empty() {
+            region.chunks.remove(&(x >> 4, z >> 4));
+        }
+        region.dirty = true;
+        region.changes += 1;
+    }
+}
+
+/// Writes every changed region of the worlds (temp, sync, rename) and drops the ones no chunk uses any more.
+/// RAM-only worlds keep theirs.
+pub(crate) async fn save_regions(worlds: &[Arc<SteelWorld>]) {
+    for world in worlds {
+        let Some(dir) = region_dir(world) else { continue };
+        let name = world.key.to_string();
+        let todo: Vec<(RegionAt, u64, Option<Vec<u8>>, bool)> = {
+            let regions = lock(&REGIONS);
+            let Some(regions) = regions.as_ref() else { return };
+            regions
+                .iter()
+                .filter(|(at, r)| at.0 == name && (r.dirty || r.in_use.is_empty()))
+                .map(|(at, r)| {
+                    let bytes = if r.dirty && !r.chunks.is_empty() { encode_region(&r.chunks).ok() } else { None };
+                    (at.clone(), r.changes, bytes, r.dirty)
+                })
+                .collect()
+        };
+        for (at, changes, bytes, dirty) in todo {
+            let path = region_file(&dir, at.1, at.2);
+            let written = if dirty {
+                let r = tokio::task::spawn_blocking(move || {
+                    let _one = lock(&REGION_FILES);
+                    match bytes {
+                        Some(b) => write_atomic(&path, &b),
+                        None => match std::fs::remove_file(&path) {
+                            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                            _ => Ok(()),
+                        },
+                    }
+                })
+                .await
+                .map_err(io::Error::other)
+                .and_then(|r| r);
+                if let Err(e) = &r {
+                    log::error!("Weld: couldn't save the mod data of region {} {} in world {name}: {e}", at.1, at.2);
+                }
+                r.is_ok()
+            } else {
+                true
+            };
+            let mut regions = lock(&REGIONS);
+            let Some(map) = regions.as_mut() else { continue };
+            if let Some(r) = map.get_mut(&at)
+                && r.changes == changes
+                && written
+            {
+                r.dirty = false;
+                if r.in_use.is_empty() {
+                    map.remove(&at);
+                }
+            }
+        }
+    }
+}
+
 // ---- The handles mods use ----
 
 macro_rules! handle {
@@ -299,6 +605,46 @@ macro_rules! handle {
 handle!(PlayerData, "A value kept per player (`Registrar::player_data`), by the player's id.");
 handle!(WorldData, "A value kept per world (`Registrar::world_data`).");
 handle!(ServerData, "A value kept for the whole server (per domain: `Registrar::server_data`).");
+handle!(ChunkData, "A value kept per chunk (`Registrar::chunk_data`), by any position in it.");
+handle!(BlockData, "A value kept per block (`Registrar::block_data`): it goes when the block there changes.");
+
+fn chunk_slot(world: &SteelWorld, pos: super::hooks::Pos) -> Slot {
+    Slot::Chunk(world.key.to_string(), pos.x >> 4, pos.z >> 4)
+}
+
+fn block_slot(world: &SteelWorld, pos: super::hooks::Pos) -> Slot {
+    Slot::Block(world.key.to_string(), pos.x, pos.y, pos.z)
+}
+
+/// The same four methods for a value at a position: `$slot` names the place.
+macro_rules! at_pos {
+    ($name:ident, $slot:ident, $what:literal) => {
+        impl<T: Serialize + DeserializeOwned> $name<T> {
+            #[doc = concat!("The ", $what, "'s value; `None` when unset or its chunk isn't loaded.")]
+            #[must_use]
+            pub fn get(&self, world: &World<'_>, pos: super::hooks::Pos) -> Option<T> {
+                decode(self.key, &read_in(world.world, &$slot(world.world, pos), self.key)?)
+            }
+            #[doc = concat!("Sets the ", $what, "'s value (skipped, with a warning, where the chunk isn't loaded).")]
+            pub fn set(&self, world: &World<'_>, pos: super::hooks::Pos, value: T) {
+                if let Some(bytes) = encode(self.key, &value) {
+                    write(world.world, $slot(world.world, pos), self.key, Some(bytes));
+                }
+            }
+            #[doc = concat!("Removes the ", $what, "'s value.")]
+            pub fn remove(&self, world: &World<'_>, pos: super::hooks::Pos) {
+                write(world.world, $slot(world.world, pos), self.key, None);
+            }
+            #[doc = concat!("Reads, changes and keeps the ", $what, "'s value.")]
+            pub fn update<R>(&self, world: &World<'_>, pos: super::hooks::Pos, f: impl FnOnce(&mut Option<T>) -> R) -> R {
+                update(world.world, $slot(world.world, pos), self.key, f)
+            }
+        }
+    };
+}
+
+at_pos!(ChunkData, chunk_slot, "chunk");
+at_pos!(BlockData, block_slot, "block");
 
 impl<T: Serialize + DeserializeOwned> PlayerData<T> {
     /// The player's value; `None` when unset or the player isn't online.
@@ -373,7 +719,7 @@ impl<T: Serialize + DeserializeOwned> ServerData<T> {
 }
 
 fn update<T: Serialize + DeserializeOwned, R>(world: &Arc<SteelWorld>, slot: Slot, key: &'static str, f: impl FnOnce(&mut Option<T>) -> R) -> R {
-    let old = read(&slot, key);
+    let old = read_in(world, &slot, key);
     let mut value = old.as_deref().and_then(|b| decode(key, b));
     let undecodable = old.is_some() && value.is_none();
     let out = f(&mut value);
@@ -412,6 +758,21 @@ pub(crate) fn wasm_place(owner: &str, world: &Arc<SteelWorld>, key: &str, scope:
     let full = declared(owner, key, scope)?;
     let slot = if scope == Scope::Server { server_slot(world) } else { world_slot(world) };
     read(&slot, &full)
+}
+
+/// A chunk's or block's bytes for a WebAssembly mod.
+pub(crate) fn wasm_at(owner: &str, world: &Arc<SteelWorld>, pos: super::hooks::Pos, key: &str, scope: Scope) -> Option<Vec<u8>> {
+    let full = declared(owner, key, scope)?;
+    let slot = if scope == Scope::Block { block_slot(world, pos) } else { chunk_slot(world, pos) };
+    read_in(world, &slot, &full)
+}
+
+/// Sets a chunk's or block's bytes for a WebAssembly mod.
+pub(crate) fn wasm_set_at(owner: &str, world: &Arc<SteelWorld>, pos: super::hooks::Pos, key: &str, scope: Scope, value: Option<Vec<u8>>) {
+    if let Some(full) = declared(owner, key, scope) {
+        let slot = if scope == Scope::Block { block_slot(world, pos) } else { chunk_slot(world, pos) };
+        write(world, slot, intern(full), value);
+    }
 }
 
 /// Sets a world's or the server's bytes for a WebAssembly mod.
@@ -591,11 +952,35 @@ pub fn admission_released<S, K: std::fmt::Debug>(_server: &S, uuid: &mut Uuid, s
 /// server data beside SteelMC's command data.
 pub async fn command_data_saving<R>(server: &crate::server::Server) -> Option<R> {
     save_places(server.worlds.values(), |d| server.worlds.default_world(d).cloned()).await;
+    save_regions(&server.worlds.values().cloned().collect::<Vec<_>>()).await;
+    None
+}
+
+/// `async` head of `ChunkHolder::apply_empty_step`, which every chunk goes through (generated or loaded): reads
+/// its region's entries and counts it as in use.
+pub async fn chunk_loading<S, C, H, P, R>(
+    holder: &mut Arc<crate::chunk::chunk_holder::ChunkHolder>,
+    _step: &mut S,
+    context: &mut Arc<crate::worldgen::generator::context::WorldGenContext>,
+    _cache: &mut C,
+    _storage: &mut H,
+    _pool: &mut P,
+) -> Option<R> {
+    let pos = holder.get_pos();
+    chunk_started(&context.world(), pos.0.x, pos.0.y).await;
+    None
+}
+
+/// Head of `World::on_entity_chunk_unload_finalized`: the chunk is gone.
+pub fn chunk_unloaded(world: &SteelWorld, pos: &mut steel_utils::ChunkPos) -> Option<()> {
+    if USES_REGIONS.load(Ordering::Relaxed) {
+        chunk_finalized(&world.key.to_string(), pos.0.x, pos.0.y);
+    }
     None
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -645,12 +1030,12 @@ mod tests {
     fn each_domain_keeps_its_own_entry_and_a_load_replaces_a_stale_one() {
         let id = Uuid::new_v4();
         let (a, b) = (dir("domain-a"), dir("domain-b"));
-        super::apply(Slot::Player("a".into(), id), "t:n", Some(b"1".to_vec()));
-        super::apply(Slot::Player("b".into(), id), "t:n", Some(b"2".to_vec()));
+        super::apply(None, Slot::Player("a".into(), id), "t:n", Some(b"1".to_vec()));
+        super::apply(None, Slot::Player("b".into(), id), "t:n", Some(b"2".to_vec()));
         block_on(save_player(&a, "a", id)).unwrap();
         block_on(save_player(&b, "b", id)).unwrap();
         // A failed join left a stale entry: the next load reads the file instead.
-        super::apply(Slot::Player("a".into(), id), "t:n", Some(b"9".to_vec()));
+        super::apply(None, Slot::Player("a".into(), id), "t:n", Some(b"9".to_vec()));
         block_on(load_player(&a, "a", id));
         assert_eq!(read(&Slot::Player("a".into(), id), "t:n").as_deref(), Some(&b"1"[..]));
         assert_eq!(read(&Slot::Player("b".into(), id), "t:n").as_deref(), Some(&b"2"[..]));
@@ -666,10 +1051,10 @@ mod tests {
         block_on(load_player(&players, "d", id)); // no file: an empty entry
         block_on(save_player(&players, "d", id)).unwrap();
         assert!(!players.join(format!("data/{id}.weld")).exists());
-        super::apply(Slot::Player("d".into(), id), "t:n", Some(b"1".to_vec()));
+        super::apply(None, Slot::Player("d".into(), id), "t:n", Some(b"1".to_vec()));
         block_on(save_player(&players, "d", id)).unwrap();
         assert!(players.join(format!("data/{id}.weld")).exists());
-        super::apply(Slot::Player("d".into(), id), "t:n", None);
+        super::apply(None, Slot::Player("d".into(), id), "t:n", None);
         block_on(save_player(&players, "d", id)).unwrap();
         assert!(!players.join(format!("data/{id}.weld")).exists());
         forget_player(id);
@@ -684,7 +1069,7 @@ mod tests {
         file.insert("gone_mod:thing".into(), b"[1,2,3]".to_vec());
         std::fs::write(players.join(format!("data/{id}.weld")), encode_file(&file).unwrap()).unwrap();
         block_on(load_player(&players, "d", id));
-        super::apply(Slot::Player("d".into(), id), "here:n", Some(b"4".to_vec()));
+        super::apply(None, Slot::Player("d".into(), id), "here:n", Some(b"4".to_vec()));
         block_on(save_player(&players, "d", id)).unwrap();
         let back = decode_file(&std::fs::read(players.join(format!("data/{id}.weld"))).unwrap()).unwrap();
         assert_eq!(back.get("gone_mod:thing").map(Vec::as_slice), Some(&b"[1,2,3]"[..]));
@@ -699,7 +1084,7 @@ mod tests {
         let p = online(&fixture.world, "Changer", 5102);
         let id = p.gameprofile.id();
         let slot = Slot::Player(fixture.world.domain().to_owned(), id);
-        super::apply(slot.clone(), "t:typed", Some(br#""a string""#.to_vec()));
+        super::apply(None, slot.clone(), "t:typed", Some(br#""a string""#.to_vec()));
         let as_number: PlayerData<u32> = PlayerData::new("t:typed");
         assert_eq!(as_number.get(&id.to_string()), None);
         as_number.update(&id.to_string(), |n| assert!(n.is_none()));
@@ -775,5 +1160,92 @@ mod tests {
         let _c = reg.player_data::<u32>("n");
         let _d = reg.player_data::<u32>("Bad Key");
         assert_eq!(reg.errors.len(), 2, "{:?}", reg.errors);
+    }
+
+    pub(crate) fn in_use(world: &Arc<crate::world::World>) {
+        super::USES_REGIONS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::test_support::insert_ready_full_chunk(world, steel_utils::ChunkPos::new(0, 0));
+        block_on(super::chunk_started(world, 0, 0));
+    }
+
+    #[test]
+    fn a_block_value_goes_with_its_block() {
+        use steel_registry::vanilla_blocks::{AIR, STONE};
+        use steel_utils::types::UpdateFlags;
+        crate::bootstrap::init_globals();
+        let fixture = fresh_test_world("weld_saved_block");
+        in_use(&fixture.world);
+        let world = &fixture.world;
+        let view = World { world, owner: "t", block: None };
+        let at = super::super::hooks::Pos { x: 3, y: 64, z: 3 };
+        world.set_block(steel_utils::BlockPos::new(3, 64, 3), STONE.default_state(), UpdateFlags::UPDATE_ALL);
+        let progress: super::BlockData<u16> = super::BlockData::new("t:progress");
+        progress.set(&view, at, 40);
+        assert_eq!(progress.get(&view, at), Some(40));
+        world.set_block(steel_utils::BlockPos::new(3, 64, 3), AIR.default_state(), UpdateFlags::UPDATE_ALL);
+        world.set_block(steel_utils::BlockPos::new(3, 64, 3), STONE.default_state(), UpdateFlags::UPDATE_ALL);
+        assert_eq!(progress.get(&view, at), None, "broken and placed again: a new block");
+        // A chunk value stays, as does a block value set where nothing changes.
+        let claim: super::ChunkData<String> = super::ChunkData::new("t:claim");
+        claim.set(&view, at, "mine".into());
+        assert_eq!(claim.get(&view, super::super::hooks::Pos { x: 15, y: 0, z: 0 }).as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn placing_and_setting_in_one_call_keeps_the_value() {
+        use steel_registry::vanilla_blocks::GLOWSTONE;
+        crate::bootstrap::init_globals();
+        let fixture = fresh_test_world("weld_saved_place_set");
+        in_use(&fixture.world);
+        let world = &fixture.world;
+        let view = World { world, owner: "t", block: None };
+        let at = super::super::hooks::Pos { x: 1, y: 70, z: 1 };
+        let progress: super::BlockData<u16> = super::BlockData::new("t:placed_progress");
+        super::super::writes::open(super::super::writes::MAX_WRITES);
+        super::super::writes::queue(world, super::super::writes::Change::Block { pos: at.into(), state: GLOWSTONE.default_state() });
+        progress.set(&view, at, 1);
+        super::super::writes::close().unwrap().apply(ModRef::of("t"));
+        assert_eq!(progress.get(&view, at), Some(1));
+    }
+
+    #[test]
+    fn a_chunk_counts_once_however_often_it_loads_and_others_are_refused() {
+        crate::bootstrap::init_globals();
+        let fixture = fresh_test_world("weld_saved_count");
+        in_use(&fixture.world);
+        let name = fixture.world.key.to_string();
+        block_on(super::chunk_started(&fixture.world, 0, 0)); // a level change or a revival
+        assert!(super::chunk_in_use(&name, 0, 0));
+        super::chunk_finalized(&name, 0, 0);
+        assert!(!super::chunk_in_use(&name, 0, 0), "one finalize ends it");
+        let view = World { world: &fixture.world, owner: "t", block: None };
+        let claim: super::ChunkData<u8> = super::ChunkData::new("t:far");
+        claim.set(&view, super::super::hooks::Pos { x: 0, y: 0, z: 0 }, 1);
+        assert_eq!(claim.get(&view, super::super::hooks::Pos { x: 0, y: 0, z: 0 }), None, "not loaded: skipped");
+    }
+
+    #[test]
+    fn region_files_read_back_and_a_ram_world_keeps_its_regions() {
+        crate::bootstrap::init_globals();
+        let mut chunks = std::collections::BTreeMap::new();
+        let mut chunk = super::ChunkEntry::default();
+        chunk.entries.insert("t:claim".into(), b"\"mine\"".to_vec());
+        chunk.blocks.insert((1, 2, 3), ("minecraft:stone".into(), [("t:p".to_owned(), b"7".to_vec())].into_iter().collect()));
+        chunks.insert((0, 0), chunk);
+        let d = dir("region");
+        std::fs::write(super::region_file(&d, 0, 0), super::encode_region(&chunks).unwrap()).unwrap();
+        let back = block_on(super::read_region(d, 0, 0));
+        assert_eq!(back[&(0, 0)].entries["t:claim"], b"\"mine\"");
+        assert_eq!(back[&(0, 0)].blocks[&(1, 2, 3)].0, "minecraft:stone");
+        // A RAM-only world: nothing written, nothing dropped, even with no chunk in use.
+        let fixture = fresh_test_world("weld_saved_ram_region");
+        in_use(&fixture.world);
+        let view = World { world: &fixture.world, owner: "t", block: None };
+        let claim: super::ChunkData<u8> = super::ChunkData::new("t:ram_claim");
+        claim.set(&view, super::super::hooks::Pos { x: 0, y: 0, z: 0 }, 9);
+        super::chunk_finalized(&fixture.world.key.to_string(), 0, 0);
+        block_on(super::save_regions(&[Arc::clone(&fixture.world)]));
+        block_on(super::chunk_started(&fixture.world, 0, 0));
+        assert_eq!(claim.get(&view, super::super::hooks::Pos { x: 0, y: 0, z: 0 }), Some(9));
     }
 }

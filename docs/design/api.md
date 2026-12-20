@@ -1017,6 +1017,23 @@ Status: **ready to build** (draft 4; review 3 judged it ready once its findings 
   retried at the next save.
 - 7f's player scan skips Weld's `.weld` files. RAM-only worlds and memory player storage keep values in memory.
 
+**As built: 9c-2** (chunk and block data, `saved.rs`; WIT `declare-place-data` and four `world` methods, a
+separate `place-scope` enum so `data-scope` stays the same for 0.1.15 mods). Where it differs:
+- **API**: `reg.chunk_data::<T>(key)` and `reg.block_data::<T>(key)`; `get`, `set`, `update`, `remove` take a
+  hook's world and a position (any position in the chunk, for chunk data).
+- **A chunk is in use** from the `async` head of `ChunkHolder::apply_empty_step` (its region read once, then the
+  chunk added to the region's set; a cancelled or failed load still reaches its finalize, so no pending count is
+  needed) to `on_entity_chunk_unload_finalized` (a head hook). Both are no-ops until a mod declares chunk or
+  block data.
+- **Regions are written on the five-minute autosave and at shutdown only** (`save_command_data`), not when
+  their last chunk unloads: an unused region stays in memory until then, is written if changed and dropped. So a
+  region reopened soon after is still in memory (no "pending write"), a crash loses at most five minutes as for
+  open regions, and nothing writes from the chunk tasks. Files: `<world>/weld/r.<x>.<z>.weld` (the world folder
+  from `LevelDataManager::path`, widened to the crate), written on `spawn_blocking` one at a time; an empty
+  region's file is removed.
+- **Block entries** are checked against the block on every read, and dropped by the `set_block` heads when the
+  block becomes another one (one atomic check per `set_block` until a block entry exists).
+
 ## 7. Cross-cutting, for every sub-step
 
 - **Both forms, always**: each call in `weld_api` and in WIT (a patch version per sub-step), `weld-mod` wrapping it.
