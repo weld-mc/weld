@@ -396,8 +396,16 @@ pub mod weld_mod {
         };
     }
 
+    /// Commands (api.md 9d): `reg.command("gems").executes(..).then(literal("reset")..).register()`.
+    pub mod commands {
+        pub use super::super::weld_api::commands::{
+            Arg, BlockTest, CommandArgs, CommandBuilder, CommandError, CommandEvent, ItemTest, Node, Profile, SuggestContext, argument, literal,
+        };
+    }
+
     /// The names a mod uses.
     pub mod prelude {
+        pub use super::commands::{Arg, CommandError, CommandEvent, SuggestContext, argument, literal};
         pub use super::events::Verdict;
         pub use super::events_ii::UseVerdict;
         pub use super::hooks::{Drops, Pos, State, Used};

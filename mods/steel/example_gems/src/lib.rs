@@ -228,6 +228,29 @@ pub fn register(reg: &mut Registrar) {
         let (mine, all) = (mined.get(&ev.player_id()).unwrap_or(0), everyone.get(&ev.world()).unwrap_or(0));
         ev.tell_player(&format!("You have mined {mine} ruby ore (everyone: {all})."));
     });
+
+    // Step 9d's commands: `/gems` (or `/rubies`) tells your count and everyone's; `/gems reset <player>` sets a
+    // player's back to 0, for ops or a group given `example_gems.command.gems.reset`.
+    reg.command("gems")
+        .everyone()
+        .alias("rubies")
+        .executes(move |cmd| {
+            let all = everyone.get(&cmd.source_world()).unwrap_or(0);
+            let Some(id) = cmd.player_id() else {
+                cmd.reply(&format!("Everyone has mined {all} ruby ore."));
+                return Ok(i32::try_from(all).unwrap_or(i32::MAX));
+            };
+            let mine = mined.get(&id).unwrap_or(0);
+            cmd.reply(&format!("You have mined {mine} ruby ore (everyone: {all})."));
+            Ok(i32::try_from(mine).unwrap_or(i32::MAX))
+        })
+        .then(literal("reset").needs_permission().then(argument("player", Arg::player()).executes(move |cmd| {
+            let who = cmd.player("player")?;
+            mined.remove(&who.id);
+            cmd.reply_admins(&format!("Reset {}'s ruby count.", who.name));
+            Ok(1)
+        })))
+        .register();
 }
 
 /// The most ruby ore one pickaxe swing mines, after the first block.

@@ -49,6 +49,8 @@ use text_components::TextComponent;
 
 pub mod bundle;
 pub mod client_check;
+pub mod commands;
+pub(crate) use commands::{add_mod_commands, mod_commands_built};
 pub mod companion;
 pub mod adapter;
 pub mod content;
@@ -362,6 +364,8 @@ pub struct Registrar<'a> {
     tags: data::tags::Graph,
     /// The saved data keys declared so far (`<mod>:<key>`, by scope), to refuse one declared twice.
     data_keys: std::collections::HashSet<(String, saved::Scope)>,
+    /// The commands, in load order (api.md 9d).
+    commands: Vec<commands::CommandSpec>,
 }
 
 impl<'a> Registrar<'a> {
@@ -390,6 +394,7 @@ impl<'a> Registrar<'a> {
             tabs: Vec::new(),
             tags: data::tags::Graph::default(),
             data_keys: std::collections::HashSet::new(),
+            commands: Vec::new(),
         }
     }
 
@@ -757,6 +762,12 @@ impl<'a> Registrar<'a> {
     /// screen. A hook with a player sets it for them: `ctx.hud().set(bar, 0.4)`. Weld Client draws it.
     pub fn hud(&mut self, name: &str) -> hud::HudBuilder<'_, 'a> {
         hud::HudBuilder::new(self, name)
+    }
+
+    /// Starts a command, `/<name>` (api.md 9d): its permission is `<mod id>.command.<name>` (ops only unless
+    /// `.everyone()`); if vanilla or an earlier mod has the name, it's also `/<mod id>:<name>`.
+    pub fn command(&mut self, name: &str) -> commands::CommandBuilder<'_, 'a> {
+        commands::CommandBuilder::new(self, name)
     }
 
     /// Starts a key binding, `<mod id>:<name>` (client.md 8d): shown in the Controls screen under the mod's
@@ -1351,6 +1362,7 @@ fn register_all(registry: &mut Registry) {
     *lock(&PENDING_BLOCK_BEHAVIORS) = block_behaviors_with_adapter(&mut reg);
     *lock(&PENDING_ITEM_BEHAVIORS) = std::mem::take(&mut reg.item_behaviors);
     events::freeze(std::mem::take(&mut reg.events));
+    commands::freeze(std::mem::take(&mut reg.commands));
     steel_registry::weld::set_light_overrides(&reg.out.light);
     let _ = REGISTERED.set(reg.out);
 }

@@ -350,7 +350,7 @@ gems:rubby`, so one start lists them all.
   for snow), and explicit **`survives_explosion` / `explosion_decay`** per entry, pool or table (today one
   `explosion_proof` flag), with modifiers at all three levels. Each is a new node in `Loot`, used by the file reader.
 - **No new WIT functions or types in 9a** (only the version bump above): files are read on the host. Packages' `drops`/`change-drops` keep
-  `loot-node` as it is. A `loot-node-v2` (for guests that build the new kinds in code) waits until a mod needs it.
+  `loot-node` as it is. A `loot-node-v2` (for guests that build the new kinds in code) comes later in step 9 (see the order above).
 - Predicate files (`"condition": "minecraft:tool/can_silk_touch"`): vanilla's `predicate/` files are embedded and
   read the same way; a mod's own `data/<mod>/predicate/` files too.
 - `copy_components` (71 uses: banners, beds, shulker boxes, beehives) and the `dynamic` entry need block entities:
@@ -1182,8 +1182,28 @@ pub fn register(reg: &mut Registrar) {
   switched-off mod's `suggest_with` returns nothing without being called (reviews 1 and 2). `.optional()` on the
   last argument of a path builds both paths (`/hello` and `/hello <name>`) for one executor, which reads it with
   `cmd.opt_string("name")` (review 2); refused when the argument has children or its parent has its own
-  executor; a plain `string("name")` on it when it's absent is an `Err` naming it (review 3). Positions, items and blocks as arguments wait for a mod that needs them
-  (SteelMC's public API has none; `custom` can add them).
+  executor; a plain `string("name")` on it when it's absent is an `Err` naming it (review 3).
+- **Every argument kind SteelMC has, in 9d-1** (Sjims, 2026-12-21: step 9 adds all it can, not what the first mods
+  need). Building on the internal API gives SteelMC's own crate-internal parsers (`execution/argument.rs:190-412`),
+  so each comes with vanilla's parsing, client highlighting and suggestions; Weld only maps the parsed value to a
+  Weld type, read with a getter (and an `opt_` one):
+  - numbers and text: `boolean`, `integer`/`long`/`float`/`double` (with bounds), `word`, `string`,
+    `greedy_string`, `message` (with selectors resolved), `int_range` (`(Option<i32>, Option<i32>)`), `time`
+    (ticks);
+  - places: `block_pos` (a `Pos`, relative `~` and local `^` resolved from the source), `vec3`, `vec2`,
+    `rotation`, `swizzle`, `heightmap`, `entity_anchor`, `world`, `domain`;
+  - things: `entity`, `entities`, `player`, `players`, `game_profile` (name and id, offline players too),
+    `score_holder(s)` and `objective` (as names), `summonable_entity`, `entity_tag`;
+  - blocks and items: `block_state` (block id and properties, the shape Weld's `State` takes),
+    `block_predicate` (a value with `matches(world, pos)`), `item_stack` (item id, count, components as SNBT),
+    `item_predicate` (a value with `matches(held)`), `component`, `compound_tag` and `nbt_path` (SNBT text);
+  - registry ids: `biome_or_tag`, `structure_or_tag_key`, `enchantment`, `mob_effect`, `damage_type`, `sound`,
+    `advancement`, `world_clock`, `timeline`, `time_marker`, `storage_key`, `game_mode`, `swing_animation`
+    (each a `namespace:path` string, or an enum where the set is fixed).
+  - Not offered: the permission kinds (`permission_rule` and the rest), which belong to SteelMC's `/perms`.
+  - Packages: one `arg-kind` variant in WIT, and a getter per value shape (`get-pos`, `get-vec3`, `get-id`,
+    `get-block-state`, `get-item-stack`, `get-snbt`, `get-range`, `get-profile`, plus the existing ones); the two
+    predicates become resources with `matches`.
 - **Building** (the `arg` hook, on the start task's thread, before any player; rebuilt from the stored specs on
   each call): each spec becomes an internal `CommandRegistration` (`default_access` from `everyone`; each `needs_permission` literal
   path becomes `subcommand_permission(path)`, which declares its key, sets the client tree's restricted flag and
@@ -1326,12 +1346,34 @@ disappears from the tree.
 2. **9d-2: permissions elsewhere**: `reg.permission`, `allowed` in events, both forms. Example Gems: the ruby
    pickaxe vein-mines only with `example_gems.vein_mine` (allowed unless denied).
 
+### As built: 9d-1, commands
+
+- **SteelMC's own registration**: each mod command becomes a `CommandRegistration` (id `<mod>:<name>`, its aliases,
+  `default_access` for `.everyone()`, a `subcommand_permission` per `needs_permission` literal), added by an `arg`
+  hook on `create_registered_dispatcher`'s `extend`. A `tail` hook on the same function returns a stored
+  registration error (an `arg` hook can't), and builds the tree again without mods to see who lost a name: the
+  warning names vanilla or the earlier mod. `/<mod>:<name>` exists only when the bare name is taken (SteelMC's rule).
+- **Every argument kind** but the permission ones, resolved before the hook (a bad player name or position is
+  SteelMC's own red reply, and the hook isn't called), so both forms behave the same. `profiles` resolves online
+  players with their id and others by name only (SteelMC's lookup is async).
+- **Timing**: a command call is judged alone (`PerCall`: over the limit fails, over the budget warns at most once a
+  minute), so `/execute as @e run` doesn't add up; suggestions share a per-tick budget, skipped past it, and a slow
+  answer is dropped. Too many changes (over 4096) are the command's red reply, nothing applied, the mod on.
+- **`SuggestContext`** has the player's id and name, `input` (the whole line so far, so the earlier arguments are
+  in it) and `typed`; not parsed earlier arguments, as the design said. Never run for the console.
+- **WIT 0.1.16**: `command-builder` sends the tree as numbered nodes (`node(parent, kind)`, then flags on the
+  node); `command-event` has the getters as `result<option<T>, string>`; `block-test` and `item-test` resources;
+  `call-command` and `call-suggest` exports.
+- **Tests**: 11 in `commands.rs` on SteelMC's test server (in the tree, aliases, ops only, `everyone` and a deny,
+  a path's own key and the command's, a red reply, `/execute as`, the console, the change cap, a panic and a
+  switched-off mod, suggestions, two mods' `/home`, collisions, a bad spec and a build error), 2 timing ones in
+  `hooks.rs`, and `hello_wasm`'s `/hello` through its instance.
+
 ### Open questions
 
-1. A command's default: **ops only** unless the mod says `.everyone()` (SteelMC's own default, and vanilla's for
+1. ✅ Answered (Sjims, 2026-12-21): ops only. A command's default: **ops only** unless the mod says `.everyone()` (SteelMC's own default, and vanilla's for
    most commands) or everyone unless the mod says otherwise? Recommended: ops only; mods opt in with one call.
-2. Should 9d-1 include position, item and block arguments (`custom` parsers), or wait for a mod that needs
-   them? Recommended: wait (none of Example Gems' or the top-100's first commands need them).
+2. ~~Position, item and block arguments now or later~~: answered (Sjims, 2026-12-21): every kind, in 9d-1.
 
 ## 7. Cross-cutting, for every sub-step
 

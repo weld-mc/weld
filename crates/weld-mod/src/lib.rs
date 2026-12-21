@@ -423,7 +423,7 @@ pub mod events_ii {
 
     /// An entity an event is about (a copy).
     #[derive(Debug, Clone)]
-    pub struct EntityView(host::EntityInfo);
+    pub struct EntityView(pub(crate) host::EntityInfo);
 
     impl EntityView {
         /// Its type, `"minecraft:zombie"`; `"minecraft:player"` for players.
@@ -1423,7 +1423,705 @@ pub mod messages {
     }
 }
 
+/// Commands (api.md 9d): `reg.command("gems").executes(|cmd| ..).then(literal("reset")..).register()`.
+pub mod commands {
+    use std::cell::RefCell;
+
+    use super::bindings::weld::api::{hooks as host_hooks, registrar as host};
+    use super::events_ii::{EntityView, OnlinePlayer};
+    use super::hooks::{Held, Pos, State, World, host_pos, pos};
+
+    type CommandHook = Box<dyn Fn(&CommandEvent<'_>) -> Result<i32, CommandError> + Send + Sync>;
+    type SuggestHook = Box<dyn Fn(&SuggestContext<'_>) -> Vec<String> + Send + Sync>;
+
+    thread_local! {
+        static COMMANDS: RefCell<Vec<CommandHook>> = const { RefCell::new(Vec::new()) };
+        static SUGGESTS: RefCell<Vec<SuggestHook>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn store_command(hook: impl Fn(&CommandEvent<'_>) -> Result<i32, CommandError> + Send + Sync + 'static) -> u32 {
+        COMMANDS.with_borrow_mut(|v| {
+            v.push(Box::new(hook));
+            u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
+        })
+    }
+
+    fn store_suggest(hook: impl Fn(&SuggestContext<'_>) -> Vec<String> + Send + Sync + 'static) -> u32 {
+        SUGGESTS.with_borrow_mut(|v| {
+            v.push(Box::new(hook));
+            u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
+        })
+    }
+
+    /// An argument's kind: `Arg::int(1, 64)`, `Arg::player()`. Read the value with the getter its doc names.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Arg {
+        kind: &'static str,
+        min: Option<f64>,
+        max: Option<f64>,
+    }
+
+    impl Arg {
+        /// A whole number from `min` to `max`. Read with `int`.
+        #[must_use]
+        pub const fn int(min: i32, max: i32) -> Self {
+            Self { kind: "int", min: Some(min as f64), max: Some(max as f64) }
+        }
+        /// A 64-bit whole number. Read with `long`.
+        #[must_use]
+        #[expect(clippy::cast_precision_loss, reason = "bounds sent as f64; the server rounds them back")]
+        pub const fn long(min: i64, max: i64) -> Self {
+            Self { kind: "long", min: Some(min as f64), max: Some(max as f64) }
+        }
+        /// A decimal number (32-bit). Read with `float`.
+        #[must_use]
+        pub const fn float(min: f32, max: f32) -> Self {
+            Self { kind: "float", min: Some(min as f64), max: Some(max as f64) }
+        }
+        /// A decimal number from `min` to `max`. Read with `double`.
+        #[must_use]
+        pub const fn double(min: f64, max: f64) -> Self {
+            Self { kind: "double", min: Some(min), max: Some(max) }
+        }
+        /// A duration, `20`, `5s` or `1d`, at least `min` ticks. Read with `int` (ticks).
+        #[must_use]
+        pub const fn time(min: i32) -> Self {
+            Self { kind: "time", min: Some(min as f64), max: None }
+        }
+        /// `true` or `false`. Read with `bool`.
+        #[must_use]
+        pub const fn bool() -> Self {
+            Self { kind: "bool", min: None, max: None }
+        }
+        /// One word. Read with `string`.
+        #[must_use]
+        pub const fn word() -> Self {
+            Self { kind: "word", min: None, max: None }
+        }
+        /// One word, or a \"quoted text\". Read with `string`.
+        #[must_use]
+        pub const fn text() -> Self {
+            Self { kind: "text", min: None, max: None }
+        }
+        /// The rest of the line. Read with `string`.
+        #[must_use]
+        pub const fn rest() -> Self {
+            Self { kind: "rest", min: None, max: None }
+        }
+        /// The rest of the line as a chat message, selectors resolved. Read with `string`.
+        #[must_use]
+        pub const fn message() -> Self {
+            Self { kind: "message", min: None, max: None }
+        }
+        /// A range, `1..5`. Read with `range`.
+        #[must_use]
+        pub const fn int_range() -> Self {
+            Self { kind: "int_range", min: None, max: None }
+        }
+        /// A block position (`~` and `^` resolved). Read with `pos`.
+        #[must_use]
+        pub const fn pos() -> Self {
+            Self { kind: "pos", min: None, max: None }
+        }
+        /// An exact position. Read with `vec3`.
+        #[must_use]
+        pub const fn vec3() -> Self {
+            Self { kind: "vec3", min: None, max: None }
+        }
+        /// A column, `x z`. Read with `vec2`.
+        #[must_use]
+        pub const fn vec2() -> Self {
+            Self { kind: "vec2", min: None, max: None }
+        }
+        /// A rotation, `yaw pitch`. Read with `rotation`.
+        #[must_use]
+        pub const fn rotation() -> Self {
+            Self { kind: "rotation", min: None, max: None }
+        }
+        /// Axes, `xz`. Read with `string`.
+        #[must_use]
+        pub const fn swizzle() -> Self {
+            Self { kind: "swizzle", min: None, max: None }
+        }
+        /// A heightmap. Read with `string`.
+        #[must_use]
+        pub const fn heightmap() -> Self {
+            Self { kind: "heightmap", min: None, max: None }
+        }
+        /// `feet` or `eyes`. Read with `string`.
+        #[must_use]
+        pub const fn entity_anchor() -> Self {
+            Self { kind: "entity_anchor", min: None, max: None }
+        }
+        /// A world. Read with `string` (its dimension).
+        #[must_use]
+        pub const fn world() -> Self {
+            Self { kind: "world", min: None, max: None }
+        }
+        /// A domain. Read with `string`.
+        #[must_use]
+        pub const fn domain() -> Self {
+            Self { kind: "domain", min: None, max: None }
+        }
+        /// One entity. Read with `entity`.
+        #[must_use]
+        pub const fn entity() -> Self {
+            Self { kind: "entity", min: None, max: None }
+        }
+        /// Entities. Read with `entities`.
+        #[must_use]
+        pub const fn entities() -> Self {
+            Self { kind: "entities", min: None, max: None }
+        }
+        /// One online player. Read with `player`.
+        #[must_use]
+        pub const fn player() -> Self {
+            Self { kind: "player", min: None, max: None }
+        }
+        /// Online players. Read with `players`.
+        #[must_use]
+        pub const fn players() -> Self {
+            Self { kind: "players", min: None, max: None }
+        }
+        /// Players by name, offline ones too. Read with `profiles`.
+        #[must_use]
+        pub const fn profiles() -> Self {
+            Self { kind: "profiles", min: None, max: None }
+        }
+        /// One scoreboard name. Read with `names`.
+        #[must_use]
+        pub const fn score_holder() -> Self {
+            Self { kind: "score_holder", min: None, max: None }
+        }
+        /// Scoreboard names. Read with `names`.
+        #[must_use]
+        pub const fn score_holders() -> Self {
+            Self { kind: "score_holders", min: None, max: None }
+        }
+        /// An objective's name. Read with `string`.
+        #[must_use]
+        pub const fn objective() -> Self {
+            Self { kind: "objective", min: None, max: None }
+        }
+        /// A summonable entity type. Read with `string`.
+        #[must_use]
+        pub const fn entity_type() -> Self {
+            Self { kind: "entity_type", min: None, max: None }
+        }
+        /// An entity tag name. Read with `string`.
+        #[must_use]
+        pub const fn entity_tag() -> Self {
+            Self { kind: "entity_tag", min: None, max: None }
+        }
+        /// A block state. Read with `block_state`.
+        #[must_use]
+        pub const fn block_state() -> Self {
+            Self { kind: "block_state", min: None, max: None }
+        }
+        /// A block test. Read with `block_test`.
+        #[must_use]
+        pub const fn block_test() -> Self {
+            Self { kind: "block_test", min: None, max: None }
+        }
+        /// An item with components. Read with `item`.
+        #[must_use]
+        pub const fn item() -> Self {
+            Self { kind: "item", min: None, max: None }
+        }
+        /// An item test. Read with `item_test`.
+        #[must_use]
+        pub const fn item_test() -> Self {
+            Self { kind: "item_test", min: None, max: None }
+        }
+        /// A text component. Read with `string` (plain text).
+        #[must_use]
+        pub const fn text_component() -> Self {
+            Self { kind: "text_component", min: None, max: None }
+        }
+        /// NBT. Read with `string` (SNBT).
+        #[must_use]
+        pub const fn nbt() -> Self {
+            Self { kind: "nbt", min: None, max: None }
+        }
+        /// An NBT path. Read with `string`.
+        #[must_use]
+        pub const fn nbt_path() -> Self {
+            Self { kind: "nbt_path", min: None, max: None }
+        }
+        /// A biome or biome tag. Read with `string`.
+        #[must_use]
+        pub const fn biome() -> Self {
+            Self { kind: "biome", min: None, max: None }
+        }
+        /// A structure or structure tag. Read with `string`.
+        #[must_use]
+        pub const fn structure() -> Self {
+            Self { kind: "structure", min: None, max: None }
+        }
+        /// An enchantment. Read with `string`.
+        #[must_use]
+        pub const fn enchantment() -> Self {
+            Self { kind: "enchantment", min: None, max: None }
+        }
+        /// A mob effect. Read with `string`.
+        #[must_use]
+        pub const fn mob_effect() -> Self {
+            Self { kind: "mob_effect", min: None, max: None }
+        }
+        /// A damage type. Read with `string`.
+        #[must_use]
+        pub const fn damage_type() -> Self {
+            Self { kind: "damage_type", min: None, max: None }
+        }
+        /// A sound id. Read with `string`.
+        #[must_use]
+        pub const fn sound() -> Self {
+            Self { kind: "sound", min: None, max: None }
+        }
+        /// An advancement id. Read with `string`.
+        #[must_use]
+        pub const fn advancement() -> Self {
+            Self { kind: "advancement", min: None, max: None }
+        }
+        /// A world clock id. Read with `string`.
+        #[must_use]
+        pub const fn world_clock() -> Self {
+            Self { kind: "world_clock", min: None, max: None }
+        }
+        /// A timeline id. Read with `string`.
+        #[must_use]
+        pub const fn timeline() -> Self {
+            Self { kind: "timeline", min: None, max: None }
+        }
+        /// A time marker id. Read with `string`.
+        #[must_use]
+        pub const fn time_marker() -> Self {
+            Self { kind: "time_marker", min: None, max: None }
+        }
+        /// A command storage id. Read with `string`.
+        #[must_use]
+        pub const fn storage_key() -> Self {
+            Self { kind: "storage_key", min: None, max: None }
+        }
+        /// A game mode. Read with `string`.
+        #[must_use]
+        pub const fn game_mode() -> Self {
+            Self { kind: "game_mode", min: None, max: None }
+        }
+        /// A swing animation. Read with `string`.
+        #[must_use]
+        pub const fn swing_animation() -> Self {
+            Self { kind: "swing_animation", min: None, max: None }
+        }
+    }
+
+    enum Kind {
+        Literal(String),
+        Argument(String, Arg),
+    }
+
+    /// A part of a command: `literal("reset")` or `argument("player", Arg::player())`.
+    pub struct Node {
+        kind: Kind,
+        executes: Option<u32>,
+        needs_permission: bool,
+        optional: bool,
+        suggest: Vec<String>,
+        suggest_with: Option<u32>,
+        children: Vec<Node>,
+    }
+
+    const fn node(kind: Kind) -> Node {
+        Node { kind, executes: None, needs_permission: false, optional: false, suggest: Vec::new(), suggest_with: None, children: Vec::new() }
+    }
+
+    /// A fixed word: `/gems reset`.
+    #[must_use]
+    pub fn literal(name: &str) -> Node {
+        node(Kind::Literal(name.to_owned()))
+    }
+
+    /// A value the player types, read by `name`.
+    #[must_use]
+    pub fn argument(name: &str, arg: Arg) -> Node {
+        node(Kind::Argument(name.to_owned(), arg))
+    }
+
+    impl Node {
+        /// What can follow it.
+        #[must_use]
+        pub fn then(mut self, child: Self) -> Self {
+            self.children.push(child);
+            self
+        }
+        /// What runs when the command ends here.
+        #[must_use]
+        pub fn executes(mut self, hook: impl Fn(&CommandEvent<'_>) -> Result<i32, CommandError> + Send + Sync + 'static) -> Self {
+            self.executes = Some(store_command(hook));
+            self
+        }
+        /// A literal with its own permission, `<mod>.command.<command>.<path>`.
+        #[must_use]
+        pub const fn needs_permission(mut self) -> Self {
+            self.needs_permission = true;
+            self
+        }
+        /// The last argument of a path may be left out (read it with an `opt_` getter).
+        #[must_use]
+        pub const fn optional(mut self) -> Self {
+            self.optional = true;
+            self
+        }
+        /// Fixed completions for an argument.
+        #[must_use]
+        pub fn suggest<'s>(mut self, list: impl IntoIterator<Item = &'s str>) -> Self {
+            self.suggest.extend(list.into_iter().map(str::to_owned));
+            self
+        }
+        /// Completions from code: every candidate, given who's asking.
+        #[must_use]
+        pub fn suggest_with(mut self, hook: impl Fn(&SuggestContext<'_>) -> Vec<String> + Send + Sync + 'static) -> Self {
+            self.suggest_with = Some(store_suggest(hook));
+            self
+        }
+
+        /// Sends this node and its children to the server, under node `parent`.
+        fn send(self, b: &host::CommandBuilder, parent: u32) {
+            let id = match &self.kind {
+                Kind::Literal(name) => b.node(parent, &host::NodeKind::Literal(name.clone())),
+                Kind::Argument(name, arg) => {
+                    let spec = host::ArgSpec { kind: arg.kind.to_owned(), min: arg.min, max: arg.max };
+                    b.node(parent, &host::NodeKind::Argument((name.clone(), spec)))
+                }
+            };
+            self.flags(b, id);
+            for child in self.children {
+                child.send(b, id);
+            }
+        }
+
+        fn flags(&self, b: &host::CommandBuilder, id: u32) {
+            if let Some(h) = self.executes {
+                b.executes(id, h);
+            }
+            if self.needs_permission {
+                b.needs_permission(id);
+            }
+            if self.optional {
+                b.optional(id);
+            }
+            if !self.suggest.is_empty() {
+                b.suggest(id, &self.suggest);
+            }
+            if let Some(h) = self.suggest_with {
+                b.suggest_with(id, h);
+            }
+        }
+    }
+
+    /// Builds a command: `reg.command("gems").everyone().executes(..).then(..).register()`.
+    pub struct CommandBuilder {
+        pub(crate) name: String,
+        everyone: bool,
+        aliases: Vec<String>,
+        root: Node,
+    }
+
+    impl CommandBuilder {
+        pub(crate) fn new(name: &str) -> Self {
+            Self { name: name.to_owned(), everyone: false, aliases: Vec::new(), root: literal(name) }
+        }
+        /// Allowed for everyone unless a group denies it (else: ops, and groups given it).
+        #[must_use]
+        pub const fn everyone(mut self) -> Self {
+            self.everyone = true;
+            self
+        }
+        /// Another name for it.
+        #[must_use]
+        pub fn alias(mut self, name: &str) -> Self {
+            self.aliases.push(name.to_owned());
+            self
+        }
+        /// What runs for the bare command.
+        #[must_use]
+        pub fn executes(mut self, hook: impl Fn(&CommandEvent<'_>) -> Result<i32, CommandError> + Send + Sync + 'static) -> Self {
+            self.root = self.root.executes(hook);
+            self
+        }
+        /// What can follow the name.
+        #[must_use]
+        pub fn then(mut self, child: Node) -> Self {
+            self.root.children.push(child);
+            self
+        }
+        /// Adds the command; mistakes are reported when registration ends.
+        pub fn register(self) {
+            let b = host::CommandBuilder::new(&self.name);
+            if self.everyone {
+                b.everyone();
+            }
+            for a in &self.aliases {
+                b.alias(a);
+            }
+            self.root.flags(&b, 0);
+            for child in self.root.children {
+                child.send(&b, 0);
+            }
+            b.register();
+        }
+    }
+
+    /// A command's red reply: `Err(cmd.fail("No such home."))`, or `?` on a getter.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct CommandError(String);
+
+    impl CommandError {
+        /// The reply's text.
+        #[must_use]
+        pub fn new(text: &str) -> Self {
+            Self(text.to_owned())
+        }
+        /// The reply's text.
+        #[must_use]
+        pub fn text(&self) -> &str {
+            &self.0
+        }
+    }
+
+    impl From<&str> for CommandError {
+        fn from(text: &str) -> Self {
+            Self::new(text)
+        }
+    }
+
+    impl From<String> for CommandError {
+        fn from(text: String) -> Self {
+            Self(text)
+        }
+    }
+
+    /// A player named in a command (`Arg::profiles`); `id` is known when they're online.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Profile {
+        pub name: String,
+        /// A UUID.
+        pub id: Option<String>,
+    }
+
+    /// A block test from a command.
+    pub struct BlockTest(host_hooks::BlockTest);
+
+    impl BlockTest {
+        /// Whether the block at `pos` in `world` passes.
+        #[must_use]
+        pub fn matches(&self, world: &World, at: Pos) -> bool {
+            self.0.matches(&world.0, host_pos(at))
+        }
+        /// Whether a state passes.
+        #[must_use]
+        pub fn matches_state(&self, state: State) -> bool {
+            self.0.matches_state(&state.0)
+        }
+    }
+
+    /// An item test from a command.
+    pub struct ItemTest(host_hooks::ItemTest);
+
+    impl ItemTest {
+        /// Whether an item passes.
+        #[must_use]
+        pub fn matches(&self, item: &Held) -> bool {
+            self.0.matches(&item.0)
+        }
+    }
+
+    fn online(p: host_hooks::OnlinePlayer) -> OnlinePlayer {
+        OnlinePlayer { name: p.name, id: p.id, dimension: p.dimension, pos: pos(p.pos) }
+    }
+
+    fn missing(name: &str) -> CommandError {
+        CommandError(format!("Missing argument `{name}`."))
+    }
+
+    /// What a command's executor gets: who ran it, where, its arguments by name, and replies (sent when it
+    /// returns).
+    pub struct CommandEvent<'a>(&'a host_hooks::CommandEvent);
+
+    macro_rules! getters {
+        ($($(#[$doc:meta])* $get:ident, $opt:ident, $host:ident => $ret:ty, |$v:ident| $out:expr;)*) => {
+            $(
+                $(#[$doc])*
+                pub fn $get(&self, name: &str) -> Result<$ret, CommandError> {
+                    self.$opt(name)?.ok_or_else(|| missing(name))
+                }
+                /// The same, for an optional argument: `None` when it was left out.
+                pub fn $opt(&self, name: &str) -> Result<Option<$ret>, CommandError> {
+                    match self.0.$host(name) {
+                        Ok(Some($v)) => Ok(Some($out)),
+                        Ok(None) => Ok(None),
+                        Err(e) => Err(CommandError(e)),
+                    }
+                }
+            )*
+        };
+    }
+
+    impl CommandEvent<'_> {
+        /// The player who ran it, or as whom (`/execute as`); `None` for the console or a non-player entity.
+        #[must_use]
+        pub fn player_id(&self) -> Option<String> {
+            self.0.player_id()
+        }
+        /// That player's name.
+        #[must_use]
+        pub fn player_name(&self) -> Option<String> {
+            self.0.player_name()
+        }
+        /// The world it runs in.
+        #[must_use]
+        pub fn source_world(&self) -> World {
+            World(self.0.source_world())
+        }
+        /// The world's dimension, `"minecraft:overworld"`.
+        #[must_use]
+        pub fn dimension(&self) -> String {
+            self.0.dimension()
+        }
+        /// Where it runs (the block), as `~ ~ ~` means.
+        #[must_use]
+        pub fn source_pos(&self) -> Pos {
+            pos(self.0.source_pos())
+        }
+        /// A world by its dimension, to read and change it (applied when the hook returns).
+        #[must_use]
+        pub fn world(&self, dimension: &str) -> Option<World> {
+            self.0.world(dimension).map(World)
+        }
+        /// The players online.
+        #[must_use]
+        pub fn online_players(&self) -> Vec<OnlinePlayer> {
+            self.0.online_players().into_iter().map(online).collect()
+        }
+        /// Sends a player (by id) a chat message, when the hook returns.
+        pub fn tell(&self, player_id: &str, message: &str) {
+            self.0.tell(player_id, message);
+        }
+        /// Replies to whoever ran it (the console gets a log line), when the hook returns.
+        pub fn reply(&self, text: &str) {
+            self.0.reply(text);
+        }
+        /// Replies, and tells the other ops (vanilla's "[Name: ...]").
+        pub fn reply_admins(&self, text: &str) {
+            self.0.reply_admins(text);
+        }
+        /// A red reply to return: `return Err(cmd.fail("No such home."))`.
+        #[must_use]
+        pub fn fail(&self, text: &str) -> CommandError {
+            CommandError::new(text)
+        }
+        /// Whether an argument was given (an optional one may be left out).
+        #[must_use]
+        pub fn has(&self, name: &str) -> bool {
+            self.0.has(name)
+        }
+
+        getters! {
+            /// A `bool` argument.
+            bool, opt_bool, get_bool => bool, |v| v;
+            /// An `int` or `time` argument (`time` in ticks).
+            int, opt_int, get_int => i32, |v| v;
+            /// A `long` argument.
+            long, opt_long, get_long => i64, |v| v;
+            /// A `float` argument.
+            float, opt_float, get_float => f32, |v| v;
+            /// A `double` argument.
+            double, opt_double, get_double => f64, |v| v;
+            /// A text argument (and every kind read as text; see `Arg`).
+            string, opt_string, get_string => String, |v| v;
+            /// An `int_range` argument: its bounds (`None`: open).
+            range, opt_range, get_range => (Option<i32>, Option<i32>), |v| v;
+            /// A `pos` argument.
+            pos, opt_pos, get_pos => Pos, |v| pos(v);
+            /// A `vec3` argument: x, y, z.
+            vec3, opt_vec3, get_vec3 => (f64, f64, f64), |v| v;
+            /// A `vec2` argument: x, z.
+            vec2, opt_vec2, get_vec2 => (f64, f64), |v| v;
+            /// A `rotation` argument: yaw, pitch.
+            rotation, opt_rotation, get_rotation => (f32, f32), |v| v;
+            /// A `players` argument (at least one).
+            players, opt_players, get_players => Vec<OnlinePlayer>, |v| v.into_iter().map(online).collect();
+            /// An `entity` or `entities` argument.
+            entities, opt_entities, get_entities => Vec<EntityView>, |v| v.into_iter().map(EntityView).collect();
+            /// A `profiles` argument.
+            profiles, opt_profiles, get_profiles => Vec<Profile>, |v| v.into_iter().map(|p| Profile { name: p.name, id: p.id }).collect();
+            /// A `score_holder` or `score_holders` argument.
+            names, opt_names, get_names => Vec<String>, |v| v;
+            /// A `block_state` argument.
+            block_state, opt_block_state, get_block_state => State, |v| State(v);
+            /// A `block_test` argument.
+            block_test, opt_block_test, get_block_test => BlockTest, |v| BlockTest(v);
+            /// An `item` argument (with its components; count 1).
+            item, opt_item, get_item => Held, |v| Held(v);
+            /// An `item_test` argument.
+            item_test, opt_item_test, get_item_test => ItemTest, |v| ItemTest(v);
+        }
+
+        /// A `player` argument.
+        pub fn player(&self, name: &str) -> Result<OnlinePlayer, CommandError> {
+            self.opt_player(name)?.ok_or_else(|| missing(name))
+        }
+        /// The same, for an optional argument.
+        pub fn opt_player(&self, name: &str) -> Result<Option<OnlinePlayer>, CommandError> {
+            Ok(self.opt_players(name)?.and_then(|mut v| (!v.is_empty()).then(|| v.swap_remove(0))))
+        }
+        /// An `entity` argument.
+        pub fn entity(&self, name: &str) -> Result<EntityView, CommandError> {
+            self.entities(name)?.into_iter().next().ok_or_else(|| missing(name))
+        }
+    }
+
+    /// What a suggestion hook gets: who's asking and what's typed.
+    pub struct SuggestContext<'a>(&'a host_hooks::SuggestContext);
+
+    impl SuggestContext<'_> {
+        /// The asking player's id (a UUID).
+        #[must_use]
+        pub fn player_id(&self) -> String {
+            self.0.player_id()
+        }
+        /// The asking player's name.
+        #[must_use]
+        pub fn player_name(&self) -> String {
+            self.0.player_name()
+        }
+        /// The whole command typed so far, without the `/`: the earlier arguments are in it.
+        #[must_use]
+        pub fn input(&self) -> String {
+            self.0.input()
+        }
+        /// What's typed of this argument so far.
+        #[must_use]
+        pub fn typed(&self) -> String {
+            self.0.typed()
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn __call_command(n: u32, cmd: &host_hooks::CommandEvent) -> Result<i32, String> {
+        let ran = COMMANDS.with_borrow(|v| v.get(n as usize).map(|h| h(&CommandEvent(cmd))));
+        ran.unwrap_or_else(|| panic!("the server asked for command hook {n}, which this mod never registered")).map_err(|e| e.0)
+    }
+
+    #[doc(hidden)]
+    pub fn __call_suggest(n: u32, ctx: &host_hooks::SuggestContext) -> Vec<String> {
+        let ran = SUGGESTS.with_borrow(|v| v.get(n as usize).map(|h| h(&SuggestContext(ctx))));
+        ran.unwrap_or_else(|| panic!("the server asked for suggestion hook {n}, which this mod never registered"))
+    }
+}
+
 pub mod prelude {
+    pub use super::commands::{Arg, CommandError, CommandEvent, SuggestContext, argument, literal};
     pub use super::events::Verdict;
     pub use super::events_ii::UseVerdict;
     pub use super::hud::{Anchor, ModHud};
@@ -2075,6 +2773,12 @@ impl Registrar {
     /// Starts a HUD element, `<mod id>:<name>`: a bar, a line of text or an icon, placed on the screen.
     pub fn hud(&mut self, name: &str) -> hud::HudBuilder {
         hud::HudBuilder { inner: host::HudBuilder::new(name) }
+    }
+
+    /// Starts a command, `/<name>` (api.md 9d): its permission is `<mod id>.command.<name>` (ops only unless
+    /// `.everyone()`); if vanilla or an earlier mod has the name, it's also `/<mod id>:<name>`.
+    pub fn command(&mut self, name: &str) -> commands::CommandBuilder {
+        commands::CommandBuilder::new(name)
     }
 
     /// Starts a key binding, `<mod id>:<name>`, with hooks for when a player presses and releases it.
@@ -2757,6 +3461,12 @@ macro_rules! export {
             }
             fn call_player_respawned(hook: u32, ev: &$crate::bindings::weld::api::hooks::PlayerEvent) {
                 $crate::events_ii::__call_player(true, hook, ev)
+            }
+            fn call_command(hook: u32, cmd: &$crate::bindings::weld::api::hooks::CommandEvent) -> ::std::result::Result<i32, ::std::string::String> {
+                $crate::commands::__call_command(hook, cmd)
+            }
+            fn call_suggest(hook: u32, ctx: &$crate::bindings::weld::api::hooks::SuggestContext) -> ::std::vec::Vec<::std::string::String> {
+                $crate::commands::__call_suggest(hook, ctx)
             }
         }
         $crate::bindings::__export_world!(__WeldMod with_types_in $crate::bindings);

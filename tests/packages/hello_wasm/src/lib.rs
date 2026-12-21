@@ -216,6 +216,27 @@ pub fn register(reg: &mut Registrar) {
     reg.on_player_left(|ev| {
         ev.world().drop_items(ev.pos(), [("minecraft:glowstone_dust", 1)]);
     });
+
+    // Step 9d: `/hello [name]` (the name may be left out; completions from code) and `/hello block <pos>`.
+    reg.command("hello")
+        .everyone()
+        .then(
+            argument("name", Arg::word())
+                .optional()
+                .suggest_with(|s| vec!["world".to_owned(), s.player_name()])
+                .executes(|cmd| {
+                    let name = cmd.opt_string("name")?.unwrap_or_else(|| "world".to_owned());
+                    cmd.reply(&format!("Hello, {name}!"));
+                    Ok(1)
+                }),
+        )
+        .then(literal("block").then(argument("at", Arg::pos()).executes(|cmd| {
+            let at = cmd.pos("at")?;
+            let block = cmd.source_world().block_at(at).block();
+            cmd.reply(&format!("{} {} {} is {block}.", at.x, at.y, at.z));
+            Ok(1)
+        })))
+        .register();
 }
 
 fn is_lit(state: &State) -> bool {

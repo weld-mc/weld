@@ -3,7 +3,7 @@
 // Versions (wasm.md §1): additions go in a patch version while on 0.1 (a mod built for 0.1.0 runs on a
 // 0.1.1 server); the server reads a mod's version from its imports. Builders and contexts are resources,
 // not records, so they can grow without breaking older mods.
-package weld:api@0.1.15;
+package weld:api@0.1.16;
 
 /// Declared drops (`loot_model.rs`): a mod's `Loot` as a flat list of nodes. Children come before their
 /// parent, the root is last, and a node only points back (the server refuses a list that doesn't). Added in
@@ -458,6 +458,74 @@ interface hooks {
         tell: func(player-id: string, message: string);
     }
 
+    /// A player named in a command (`profiles` arguments, 0.1.16); the id is known when they're online.
+    record profile { name: string, id: option<string> }
+
+    /// A block test from a command (`block_test` arguments, 0.1.16).
+    resource block-test {
+        /// Whether the block at `pos` passes (its state, and its block entity's data if the test names any).
+        matches: func(w: borrow<%world>, pos: pos) -> bool;
+        matches-state: func(state: borrow<block-state>) -> bool;
+    }
+
+    /// An item test from a command (`item_test` arguments, 0.1.16).
+    resource item-test {
+        matches: func(item: borrow<held-item>) -> bool;
+    }
+
+    /// What a command's executor gets (0.1.16): who ran it, where, its arguments by name, and replies (sent
+    /// when it returns). Every world is idle, so changes apply at once (loaded chunks only). A getter's `err`
+    /// is a red reply (the command has no such argument, or it's another kind: a mod bug); `ok(none)` is an
+    /// optional argument left out.
+    resource command-event {
+        /// The player who ran it, or as whom (`/execute as`); none for the console or a non-player entity.
+        player-id: func() -> option<string>;
+        player-name: func() -> option<string>;
+        /// The world it runs in, and its dimension.
+        source-world: func() -> %world;
+        dimension: func() -> string;
+        /// Where it runs (the block), as `~ ~ ~` means.
+        source-pos: func() -> pos;
+        /// A world by its dimension ("minecraft:overworld").
+        %world: func(dimension: string) -> option<%world>;
+        online-players: func() -> list<online-player>;
+        tell: func(player-id: string, message: string);
+        reply: func(text: string);
+        /// Replies, and tells the other ops (vanilla's "[Name: ...]").
+        reply-admins: func(text: string);
+        /// Whether an argument was given.
+        has: func(name: string) -> bool;
+        get-bool: func(name: string) -> result<option<bool>, string>;
+        get-int: func(name: string) -> result<option<s32>, string>;
+        get-long: func(name: string) -> result<option<s64>, string>;
+        get-float: func(name: string) -> result<option<f32>, string>;
+        get-double: func(name: string) -> result<option<f64>, string>;
+        get-string: func(name: string) -> result<option<string>, string>;
+        get-range: func(name: string) -> result<option<tuple<option<s32>, option<s32>>>, string>;
+        get-pos: func(name: string) -> result<option<pos>, string>;
+        get-vec3: func(name: string) -> result<option<tuple<f64, f64, f64>>, string>;
+        get-vec2: func(name: string) -> result<option<tuple<f64, f64>>, string>;
+        get-rotation: func(name: string) -> result<option<tuple<f32, f32>>, string>;
+        get-players: func(name: string) -> result<option<list<online-player>>, string>;
+        get-entities: func(name: string) -> result<option<list<entity-info>>, string>;
+        get-profiles: func(name: string) -> result<option<list<profile>>, string>;
+        get-names: func(name: string) -> result<option<list<string>>, string>;
+        get-block-state: func(name: string) -> result<option<block-state>, string>;
+        get-block-test: func(name: string) -> result<option<block-test>, string>;
+        get-item: func(name: string) -> result<option<held-item>, string>;
+        get-item-test: func(name: string) -> result<option<item-test>, string>;
+    }
+
+    /// What a suggestion hook gets (0.1.16): who's asking and what's typed.
+    resource suggest-context {
+        player-id: func() -> string;
+        player-name: func() -> string;
+        /// The whole command typed so far, without the `/`.
+        input: func() -> string;
+        /// What's typed of this argument so far.
+        typed: func() -> string;
+    }
+
     /// What `on-drops` gets: one of the mod's blocks is broken.
     resource drops-context {
         /// An empty hand when no player broke it.
@@ -574,6 +642,28 @@ interface registrar {
         register: func() -> u32;
     }
 
+    /// An argument's kind by name (api.md 9d: "int", "word", "player", "block_state", ...) and its bounds:
+    /// a number's minimum and maximum, `time`'s minimum in ticks (0.1.16).
+    record arg-spec { kind: string, min: option<f64>, max: option<f64> }
+    /// A command node: a fixed word, or an argument and its kind.
+    variant node-kind { literal(string), argument(tuple<string, arg-spec>) }
+
+    /// A command being built (0.1.16): nodes are numbered as added, 0 is the command itself. Hooks are the
+    /// mod's numbers, run through `call-command` and `call-suggest`. Finish with `register`.
+    resource command-builder {
+        constructor(name: string);
+        /// Allowed for everyone unless a group denies it (else ops, and groups given it).
+        everyone: func();
+        alias: func(name: string);
+        node: func(parent: u32, kind: node-kind) -> u32;
+        executes: func(node: u32, hook: u32);
+        needs-permission: func(node: u32);
+        optional: func(node: u32);
+        suggest: func(node: u32, words: list<string>);
+        suggest-with: func(node: u32, hook: u32);
+        register: func();
+    }
+
     /// A key being built (0.1.10); finish with `register`. Its hooks are the mod's numbers, run through
     /// `call-key`.
     resource key-builder {
@@ -660,6 +750,7 @@ world weld-mod {
     use hooks.{use-context, drops-context, placed-context, neighbor-context, tick-context, used, drops};
     use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event, menu-context, key-context, message-context};
     use hooks.{damage-event, hurt-event, server-event, use-event, use-verdict, chat-event, player-event};
+    use hooks.{command-event, suggest-context};
     use registrar.{other-block};
 
     /// Runs once, in the registration window.
@@ -705,4 +796,9 @@ world weld-mod {
     export call-chat: func(hook: u32, ev: borrow<chat-event>) -> verdict;
     export call-player-tick: func(hook: u32, ev: borrow<player-event>);
     export call-player-respawned: func(hook: u32, ev: borrow<player-event>);
+    /// A command's executor (0.1.16): its result (what `/execute store` sees), or its red reply. A trap is the
+    /// mod's failure.
+    export call-command: func(hook: u32, cmd: borrow<command-event>) -> result<s32, string>;
+    /// A suggestion hook (0.1.16): every candidate (the server keeps those matching what's typed).
+    export call-suggest: func(hook: u32, ctx: borrow<suggest-context>) -> list<string>;
 }

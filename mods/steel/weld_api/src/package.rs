@@ -55,6 +55,11 @@ wasmtime::component::bindgen!({
         "weld:api/hooks.use-event": UseEventCall,
         "weld:api/hooks.chat-event": ChatCall,
         "weld:api/hooks.player-event": PlayerCall,
+        "weld:api/registrar.command-builder": CommandWire,
+        "weld:api/hooks.command-event": CommandCall,
+        "weld:api/hooks.suggest-context": super::commands::SuggestContext,
+        "weld:api/hooks.block-test": super::commands::BlockTest,
+        "weld:api/hooks.item-test": super::commands::ItemTest,
     },
 });
 
@@ -67,7 +72,7 @@ use weld::api::log::Level;
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 15;
+pub const API_PATCH: u32 = 16;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -415,6 +420,8 @@ enum Op {
     ClientMessage(String, u32),
     /// A saved data key (0.1.15).
     Data(super::saved::Scope, String),
+    /// A command (0.1.16).
+    Command(CommandWire),
 }
 
 /// A HUD element being built by a package (the `hud-builder` resource), replayed onto `Registrar::hud`.
@@ -442,6 +449,32 @@ pub struct KeySpec {
     on_released: Option<u32>,
     /// Every how many ticks, and the hook (0.1.11).
     on_held: Option<(u32, u32)>,
+}
+
+/// A command being built by a package (the `command-builder` resource, 0.1.16), replayed onto
+/// `Registrar::command`: its nodes in order, 0 the command itself, each pointing at its parent.
+#[derive(Debug, Clone, Default)]
+pub struct CommandWire {
+    name: String,
+    everyone: bool,
+    aliases: Vec<String>,
+    nodes: Vec<WireNode>,
+    /// Mistakes met while building (a node under one that doesn't exist).
+    errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct WireNode {
+    parent: usize,
+    /// A literal's word, or an argument's name.
+    name: String,
+    /// An argument's kind and bounds; `None` for a literal.
+    arg: Option<(String, Option<f64>, Option<f64>)>,
+    executes: Option<u32>,
+    needs_permission: bool,
+    optional: bool,
+    suggest: Vec<String>,
+    suggest_with: Option<u32>,
 }
 
 /// A mod screen being built by a package (the `menu-builder` resource): its calls, replayed onto
@@ -928,6 +961,133 @@ impl weld::api::registrar::HostKeyBuilder for State {
         self.table.delete(r)?;
         Ok(())
     }
+}
+
+impl State {
+    fn command_node(&mut self, r: &Resource<CommandWire>, node: u32, f: impl FnOnce(&mut WireNode)) {
+        if let Ok(c) = self.table.get_mut(r) {
+            match c.nodes.get_mut(node as usize) {
+                Some(n) => f(n),
+                None => c.errors.push(format!("node {node} doesn't exist")),
+            }
+        }
+    }
+}
+
+impl weld::api::registrar::HostCommandBuilder for State {
+    fn new(&mut self, name: String) -> Resource<CommandWire> {
+        let root = WireNode { name: name.clone(), ..WireNode::default() };
+        self.table.push(CommandWire { name, nodes: vec![root], ..CommandWire::default() }).expect("the resource table has room")
+    }
+    fn everyone(&mut self, r: Resource<CommandWire>) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.everyone = true;
+        }
+    }
+    fn alias(&mut self, r: Resource<CommandWire>, name: String) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.aliases.push(name);
+        }
+    }
+    fn node(&mut self, r: Resource<CommandWire>, parent: u32, kind: weld::api::registrar::NodeKind) -> u32 {
+        use weld::api::registrar::NodeKind as K;
+        let Ok(c) = self.table.get_mut(&r) else { return 0 };
+        if parent as usize >= c.nodes.len() {
+            c.errors.push(format!("a node's parent {parent} doesn't exist"));
+        }
+        let node = match kind {
+            K::Literal(name) => WireNode { parent: parent as usize, name, ..WireNode::default() },
+            K::Argument((name, spec)) => WireNode { parent: parent as usize, name, arg: Some((spec.kind, spec.min, spec.max)), ..WireNode::default() },
+        };
+        c.nodes.push(node);
+        u32::try_from(c.nodes.len() - 1).unwrap_or(u32::MAX)
+    }
+    fn executes(&mut self, r: Resource<CommandWire>, node: u32, hook: u32) {
+        self.command_node(&r, node, |n| n.executes = Some(hook));
+    }
+    fn needs_permission(&mut self, r: Resource<CommandWire>, node: u32) {
+        self.command_node(&r, node, |n| n.needs_permission = true);
+    }
+    fn optional(&mut self, r: Resource<CommandWire>, node: u32) {
+        self.command_node(&r, node, |n| n.optional = true);
+    }
+    fn suggest(&mut self, r: Resource<CommandWire>, node: u32, list: Vec<String>) {
+        self.command_node(&r, node, |n| n.suggest.extend(list));
+    }
+    fn suggest_with(&mut self, r: Resource<CommandWire>, node: u32, hook: u32) {
+        self.command_node(&r, node, |n| n.suggest_with = Some(hook));
+    }
+    fn register(&mut self, r: Resource<CommandWire>) {
+        let spec = self.table.get(&r).cloned().unwrap_or_default();
+        self.ops.push(Op::Command(spec));
+    }
+    fn drop(&mut self, r: Resource<CommandWire>) -> wasmtime::Result<()> {
+        self.table.delete(r)?;
+        Ok(())
+    }
+}
+
+/// Builds a package's command with the woven builder: its nodes as a tree, each argument's kind by name.
+fn replay_command(reg: &mut Registrar<'_>, wire: CommandWire) {
+    use super::commands::{ArgKind, NodeKind, NodeSpec};
+    use super::hooks::Hook;
+    let mut errors = wire.errors;
+    let mut specs: Vec<Option<NodeSpec>> = wire
+        .nodes
+        .iter()
+        .map(|n| {
+            let kind = match &n.arg {
+                None => NodeKind::Literal(n.name.clone()),
+                Some((kind, min, max)) => match ArgKind::from_wire(kind, *min, *max) {
+                    Some(k) => NodeKind::Argument(n.name.clone(), k),
+                    None => {
+                        errors.push(format!("argument `{}`: \"{kind}\" is not an argument kind", n.name));
+                        NodeKind::Argument(n.name.clone(), ArgKind::Word)
+                    }
+                },
+            };
+            Some(NodeSpec {
+                kind,
+                executes: n.executes.map(Hook::Wasm),
+                needs_permission: n.needs_permission,
+                optional: n.optional,
+                suggest: n.suggest.clone(),
+                suggest_with: n.suggest_with.map(Hook::Wasm),
+                children: Vec::new(),
+            })
+        })
+        .collect();
+    // Children come after their parent: attach from the last node back.
+    for i in (1..wire.nodes.len()).rev() {
+        let parent = wire.nodes[i].parent;
+        if parent >= i {
+            errors.push(format!("node {i}'s parent {parent} isn't added before it"));
+            continue;
+        }
+        if let Some(child) = specs[i].take()
+            && let Some(p) = specs[parent].as_mut()
+        {
+            p.children.insert(0, child);
+        }
+    }
+    if !errors.is_empty() {
+        for e in errors {
+            reg.error(format_args!("command \"{}\": {e}", wire.name));
+        }
+        return;
+    }
+    let Some(root) = specs[0].take() else { return };
+    let mut b = reg.command(&wire.name).root_children(root.children);
+    if wire.everyone {
+        b = b.everyone();
+    }
+    for a in &wire.aliases {
+        b = b.alias(a);
+    }
+    if let Some(h) = root.executes {
+        b = b.executes_hook(h);
+    }
+    b.register();
 }
 
 /// Builds a package's HUD element with the woven builder.
@@ -2824,6 +2984,209 @@ pub(crate) fn call_entity_hurt(live: Option<&mut Live>, n: u32, ev: &super::even
     Ok(())
 }
 
+/// What a WebAssembly command executor is lent (api.md 9d): a copy of the source and the arguments, resolved
+/// before the call; replies are sent after it.
+pub struct CommandCall {
+    owner: &'static str,
+    player: Option<(String, String)>,
+    world: Arc<crate::world::World>,
+    server: Arc<crate::server::Server>,
+    pos: super::hooks::Pos,
+    args: super::commands::CommandArgs,
+    replies: Vec<super::commands::Reply>,
+}
+
+/// A WebAssembly mod's command executor number `n`: its result, or its red reply (`Ok(Err)`); a trap is `Err`.
+pub(crate) fn call_command(live: Option<&mut Live>, n: u32, ev: &super::commands::CommandEvent<'_>) -> Result<Result<i32, super::commands::CommandError>, String> {
+    let call = CommandCall {
+        owner: ev.owner,
+        player: ev.player_id().zip(ev.player_name()),
+        world: Arc::clone(ev.source.world()),
+        server: Arc::clone(ev.source.server()),
+        pos: ev.source_pos(),
+        args: ev.args.clone(),
+        replies: Vec::new(),
+    };
+    let ((result,), call): ((Result<i32, String>,), CommandCall) = call_hook(live, "call-command", call, |c| (n, c))?;
+    ev.add_replies(call.replies);
+    Ok(result.map_err(super::commands::CommandError))
+}
+
+/// A WebAssembly mod's suggestion hook number `n`.
+pub(crate) fn call_suggest(live: Option<&mut Live>, n: u32, ctx: &super::commands::SuggestContext) -> Result<Vec<String>, String> {
+    let ((list,), _): ((Vec<String>,), super::commands::SuggestContext) = call_hook(live, "call-suggest", ctx.clone(), |c| (n, c))?;
+    Ok(list)
+}
+
+/// A getter's answer as WIT has it.
+fn got<T>(r: Result<Option<T>, super::commands::CommandError>) -> Result<Option<T>, String> {
+    r.map_err(|e| e.0)
+}
+
+const GONE: &str = "the command's context is gone";
+
+impl weld::api::hooks::HostCommandEvent for State {
+    fn player_id(&mut self, r: Resource<CommandCall>) -> Option<String> {
+        self.lent(&r).and_then(|c| c.player.as_ref().map(|p| p.0.clone()))
+    }
+    fn player_name(&mut self, r: Resource<CommandCall>) -> Option<String> {
+        self.lent(&r).and_then(|c| c.player.as_ref().map(|p| p.1.clone()))
+    }
+    fn source_world(&mut self, r: Resource<CommandCall>) -> Resource<WorldCall> {
+        let world = self.lent(&r).map(|c| WorldCall::event(&c.world, c.owner));
+        self.lend(world.unwrap_or(WorldCall(None)))
+    }
+    fn dimension(&mut self, r: Resource<CommandCall>) -> String {
+        self.lent(&r).map(|c| c.world.key.to_string()).unwrap_or_default()
+    }
+    fn source_pos(&mut self, r: Resource<CommandCall>) -> weld::api::hooks::Pos {
+        hook_wire::pos(self.lent(&r).map_or(super::hooks::Pos { x: 0, y: 0, z: 0 }, |c| c.pos))
+    }
+    fn world(&mut self, r: Resource<CommandCall>, dimension: String) -> Option<Resource<WorldCall>> {
+        let world = self.lent(&r).and_then(|c| {
+            let key: steel_utils::Identifier = dimension.parse().ok()?;
+            c.server.worlds.get(&key).map(|w| WorldCall::event(w, c.owner))
+        })?;
+        Some(self.lend(world))
+    }
+    fn online_players(&mut self, r: Resource<CommandCall>) -> Vec<weld::api::hooks::OnlinePlayer> {
+        let Some(c) = self.lent(&r) else { return Vec::new() };
+        c.server.get_players().iter().map(|p| online_wire(super::commands::online(p))).collect()
+    }
+    fn tell(&mut self, r: Resource<CommandCall>, player_id: String, message: String) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.replies.push(super::commands::Reply::Tell(player_id, message));
+        }
+    }
+    fn reply(&mut self, r: Resource<CommandCall>, text: String) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.replies.push(super::commands::Reply::Sender(text, false));
+        }
+    }
+    fn reply_admins(&mut self, r: Resource<CommandCall>, text: String) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.replies.push(super::commands::Reply::Sender(text, true));
+        }
+    }
+    fn has(&mut self, r: Resource<CommandCall>, name: String) -> bool {
+        self.lent(&r).is_some_and(|c| c.args.has(&name))
+    }
+    fn get_bool(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<bool>, String> {
+        self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_bool(&name)))
+    }
+    fn get_int(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<i32>, String> {
+        self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_int(&name)))
+    }
+    fn get_long(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<i64>, String> {
+        self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_long(&name)))
+    }
+    fn get_float(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<f32>, String> {
+        self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_float(&name)))
+    }
+    fn get_double(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<f64>, String> {
+        self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_double(&name)))
+    }
+    fn get_string(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<String>, String> {
+        self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_string(&name)))
+    }
+    fn get_range(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<(Option<i32>, Option<i32>)>, String> {
+        self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_range(&name)))
+    }
+    fn get_pos(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<weld::api::hooks::Pos>, String> {
+        self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_pos(&name)).map(|p| p.map(hook_wire::pos)))
+    }
+    fn get_vec3(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<(f64, f64, f64)>, String> {
+        self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_vec3(&name)))
+    }
+    fn get_vec2(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<(f64, f64)>, String> {
+        self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_vec2(&name)))
+    }
+    fn get_rotation(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<(f32, f32)>, String> {
+        self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_rotation(&name)))
+    }
+    fn get_players(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<Vec<weld::api::hooks::OnlinePlayer>>, String> {
+        self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_players(&name)).map(|v| v.map(|v| v.into_iter().map(online_wire).collect())))
+    }
+    fn get_entities(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<Vec<weld::api::hooks::EntityInfo>>, String> {
+        self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_entities(&name)).map(|v| v.map(|v| v.into_iter().map(entity_info).collect())))
+    }
+    fn get_profiles(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<Vec<weld::api::hooks::Profile>>, String> {
+        self.lent(&r).map_or(Err(GONE.to_owned()), |c| {
+            got(c.args.opt_profiles(&name)).map(|v| v.map(|v| v.into_iter().map(|p| weld::api::hooks::Profile { name: p.name, id: p.id }).collect()))
+        })
+    }
+    fn get_names(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<Vec<String>>, String> {
+        self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_names(&name)))
+    }
+    fn get_block_state(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<Resource<BlockView>>, String> {
+        let v = self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_block_state(&name)))?;
+        Ok(v.map(|s| self.lend(s)))
+    }
+    fn get_block_test(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<Resource<super::commands::BlockTest>>, String> {
+        let v = self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_block_test(&name)))?;
+        Ok(v.map(|t| self.lend(t)))
+    }
+    fn get_item(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<Resource<Held>>, String> {
+        let v = self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_item(&name)))?;
+        Ok(v.map(|h| self.lend(h)))
+    }
+    fn get_item_test(&mut self, r: Resource<CommandCall>, name: String) -> Result<Option<Resource<super::commands::ItemTest>>, String> {
+        let v = self.lent(&r).map_or(Err(GONE.to_owned()), |c| got(c.args.opt_item_test(&name)))?;
+        Ok(v.map(|t| self.lend(t)))
+    }
+    fn drop(&mut self, _r: Resource<CommandCall>) -> wasmtime::Result<()> {
+        Ok(())
+    }
+}
+
+fn online_wire(p: super::events_ii::OnlinePlayer) -> weld::api::hooks::OnlinePlayer {
+    weld::api::hooks::OnlinePlayer { name: p.name, id: p.id, dimension: p.dimension, pos: hook_wire::pos(p.pos) }
+}
+
+impl weld::api::hooks::HostSuggestContext for State {
+    fn player_id(&mut self, r: Resource<super::commands::SuggestContext>) -> String {
+        self.lent(&r).map(super::commands::SuggestContext::player_id).unwrap_or_default()
+    }
+    fn player_name(&mut self, r: Resource<super::commands::SuggestContext>) -> String {
+        self.lent(&r).map(super::commands::SuggestContext::player_name).unwrap_or_default()
+    }
+    fn input(&mut self, r: Resource<super::commands::SuggestContext>) -> String {
+        self.lent(&r).map(super::commands::SuggestContext::input).unwrap_or_default()
+    }
+    fn typed(&mut self, r: Resource<super::commands::SuggestContext>) -> String {
+        self.lent(&r).map(super::commands::SuggestContext::typed).unwrap_or_default()
+    }
+    fn drop(&mut self, _r: Resource<super::commands::SuggestContext>) -> wasmtime::Result<()> {
+        Ok(())
+    }
+}
+
+impl weld::api::hooks::HostBlockTest for State {
+    fn matches(&mut self, r: Resource<super::commands::BlockTest>, w: Resource<WorldCall>, pos: weld::api::hooks::Pos) -> bool {
+        let Some(test) = self.lent(&r).cloned() else { return false };
+        self.lent(&w).and_then(WorldCall::view).is_some_and(|world| test.matches(&world, hook_wire::from_pos(pos)))
+    }
+    fn matches_state(&mut self, r: Resource<super::commands::BlockTest>, state: Resource<BlockView>) -> bool {
+        let Some(test) = self.lent(&r).cloned() else { return false };
+        self.lent(&state).is_some_and(|s| test.matches_state(*s))
+    }
+    fn drop(&mut self, r: Resource<super::commands::BlockTest>) -> wasmtime::Result<()> {
+        self.table.delete(r)?;
+        Ok(())
+    }
+}
+
+impl weld::api::hooks::HostItemTest for State {
+    fn matches(&mut self, r: Resource<super::commands::ItemTest>, item: Resource<Held>) -> bool {
+        let Some(test) = self.lent(&r).cloned() else { return false };
+        self.lent(&item).is_some_and(|h| test.matches(h))
+    }
+    fn drop(&mut self, r: Resource<super::commands::ItemTest>) -> wasmtime::Result<()> {
+        self.table.delete(r)?;
+        Ok(())
+    }
+}
+
 /// A WebAssembly mod's server event handler number `n`: `which` is 0 tick, 1 started, 2 stopping.
 pub(crate) fn call_server_event(live: Option<&mut Live>, n: u32, ev: &super::events_ii::ServerEvent<'_>, which: u8) -> Result<(), String> {
     let call = ServerCall { server: Arc::clone(ev.server), owner: ev.owner, tick: ev.tick, tells: Vec::new() };
@@ -3061,6 +3424,7 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             Op::Menu(spec) => replay_menu(reg, spec),
             Op::Hud(spec) => replay_hud(reg, spec),
             Op::Key(spec) => replay_key(reg, spec),
+            Op::Command(spec) => replay_command(reg, spec),
             Op::ClientMessage(channel, n) => super::messages::register(reg, &channel, super::hooks::Hook::Wasm(n)),
             Op::Data(scope, key) => {
                 reg.declare_data(&key, scope);
@@ -3400,7 +3764,7 @@ mod tests {
         assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.15"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.16"));
         // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
         let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
         assert_eq!(reg.out.drops[0].loot, glow);
@@ -3437,6 +3801,33 @@ mod tests {
         assert!(error(&[("mod.toml", bad_source.as_bytes()), ("mod.wasm", b""), ("client.wasm", empty_module)]).contains("https://"));
         let with_client_ok = format!("{toml}[client]\ncrate = \"client\"\nsource = \"https://x\"\n");
         assert!(error(&[("mod.toml", with_client_ok.as_bytes()), ("mod.wasm", b""), ("client.wasm", empty_module)]).contains("exactly one"));
+    }
+
+    #[test]
+    fn a_packages_command_runs_in_its_instance_with_its_suggestions() {
+        use crate::mods::weld_api::commands::tests::{PLAIN, Test, notes};
+
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let commands = std::mem::take(&mut reg.commands);
+        assert_eq!(commands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["hello"]);
+        let t = Test::new("wasm_command", commands, &[]).unwrap();
+        let ann = t.join(PLAIN, "Ann");
+        t.run(&t.player(&ann), "hello").unwrap();
+        t.run(&t.player(&ann), "hello Bob").unwrap();
+        t.run(&t.console(), "hello block 0 64 0").unwrap();
+        let said = notes();
+        assert_eq!(said[..2], ["Hello, world!", "Hello, Bob!"]);
+        assert!(said[2].starts_with("0 64 0 is minecraft:"), "{said:?}");
+        let mut offered = t.suggestions(&t.player(&ann), "hello ");
+        offered.sort();
+        assert_eq!(offered, ["Ann", "block", "world"]);
+        assert!(t.run(&t.console(), "hello block 0 64").is_err(), "a bad position is SteelMC's own reply");
     }
 
     #[test]

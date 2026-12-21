@@ -758,3 +758,49 @@ hook = "break_effect_viewer"
 file = "steel-core/src/player/game_mode/block_breaking.rs"
 visibility = "crate"
 target = "BlockBreakingManager::destroy_block"
+
+# ---- Step 9d's commands (src/commands.rs, design api.md 9d) ----
+
+# The internal registration (`CommandRegistration`, the dispatcher builder): the public API's suggestions don't
+# see who asks, and its types can't take a mod's tree as built.
+[[widen]]
+file = "steel-core/src/command/mod.rs"
+visibility = "crate"
+target = "registration"
+
+# (Before the `arg` hook: it wraps the body.) The `arg` hook's error, and warnings about names a mod lost.
+[[inject]]
+file = "steel-core/src/command/builtins/mod.rs"
+target = "create_registered_dispatcher"
+at = "tail"
+hook = "mod_commands_built"
+
+# Mods' commands go in with the extension commands, after the built-ins (vanilla keeps its names).
+[[inject]]
+file = "steel-core/src/command/builtins/mod.rs"
+target = "create_registered_dispatcher"
+at = "arg"
+call = "extend"
+arg = 0
+count = 1
+hook = "add_mod_commands"
+
+# An `int_range` argument's bounds.
+[[widen]]
+file = "steel-core/src/command/execution/score.rs"
+visibility = "crate"
+target = "IntRange::minimum"
+[[widen]]
+file = "steel-core/src/command/execution/score.rs"
+visibility = "crate"
+target = "IntRange::maximum"
+
+# Tests (commands.rs): players online and the dispatcher, as SteelMC's own server tests reach them.
+[[widen]]
+file = "steel-core/src/server/mod.rs"
+visibility = "crate"
+target = "Server::online_players"
+[[widen]]
+file = "steel-core/src/server/mod.rs"
+visibility = "crate"
+target = "Server::command_dispatcher"

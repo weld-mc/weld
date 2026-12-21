@@ -745,6 +745,36 @@ struct Spent {
     over_tick: u64,
     over_in_a_row: u32,
     last_warning: Option<Instant>,
+    /// Suggestion hooks' time in `suggest_tick` (api.md 9d: a total of its own, checked before each call).
+    suggest_tick: u64,
+    suggest_time: Duration,
+    /// The last per-call warning (commands, suggestions): at most once a minute.
+    last_call_warning: Option<Instant>,
+}
+
+/// How a call's time counts (api.md 9d).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Timing {
+    /// Toward the mod's per-tick total (every hook but these two).
+    PerTick,
+    /// On its own: over `tick_limit_ms` a failure, over `tick_budget_ms` a warning (a command's executor:
+    /// `/execute as @e run` calls it once per entity in one tick).
+    PerCall,
+    /// A suggestion hook: skipped while the tick's suggestions are over the budget, its answer dropped when this
+    /// call went over it; only `tick_limit_ms` (the package's deadline) is a failure.
+    Suggest,
+}
+
+/// What a command's executor run came to (`ModRef::enter_command`).
+pub(crate) enum CommandRun<R> {
+    /// It ran: its value and its changes.
+    Ran(R, super::writes::Writes),
+    /// It queued more changes than one call may: none are applied, the mod stays on.
+    TooManyChanges(usize),
+    /// It didn't run: inside another hook, or the mod is switched off (`is_off` tells which).
+    NotRun,
+    /// It failed (a trap, a panic, over the limit): the failure is handled.
+    Failed,
 }
 
 /// The time limits for a mod's hooks (design §6). The clock counts a busy machine's pauses too, so one slow
@@ -771,6 +801,40 @@ impl Limits {
 }
 
 impl Spent {
+    /// A per-call check (commands, suggestions): `Some(why)` over the limit; a warning over the budget.
+    fn per_call(&mut self, id: &str, hook: &str, took: Duration, limits: Limits) -> Option<String> {
+        if took > limits.limit {
+            return Some(format!(
+                "one call took {} ms, over the limit of {} ms (tick_limit_ms)",
+                took.as_millis(),
+                limits.limit.as_millis()
+            ));
+        }
+        if took > limits.budget && self.last_call_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            self.last_call_warning = Some(Instant::now());
+            log::warn!(
+                "[Weld API] mod `{id}`: one `{hook}` call took {} ms, over its budget of {} ms (tick_budget_ms). \
+                 Not a failure; this warning repeats at most once a minute.",
+                took.as_millis(),
+                limits.budget.as_millis()
+            );
+        }
+        None
+    }
+
+    /// Whether this tick's suggestion calls are over the budget already (the next one is skipped).
+    fn suggestions_spent(&self, tick: u64, limits: Limits) -> bool {
+        self.suggest_tick == tick && self.suggest_time > limits.budget
+    }
+
+    fn add_suggestion(&mut self, tick: u64, took: Duration) {
+        if self.suggest_tick != tick {
+            self.suggest_tick = tick;
+            self.suggest_time = Duration::ZERO;
+        }
+        self.suggest_time += took;
+    }
+
     /// What's left of the limit in this tick: a WebAssembly call's deadline, so a stuck mod is stopped where it
     /// is (a native one can only be judged after it returns).
     fn left(&self, tick: u64, limits: Limits) -> Duration {
@@ -986,6 +1050,57 @@ impl ModRef {
         limits: Limits,
         f: impl FnOnce(Option<&mut super::package::Live>) -> Result<R, String>,
     ) -> Option<R> {
+        self.enter_timed(hook, limits, Timing::PerTick, f)
+    }
+
+    /// A command's executor (api.md 9d): timed on its own, and too many changes are its answer rather than a
+    /// failure. The value is the hook's own (`Ok(Err)` is the command's red reply, not a failure).
+    pub(crate) fn enter_command<R>(
+        &self,
+        hook: &str,
+        limits: Limits,
+        f: impl FnOnce(Option<&mut super::package::Live>) -> Result<R, String>,
+    ) -> CommandRun<R> {
+        if INSIDE_MOD.with(Cell::get) || self.is_off() {
+            return CommandRun::NotRun;
+        }
+        super::writes::open(super::writes::MAX_WRITES);
+        let result = self.enter_timed(hook, limits, Timing::PerCall, f);
+        let writes = super::writes::close();
+        match (result, writes) {
+            (Some(value), Ok(writes)) => CommandRun::Ran(value, writes),
+            (Some(_), Err(_)) => CommandRun::TooManyChanges(super::writes::MAX_WRITES),
+            (None, _) if self.is_off() => CommandRun::Failed,
+            (None, _) => CommandRun::NotRun,
+        }
+    }
+
+    /// A suggestion hook (api.md 9d): `None` when it didn't run (inside a hook, switched off, this tick's
+    /// suggestions over the budget), failed, or took too long for its answer to count. It changes nothing.
+    pub(crate) fn enter_suggest<R>(
+        &self,
+        hook: &str,
+        limits: Limits,
+        f: impl FnOnce(Option<&mut super::package::Live>) -> Result<R, String>,
+    ) -> Option<R> {
+        {
+            let guarded = self.0.lock.lock();
+            if guarded.spent.suggestions_spent(TICK.load(Ordering::Relaxed), limits) {
+                return None;
+            }
+        }
+        let start = Instant::now();
+        let value = self.enter_timed(hook, limits, Timing::Suggest, f)?;
+        (start.elapsed() <= limits.budget).then_some(value)
+    }
+
+    fn enter_timed<R>(
+        &self,
+        hook: &str,
+        limits: Limits,
+        timing: Timing,
+        f: impl FnOnce(Option<&mut super::package::Live>) -> Result<R, String>,
+    ) -> Option<R> {
         if INSIDE_MOD.with(Cell::get) {
             log::warn!(
                 "[Weld API] mod `{}`: `{hook}` was reached from inside another hook, so it didn't run (the block's base behaviour did)",
@@ -1002,7 +1117,7 @@ impl ModRef {
         }
         // Timed after the lock: waiting for another call into the mod isn't the mod's time.
         let tick = TICK.load(Ordering::Relaxed);
-        let left = guarded.spent.left(tick, limits);
+        let left = if timing == Timing::PerTick { guarded.spent.left(tick, limits) } else { limits.limit };
         if let Some(live) = guarded.wasm.as_mut() {
             live.set_deadline(left);
         }
@@ -1012,7 +1127,15 @@ impl ModRef {
             let wasm = guarded.wasm.as_mut();
             catch_unwind(AssertUnwindSafe(|| f(wasm)))
         };
-        let over = guarded.spent.add(self.id(), tick, start.elapsed(), limits);
+        let took = start.elapsed();
+        let over = match timing {
+            Timing::PerTick => guarded.spent.add(self.id(), tick, took, limits),
+            Timing::PerCall => guarded.spent.per_call(self.id(), hook, took, limits),
+            Timing::Suggest => {
+                guarded.spent.add_suggestion(tick, took);
+                guarded.spent.per_call(self.id(), hook, took, limits)
+            }
+        };
         if over.is_some() || !matches!(result, Ok(Ok(_))) {
             // It failed and is switched off: its instance (if any) goes, with its memory. A trapped instance can't
             // be called again anyway.
@@ -1211,6 +1334,36 @@ mod tests {
         let mut s = Spent::default();
         assert_eq!(s.add("t", 1, 60 * MS, LIMITS), None);
         assert!(s.add("t", 1, 60 * MS, LIMITS).unwrap().contains("tick_limit_ms"), "stuck: one very long tick");
+    }
+
+    #[test]
+    fn commands_are_timed_per_call_and_suggestions_per_tick() {
+        // `/execute as @e run`: many calls in one tick, each under the limit, isn't a failure (api.md 9d)
+        let mut s = Spent::default();
+        for _ in 0..50 {
+            assert_eq!(s.per_call("t", "gems", 8 * MS, LIMITS), None);
+        }
+        assert!(s.per_call("t", "gems", 150 * MS, LIMITS).unwrap().contains("one call took 150 ms"));
+        // tab spam: once this tick's suggestion calls pass the budget, the next is skipped; a new tick starts over
+        let mut s = Spent::default();
+        s.add_suggestion(7, 6 * MS);
+        assert!(!s.suggestions_spent(7, LIMITS));
+        s.add_suggestion(7, 6 * MS);
+        assert!(s.suggestions_spent(7, LIMITS), "12 ms of suggestions in tick 7, over the 10 ms budget");
+        assert!(!s.suggestions_spent(8, LIMITS));
+    }
+
+    #[test]
+    fn a_slow_command_call_switches_the_mod_off_and_a_fast_one_doesnt() {
+        let limits = Limits { budget: Duration::from_millis(5), limit: Duration::from_millis(20), ticks: 1 };
+        let m = ModRef::of("test_command_time");
+        for _ in 0..5 {
+            assert!(matches!(m.enter_command("quick", limits, |_| Ok(std::thread::sleep(Duration::from_millis(8)))), CommandRun::Ran(..)));
+        }
+        assert!(!m.is_off(), "40 ms in one tick, but each call under the limit");
+        assert!(matches!(m.enter_command("slow", limits, |_| Ok(std::thread::sleep(Duration::from_millis(30)))), CommandRun::Failed));
+        assert!(m.is_off());
+        assert!(matches!(m.enter_command("later", limits, |_| Ok(())), CommandRun::NotRun));
     }
 
     #[test]
