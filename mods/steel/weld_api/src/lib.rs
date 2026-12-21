@@ -169,6 +169,9 @@ pub struct ClientBlock {
     pub explosion_resistance: f32,
     pub friction: f32,
     pub requires_tool: bool,
+    /// Whether it has `on_used` (format 8): the client then takes a right-click on it, as on a crafting table,
+    /// instead of predicting the held block's placement (and its sound) while the server runs the hook.
+    pub used: bool,
 }
 
 /// A modded item's name, as vanilla's: its translation key (`item.<mod>.<name>`, or `block.` for a block's
@@ -306,6 +309,7 @@ impl Registered {
             !self.menus.is_empty(),
             !self.huds.is_empty() || !self.keys.is_empty(),
             !self.code.is_empty(),
+            self.client.iter().any(|e| e.block.is_some_and(|b| b.used)),
         )
     }
 
@@ -1101,6 +1105,7 @@ impl BlockBuilder<'_, '_> {
                 explosion_resistance: block.config.explosion_resistance,
                 friction: block.config.friction,
                 requires_tool: block.config.requires_correct_tool_for_drops,
+                used: self.hooks.used.is_some(),
             }),
             light: self.light,
             components: Vec::new(),

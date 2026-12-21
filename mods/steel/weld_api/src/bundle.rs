@@ -202,13 +202,15 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
         };
         let comma = if i + 1 < registered.client.len() { "," } else { "" };
         // Format 2: a block's own settings (`ClientBlock`), as the server has them.
+        // Format 8: `used` only when true, so older formats stay as they were.
         let block = e.block.map_or_else(String::new, |b| {
             format!(
-                ", \"block\": {{ \"destroy_time\": {}, \"explosion_resistance\": {}, \"friction\": {}, \"requires_tool\": {} }}",
+                ", \"block\": {{ \"destroy_time\": {}, \"explosion_resistance\": {}, \"friction\": {}, \"requires_tool\": {}{} }}",
                 json_number(b.destroy_time),
                 json_number(b.explosion_resistance),
                 json_number(b.friction),
-                b.requires_tool
+                b.requires_tool,
+                if b.used { ", \"used\": true" } else { "" }
             )
         });
         // Format 3: an item's components beyond its copy_of's, and a block's own light.
@@ -500,6 +502,7 @@ mod tests {
                 explosion_resistance: 6.5,
                 friction: 0.6,
                 requires_tool: true,
+                used: false,
             }),
             light: None,
             components: Vec::new(),
@@ -730,6 +733,17 @@ mod tests {
         assert!(item["minecraft:damage"].is_null(), "a removed component is null");
         assert_eq!(c["entries"][0]["light"], serde_json::json!({ "base": 0, "when": [["lit", "true", 15]] }));
         assert!(c["entries"][2].get("components").is_none() && c["entries"][2].get("light").is_none());
+    }
+
+    /// Format 8: a block with `on_used` is marked, so Weld Client takes the click instead of predicting a placement.
+    #[test]
+    fn a_used_block_is_marked_and_raises_the_format() {
+        let mut r = registered();
+        let content = |r: &Registered| -> serde_json::Value { serde_json::from_slice(&read_zip(&build(r, &Patches::new(), &[]).bytes)["weld/content.json"]).unwrap() };
+        assert!(content(&r)["entries"][0]["block"].get("used").is_none(), "unmarked: as before");
+        r.client[0].block.as_mut().unwrap().used = true;
+        let c = content(&r);
+        assert_eq!((c["bundle_format"].as_u64(), c["entries"][0]["block"]["used"].as_bool()), (Some(8), Some(true)));
     }
 
     #[test]

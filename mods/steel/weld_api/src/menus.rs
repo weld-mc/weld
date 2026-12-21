@@ -622,7 +622,9 @@ pub(crate) fn build(
         let targets: Vec<Section> = r
             .to
             .iter()
-            .flat_map(|t| if t == PLAYER { player.map(|p| vec![p.main(), p.hotbar()]).unwrap_or_default() } else { vec![section(t)] })
+            // "player" as a target is its 36 slots as one range, as vanilla's chest and furnace: backward fills the
+            // hotbar first, from the right (as M6: the client does the same).
+            .flat_map(|t| if t == PLAYER { player.map(|p| vec![p.all()]).unwrap_or_default() } else { vec![section(t)] })
             .collect();
         if r.from == PLAYER {
             from_player = Some((targets, r.fill));
