@@ -3,6 +3,26 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.18 (2026-12-21): Phase 2 step 9c, saved data
+
+Design: `docs/design/api.md` 9c (with its "As built" notes for 9c-1 to 9c-3). No Weld Client change.
+- Mods **keep values across restarts**, per player (per domain), world, server (per domain), chunk and block:
+  `reg.player_data::<T>("key")` (and `world_data`, `server_data`, `chunk_data`, `block_data`) give a handle with
+  `get`, `set`, `update` and `remove`; values are serde types, stored as JSON. Changes join the hook's queue, so
+  a hook that fails or a cancelled use leaves nothing half-done.
+- Stored **beside SteelMC's files**, never inside them: `<uuid>.weld` next to each player file, `weld.bin` and
+  `weld_server.bin` in a world's `data/`, and `<world>/weld/r.<x>.<z>.weld` per region for chunks and blocks
+  (written on the five-minute autosave and at shutdown).
+- **Block data goes with its block**: dropped when the block there becomes another block.
+- **A removed mod's data is kept** for when it comes back. The removal question gets a third answer, `all`, that
+  deletes it too, and `remove_mod_data = true` in `config/weld/weld_api.toml` does that without asking; both back
+  the files up first. `weld steel world forget <saves folder> <mod>` deletes the data of a mod that left nothing
+  else, and `weld steel world check` lists each mod's data and keys no mod declares any more.
+- The save tools (`world check`, `world forget`) work from the server folder, so they see its package mods and
+  settings: before, `check` called packages removed and their chunks unloadable.
+- WebAssembly mods: WIT `weld:api@0.1.15`; `weld-mod` gains the same five handles.
+- Example Gems: your mined ruby count and the server's, told when you join; each polisher counts what it polished.
+
 ## 0.2.17 (2026-12-20): Phase 2 step 9b, events II: using, damage and death, ticks, respawn, chat, the server
 
 Design: `docs/design/api.md` 9b (with its "As built" notes for 9b-1 and 9b-2). No Weld Client change.

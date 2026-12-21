@@ -15,7 +15,8 @@
 //! weld steel world content <file>                              write the content bundle Weld Client installs
 //! ```
 //!
-//! Stop the server first: these read and write region files directly.
+//! Stop the server first: these read and write region files directly. `check` and `forget` work from the
+//! server folder (the saves folder's parent), so they see its package mods and settings.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -67,8 +68,8 @@ fn tool(args: &[String]) -> io::Result<i32> {
     };
     match args {
         [cmd, saves] if cmd == "check" => {
+            let saves = &in_server_folder(saves)?;
             init_globals();
-            let saves = Path::new(saves);
             let _lock = super::swap::lock(saves).map_err(io::Error::other)?;
             let (checked, found) = check_saves(saves)?;
             print!("{}", report(checked, &found));
@@ -79,8 +80,8 @@ fn tool(args: &[String]) -> io::Result<i32> {
             Ok(i32::from(!found.is_empty() || !removed.0.is_empty() || !removed.1.is_empty()))
         }
         [cmd, saves, id] if cmd == "forget" => {
+            let saves = &in_server_folder(saves)?;
             init_globals();
-            let saves = Path::new(saves);
             if installed()?.contains(id.as_str()) {
                 return Err(io::Error::other(format!("`{id}` is installed on this server: take it out first")));
             }
@@ -131,6 +132,17 @@ fn tool(args: &[String]) -> io::Result<i32> {
         }
         _ => Err(usage()),
     }
+}
+
+/// Works from the server folder (the saves folder's parent), as the server does, so its package mods (`mods/`)
+/// and settings (`config/`) are this server's: cargo starts the tool in the work copy. Returns the saves folder
+/// as an absolute path.
+fn in_server_folder(saves: &str) -> io::Result<PathBuf> {
+    let saves = std::path::absolute(saves)?;
+    if let Some(server) = saves.parent() {
+        std::env::set_current_dir(server)?;
+    }
+    Ok(saves)
 }
 
 /// The mods installed on this server (registration has run).
