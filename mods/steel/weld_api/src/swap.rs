@@ -294,7 +294,7 @@ fn resolved(save_root: &Path, stored: &str) -> PathBuf {
 
 /// Where an original goes in the backup: its path relative to the save root, or under `outside/` with its
 /// drive (or root) as the first folder.
-fn backup_name(save_root: &Path, path: &Path) -> String {
+pub(crate) fn backup_name(save_root: &Path, path: &Path) -> String {
     if let Ok(rel) = path.strip_prefix(save_root) {
         return slashes(rel);
     }
@@ -308,6 +308,18 @@ fn backup_name(save_root: &Path, path: &Path) -> String {
         .filter(|s| !s.is_empty())
         .collect();
     format!("outside/{}", parts.join("/"))
+}
+
+/// A new folder name in [`backups_dir`]: `<prefix>-<time>`, numbered when that's taken.
+pub(crate) fn fresh_backup(save_root: &Path, prefix: &str) -> PathBuf {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let mut backup = backups_dir(save_root).join(format!("{prefix}-{stamp}"));
+    let mut n = 1;
+    while backup.exists() {
+        n += 1;
+        backup = backups_dir(save_root).join(format!("{prefix}-{stamp}-{n}"));
+    }
+    backup
 }
 
 /// `<save root's parent>/backups`, as an absolute path (the save root is often relative, like `saves`).
@@ -333,13 +345,7 @@ pub struct Applied {
 /// Replaces the originals with their verified new files: mark, backup, swap, finish. A failure after the mark
 /// leaves it in place for the next start (§7).
 pub fn apply(save_root: &Path, converted: &[Converted], removed: &Removed, pending: &[String], retry: Duration) -> Result<Applied, String> {
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let mut backup = backups_dir(save_root).join(format!("weld-removed-{stamp}"));
-    let mut n = 1;
-    while backup.exists() {
-        n += 1;
-        backup = backups_dir(save_root).join(format!("weld-removed-{stamp}-{n}"));
-    }
+    let backup = fresh_backup(save_root, "weld-removed");
     let mut pairs = Vec::new();
     for c in converted {
         pairs.push(Pair {

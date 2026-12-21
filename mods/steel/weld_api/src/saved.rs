@@ -979,6 +979,205 @@ pub fn chunk_unloaded(world: &SteelWorld, pos: &mut steel_utils::ChunkPos) -> Op
     None
 }
 
+// ---- Offline: what the files hold, and deleting a mod's data (9c-3) ----
+//
+// For the start check (before any world loads, under the save's lock) and the world tools: nothing is in memory
+// yet, so the files are the whole truth.
+
+/// What a Weld data file holds, by where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileOf {
+    Player,
+    World,
+    Server,
+    Region,
+}
+
+/// Every Weld data file of a save: each domain's player side files, and in each world folder (a region folder's
+/// parent) `data/weld.bin`, `data/weld_server.bin` and `weld/r.*.weld`.
+pub(crate) fn data_files(root: &Path, worlds: &[PathBuf]) -> Vec<(PathBuf, FileOf)> {
+    fn weld_files(dir: &Path) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "weld"))
+            .collect();
+        found.sort();
+        found
+    }
+    let mut out = Vec::new();
+    let mut domains: Vec<PathBuf> =
+        std::fs::read_dir(root).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    domains.sort();
+    for domain in domains {
+        out.extend(weld_files(&domain.join("players").join("data")).into_iter().map(|f| (f, FileOf::Player)));
+    }
+    let mut seen = HashSet::new();
+    for world in worlds {
+        if !seen.insert(std::path::absolute(world).unwrap_or_else(|_| world.clone())) {
+            continue;
+        }
+        for (name, kind) in [(WORLD_FILE, FileOf::World), (SERVER_FILE, FileOf::Server)] {
+            let file = world.join("data").join(format!("{name}.bin"));
+            if file.is_file() {
+                out.push((file, kind));
+            }
+        }
+        out.extend(weld_files(&world.join("weld")).into_iter().map(|f| (f, FileOf::Region)));
+    }
+    out
+}
+
+/// The mod a full key belongs to (`<mod>:<key>`).
+fn owner_of(key: &str) -> &str {
+    key.split_once(':').map_or(key, |(owner, _)| owner)
+}
+
+/// Each entry of a file: its key, its scope and its size.
+fn file_entries(bytes: &[u8], kind: FileOf) -> io::Result<Vec<(String, Scope, usize)>> {
+    let scope = match kind {
+        FileOf::Player => Scope::Player,
+        FileOf::World => Scope::World,
+        FileOf::Server => Scope::Server,
+        FileOf::Region => {
+            let mut out = Vec::new();
+            for chunk in decode_region(bytes)?.into_values() {
+                out.extend(chunk.entries.into_iter().map(|(k, v)| (k, Scope::Chunk, v.len())));
+                for (_, entries) in chunk.blocks.into_values() {
+                    out.extend(entries.into_iter().map(|(k, v)| (k, Scope::Block, v.len())));
+                }
+            }
+            return Ok(out);
+        }
+    };
+    Ok(decode_file(bytes)?.into_iter().map(|(k, v)| (k, scope, v.len())).collect())
+}
+
+/// A file's bytes without the entries `drop` names: `None` when nothing goes, `Some(None)` when nothing is left.
+fn file_without(bytes: &[u8], kind: FileOf, drop: &dyn Fn(&str) -> bool) -> io::Result<Option<(usize, Option<Vec<u8>>)>> {
+    let mut gone = 0;
+    let mut keep = |entries: &mut Entries| {
+        let before = entries.len();
+        entries.retain(|k, _| !drop(k));
+        gone += before - entries.len();
+    };
+    if kind == FileOf::Region {
+        let mut chunks = decode_region(bytes)?;
+        for chunk in chunks.values_mut() {
+            keep(&mut chunk.entries);
+            for (_, entries) in chunk.blocks.values_mut() {
+                keep(entries);
+            }
+            chunk.blocks.retain(|_, (_, e)| !e.is_empty());
+        }
+        chunks.retain(|_, c| !c.is_empty());
+        if gone == 0 {
+            return Ok(None);
+        }
+        return Ok(Some((gone, (!chunks.is_empty()).then(|| encode_region(&chunks)).transpose()?)));
+    }
+    let mut entries = decode_file(bytes)?;
+    keep(&mut entries);
+    if gone == 0 {
+        return Ok(None);
+    }
+    Ok(Some((gone, (!entries.is_empty()).then(|| encode_file(&entries)).transpose()?)))
+}
+
+/// One key's use across a save.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KeyUse {
+    /// Its values' bytes.
+    pub bytes: usize,
+    /// How many places (players, worlds, chunks, blocks) hold a value.
+    pub places: usize,
+}
+
+/// What a save's Weld data files hold, per key and scope, and the files that couldn't be read.
+#[derive(Debug, Default)]
+pub(crate) struct Usage {
+    pub keys: BTreeMap<(String, Scope), KeyUse>,
+    pub unreadable: Vec<(PathBuf, String)>,
+}
+
+/// Reads every Weld data file of a save (see [`data_files`]).
+pub(crate) fn usage(root: &Path, worlds: &[PathBuf]) -> Usage {
+    let mut out = Usage::default();
+    for (file, kind) in data_files(root, worlds) {
+        match std::fs::read(&file).and_then(|b| file_entries(&b, kind)) {
+            Ok(entries) => {
+                for (key, scope, bytes) in entries {
+                    let used = out.keys.entry((key, scope)).or_default();
+                    used.bytes += bytes;
+                    used.places += 1;
+                }
+            }
+            Err(e) => out.unreadable.push((file, e.to_string())),
+        }
+    }
+    out
+}
+
+/// Whether an installed mod declared this key for this scope (registration has run).
+pub(crate) fn is_declared(key: &str, scope: Scope) -> bool {
+    lock(&DECLARED).contains_key(&(key.to_owned(), scope))
+}
+
+/// What [`forget`] did.
+#[derive(Debug, Default)]
+pub(crate) struct Forgot {
+    /// Files changed (rewritten, or deleted once empty).
+    pub files: usize,
+    /// Entries deleted.
+    pub entries: usize,
+    /// Where the originals were copied first; `None` when nothing changed.
+    pub backup: Option<PathBuf>,
+    /// Files that couldn't be read, left as they are.
+    pub unreadable: Vec<(PathBuf, String)>,
+}
+
+/// Deletes every entry of these mods from a save's Weld data files. The files that change are copied to a new
+/// `backups/weld-forgot-<time>` folder first, then each is replaced through a temporary file (or deleted once
+/// empty). Interrupted, it's simply run again: what's left is found and deleted.
+pub(crate) fn forget(root: &Path, worlds: &[PathBuf], mods: &std::collections::BTreeSet<String>) -> Result<Forgot, String> {
+    let drop = |key: &str| mods.contains(owner_of(key));
+    let mut out = Forgot::default();
+    let mut changes = Vec::new();
+    for (file, kind) in data_files(root, worlds) {
+        match std::fs::read(&file).and_then(|b| file_without(&b, kind, &drop)) {
+            Ok(Some((gone, bytes))) => {
+                out.entries += gone;
+                changes.push((file, bytes));
+            }
+            Ok(None) => {}
+            Err(e) => out.unreadable.push((file, e.to_string())),
+        }
+    }
+    if changes.is_empty() {
+        return Ok(out);
+    }
+    let backup = super::swap::fresh_backup(root, "weld-forgot");
+    for (file, _) in &changes {
+        let to = backup.join(super::swap::backup_name(root, file));
+        let copied = to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::copy(file, &to));
+        copied.map_err(|e| format!("Weld: couldn't back up {} ({e}); no saved data was deleted", file.display()))?;
+    }
+    for (file, bytes) in &changes {
+        let done = match bytes {
+            Some(bytes) => write_atomic(file, bytes),
+            None => std::fs::remove_file(file),
+        };
+        done.map_err(|e| {
+            format!("Weld: couldn't change {} ({e}); run it again to finish (backup: {})", file.display(), backup.display())
+        })?;
+    }
+    out.files = changes.len();
+    out.backup = Some(backup);
+    Ok(out)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::path::PathBuf;
@@ -998,6 +1197,86 @@ pub(crate) mod tests {
 
     fn block_on<F: std::future::Future>(f: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    /// Weld data files of every kind under a save root's `minecraft` domain and `overworld` world, each holding
+    /// an entry of `example_gems` and one of `other`.
+    pub(crate) fn write_data(root: &std::path::Path) {
+        let both = |what: &str| -> super::Entries {
+            [(format!("example_gems:{what}"), vec![1, 2, 3]), (format!("other:{what}"), vec![4])].into_iter().collect()
+        };
+        let world = root.join("minecraft/worlds/overworld");
+        let player = root.join("minecraft/players/data").join(format!("{}.weld", Uuid::nil()));
+        for (file, what) in [(player, "mined"), (world.join("data/weld.bin"), "joins"), (world.join("data/weld_server.bin"), "total")] {
+            super::write_atomic(&file, &encode_file(&both(what)).unwrap()).unwrap();
+        }
+        let mut chunks = std::collections::BTreeMap::new();
+        // a chunk with only Example Gems' data (left empty by a forget), and one with both
+        let only: super::Entries = [("example_gems:claim".to_owned(), vec![9])].into_iter().collect();
+        chunks.insert((0, 0), super::ChunkEntry { entries: only.clone(), blocks: [((1, 2, 3), ("example_gems:ruby_polisher".to_owned(), only))].into() });
+        chunks.insert((1, 0), super::ChunkEntry { entries: both("claim"), blocks: std::collections::BTreeMap::new() });
+        super::write_atomic(&world.join("weld/r.0.0.weld"), &super::encode_region(&chunks).unwrap()).unwrap();
+        // a region with only Example Gems' data: deleted by a forget
+        let mut gems = std::collections::BTreeMap::new();
+        gems.insert((40, 0), super::ChunkEntry { entries: [("example_gems:claim".to_owned(), vec![9])].into(), ..Default::default() });
+        super::write_atomic(&world.join("weld/r.1.0.weld"), &super::encode_region(&gems).unwrap()).unwrap();
+    }
+
+    /// The world folders [`write_data`] uses.
+    pub(crate) fn data_worlds(root: &std::path::Path) -> Vec<PathBuf> {
+        vec![root.join("minecraft/worlds/overworld")]
+    }
+
+    /// Every (key, scope) in a save's Weld data files.
+    pub(crate) fn keys_in(root: &std::path::Path) -> Vec<(String, super::Scope)> {
+        let used = super::usage(root, &data_worlds(root));
+        assert!(used.unreadable.is_empty(), "{:?}", used.unreadable);
+        used.keys.into_keys().collect()
+    }
+
+    #[test]
+    fn the_files_are_listed_and_counted_per_key_and_scope() {
+        use super::Scope;
+        let root = dir("usage");
+        write_data(&root);
+        let used = super::usage(&root, &data_worlds(&root));
+        let get = |k: &str, s| used.keys.get(&(k.to_owned(), s)).copied().unwrap_or_default();
+        assert_eq!(get("example_gems:mined", Scope::Player), super::KeyUse { bytes: 3, places: 1 });
+        assert_eq!(get("other:joins", Scope::World), super::KeyUse { bytes: 1, places: 1 });
+        assert_eq!(get("example_gems:total", Scope::Server), super::KeyUse { bytes: 3, places: 1 });
+        assert_eq!(get("example_gems:claim", Scope::Chunk), super::KeyUse { bytes: 3 + 1 + 1, places: 3 });
+        assert_eq!(get("example_gems:claim", Scope::Block), super::KeyUse { bytes: 1, places: 1 });
+        // temporary and set-aside files aren't data
+        std::fs::write(root.join("minecraft/players/data/x.weld.tmp"), b"junk").unwrap();
+        std::fs::write(root.join("minecraft/players/data/y.weld.bad"), b"junk").unwrap();
+        assert!(super::usage(&root, &data_worlds(&root)).unreadable.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn forget_deletes_one_mods_entries_everywhere_after_a_backup() {
+        let root = dir("forget").join("saves");
+        write_data(&root);
+        let player = root.join("minecraft/players/data").join(format!("{}.weld", Uuid::nil()));
+        let original = std::fs::read(&player).unwrap();
+        let forgot = super::forget(&root, &data_worlds(&root), &["example_gems".to_owned()].into()).unwrap();
+        assert_eq!((forgot.files, forgot.entries), (5, 7), "{forgot:?}");
+        assert!(keys_in(&root).iter().all(|(k, _)| k.starts_with("other:")), "{:?}", keys_in(&root));
+        assert_eq!(keys_in(&root).len(), 4, "the other mod's entries are all kept");
+        assert!(!root.join("minecraft/worlds/overworld/weld/r.1.0.weld").exists(), "an emptied region file goes");
+        let backup = forgot.backup.unwrap();
+        assert!(backup.starts_with(root.parent().unwrap().join("backups")), "{}", backup.display());
+        assert_eq!(std::fs::read(backup.join("minecraft/players/data").join(format!("{}.weld", Uuid::nil()))).unwrap(), original);
+        assert!(backup.join("minecraft/worlds/overworld/weld/r.1.0.weld").exists());
+        // run again: nothing left, no new backup
+        let again = super::forget(&root, &data_worlds(&root), &["example_gems".to_owned()].into()).unwrap();
+        assert_eq!((again.files, again.entries, again.backup.is_none()), (0, 0, true));
+        // an unreadable file is left as it is and reported
+        std::fs::write(root.join("minecraft/players/data/bad.weld"), b"not weld").unwrap();
+        let other = super::forget(&root, &data_worlds(&root), &["other".to_owned()].into()).unwrap();
+        assert_eq!(other.unreadable.len(), 1);
+        assert_eq!(std::fs::read(root.join("minecraft/players/data/bad.weld")).unwrap(), b"not weld");
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 
     /// A player in `world`, findable by id.

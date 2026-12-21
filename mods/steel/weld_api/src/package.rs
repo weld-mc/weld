@@ -3879,7 +3879,6 @@ mod tests {
         assert_eq!(read(&me, "hello_wasm:visits").as_deref(), Some(&b"2"[..]), "JSON, as a native mod writes it");
         assert_eq!(read(&Slot::World(world.key.to_string()), "hello_wasm:joins").as_deref(), Some(&b"2"[..]));
         // Block data: a placed sea lantern is marked, and the mark goes with it.
-        use steel_registry::blocks::block_state_ext::BlockStateExt as _;
         super::super::saved::tests::in_use(world);
         let lantern = steel_registry::vanilla_blocks::SEA_LANTERN.default_state();
         let at = steel_utils::BlockPos::new(4, 64, 4);

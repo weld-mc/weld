@@ -52,7 +52,11 @@ const USAGE: &str = "usage: weld <server> [patch [--full] | cargo <args> | test 
   fetch        check out the server at the commit weld.toml pins (cloning it if needed)
   world check <saves folder>
                weave, build the server, and list every saved chunk that wouldn't load, and where
-               content this server no longer has (a removed mod's) is saved
+               content this server no longer has (a removed mod's) is saved, and each mod's
+               saved data (keys a mod no longer declares; mods that aren't installed)
+  world forget <saves folder> <mod>
+               delete the saved data of a mod that isn't installed any more (backed up first;
+               stop the server first)
   world discard-chunk <world folder> <x> <z>
                back up the chunk's region file, then delete the chunk so it's generated again
                (stop the server first)
@@ -145,6 +149,7 @@ fn world(server: &Server, root: &Path, work: &Path, args: &[String]) -> Result<(
     let mut tool = args.to_vec();
     match tool.first().map(String::as_str) {
         Some("check") if tool.len() == 2 => {}
+        Some("forget") if tool.len() == 3 => {}
         Some("discard-chunk") if tool.len() == 4 => {}
         Some("content") if tool.len() == 2 => {}
         _ => bail!("{USAGE}"),

@@ -32,3 +32,9 @@ over_budget_ticks = 100
 # Removing makes its blocks air and its items disappear, only in the files that hold them, after backing those
 # files up to the `backups` folder next to the save. A lost block property can't be removed: that always stops.
 missing_mods = "ask"
+
+# A removed mod's saved data (what it kept per player, world, chunk or block) is kept by default, so re-adding the
+# mod finds it again. The question above offers "all" to delete it too; true deletes it with every removal, also
+# with "remove" (after a backup to the `backups` folder). Data a mod left without any blocks or items is deleted
+# by `weld steel world forget <saves folder> <mod>`.
+remove_mod_data = false

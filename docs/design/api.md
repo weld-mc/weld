@@ -1034,6 +1034,23 @@ separate `place-scope` enum so `data-scope` stays the same for 0.1.15 mods). Whe
 - **Block entries** are checked against the block on every read, and dropped by the `set_block` heads when the
   block becomes another one (one atomic check per `set_block` until a block entry exists).
 
+**As built: 9c-3** (removal; `saved.rs`'s offline part, `question.rs`, `world.rs`). Where it differs:
+- **The answers**: the removal question offers `all` only when a mod is gone entirely (`missing`); a mod that's
+  still installed and only stopped making a block keeps its data whatever the answer. With
+  `remove_mod_data = true` the question says the data goes too and offers yes or no. That setting also applies
+  when the removed content is nowhere in the world (no question, the names leave the list, the data goes).
+- **Deleting** runs after the content swap, offline (before any world loads, under the save's lock): every
+  Weld data file of the save (players' `.weld`, each world's `data/weld.bin` and `weld_server.bin`, its
+  `weld/r.*.weld`) loses the mod's `<mod>:` entries. The changed files are copied to
+  `backups/weld-forgot-<time>/` first, then replaced through a temporary file, or deleted once empty. A failure
+  there is logged, not a reason to stop (the content is already gone); running `forget` finishes it, since a
+  second run finds what's left. Unreadable files are left as they are and named.
+- **`weld steel world forget <saves folder> <mod>`** refuses a mod that's installed. **`world check`** adds a
+  "Saved mod data" section: each mod's keys, bytes and places, mods not installed (with the `forget` line), and
+  keys an installed mod no longer declares (by key and scope). It doesn't change `check`'s exit code.
+- The world tools find world folders under `<domain>/worlds/` only, as `check` does; the start uses the
+  configured worlds too.
+
 ## 7. Cross-cutting, for every sub-step
 
 - **Both forms, always**: each call in `weld_api` and in WIT (a patch version per sub-step), `weld-mod` wrapping it.

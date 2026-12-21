@@ -5,7 +5,9 @@
 //! 3. leaves pending names (content only in folders this server doesn't load) alone, with one log line;
 //! 4. for the rest, follows `missing_mods`: `"stop"` stops; `"ask"` (the default) scans, asks on the console and
 //!    waits; `"remove"` scans and goes on;
-//! 5. converts and verifies the affected files, then backs them up and swaps them in (7f-2, 7f-3).
+//! 5. converts and verifies the affected files, then backs them up and swaps them in (7f-2, 7f-3);
+//! 6. keeps a missing mod's saved data (9c), unless the answer was `all` or `remove_mod_data` is set: then it's
+//!    deleted too, after a backup.
 //!
 //! The console: while a question is open, a `head` hook on the console's `dispatch_command` hands each typed
 //! line to it (nothing else sees it); an `arg` hook on the plain console's reader notes when its input ends (no
@@ -48,6 +50,15 @@ pub enum MissingMods {
 
 const SETTING: &str = "missing_mods in config/weld/weld_api.toml";
 
+/// An answer on the console.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reply {
+    Yes,
+    No,
+    /// Yes, and delete the missing mods' saved data too (offered only where it means something).
+    All,
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // The console hooks.
 
@@ -88,10 +99,10 @@ fn cancelled() -> bool {
     CANCEL.get().is_some_and(CancellationToken::is_cancelled)
 }
 
-/// Asks on the server's console and waits for yes or no. Runs on the start's thread, which may block: with
-/// a multi-thread runtime its other work moves elsewhere meanwhile.
-pub fn ask_console(question: &str) -> Result<bool, String> {
-    let wait = || -> Result<bool, String> {
+/// Asks on the server's console and waits for yes or no (or `all`, when `all` is offered). Runs on the start's
+/// thread, which may block: with a multi-thread runtime its other work moves elsewhere meanwhile.
+pub fn ask_console(question: &str, all: bool) -> Result<Reply, String> {
+    let wait = || -> Result<Reply, String> {
         let (tx, rx) = mpsc::channel();
         *OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tx);
         struct Close;
@@ -111,8 +122,9 @@ pub fn ask_console(question: &str) -> Result<bool, String> {
             }
             match rx.recv_timeout(Duration::from_secs(1)) {
                 Ok(line) => match line.trim().to_ascii_lowercase().as_str() {
-                    "yes" | "y" => return Ok(true),
-                    "no" | "n" => return Ok(false),
+                    "yes" | "y" => return Ok(Reply::Yes),
+                    "no" | "n" => return Ok(Reply::No),
+                    "all" if all => return Ok(Reply::All),
                     _ => {
                         for line in question.lines() {
                             log::warn!("{line}");
@@ -127,7 +139,7 @@ pub fn ask_console(question: &str) -> Result<bool, String> {
                         ));
                     }
                     if reminded.elapsed() >= Duration::from_mins(1) {
-                        log::warn!("Weld: waiting for an answer: type yes or no.");
+                        log::warn!("Weld: waiting for an answer: type yes{} or no.", if all { ", all" } else { "" });
                         reminded = Instant::now();
                     }
                 }
@@ -214,7 +226,8 @@ pub fn start(
     now: &ContentList,
     migrations: &Migrations,
     missing: MissingMods,
-    answer: &mut dyn FnMut(&str) -> Result<bool, String>,
+    remove_data: bool,
+    answer: &mut dyn FnMut(&str, bool) -> Result<Reply, String>,
     stop_requested: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     let path = root.join(content::FILE);
@@ -232,7 +245,7 @@ pub fn start(
         let finish = match missing {
             MissingMods::Remove => true,
             MissingMods::Stop => return Err(format!("{question}\nWeld: stopped ({SETTING} is \"stop\").")),
-            MissingMods::Ask => answer(&question)?,
+            MissingMods::Ask => answer(&question, false)? != Reply::No,
         };
         resumed = swap::resume(root, &dirs, &is_registered, Some(!finish), SWAP_RETRY)?;
     }
@@ -264,7 +277,7 @@ pub fn start(
         );
     }
     if !removed.is_empty() {
-        remove(root, worlds, &removed, missing, answer, stop_requested)?;
+        remove(root, worlds, &removed, missing, remove_data, answer, stop_requested)?;
     }
 
     // The list now: what was saved (less what was removed) and this server's content.
@@ -287,9 +300,13 @@ fn remove(
     worlds: &Worlds,
     removed: &Removed,
     missing: MissingMods,
-    answer: &mut dyn FnMut(&str) -> Result<bool, String>,
+    remove_data: bool,
+    answer: &mut dyn FnMut(&str, bool) -> Result<Reply, String>,
     stop_requested: &dyn Fn() -> bool,
 ) -> Result<(), String> {
+    // Mods that are gone entirely: their saved data is the question's third answer. (A mod that's still here and
+    // only stopped making something keeps its data.)
+    let gone: BTreeSet<String> = removed.mods.iter().filter(|(_, m)| m.missing).map(|(id, _)| id.clone()).collect();
     let lines: Vec<String> = removed.messages().iter().map(|m| format!("  - {m}")).collect();
     if missing == MissingMods::Stop {
         return Err(format!(
@@ -341,7 +358,11 @@ fn remove(
         let path = root.join(content::FILE);
         let mut list = ContentList::read(&path)?;
         list.drop_removed(&mods_of(removed), &pending);
-        return list.write(&path);
+        list.write(&path)?;
+        if remove_data {
+            forget_data(root, worlds, &gone);
+        }
+        return Ok(());
     }
 
     let chunks: usize = convertible.affected.iter().map(|a| a.chunks).sum();
@@ -366,18 +387,34 @@ fn remove(
     let backups = swap::backups_dir(root);
     question.push_str(&format!(
         "\nRemove it from this world? Its blocks become air (with what's inside them), its items disappear.\n\
-         Only the affected files are changed; they're backed up first to {}.\n\
-         Type yes to remove, no to stop. ({SETTING} answers this ahead of time.)",
+         Only the affected files are changed; they're backed up first to {}.",
         backups.display()
     ));
+    let offer_all = !gone.is_empty() && !remove_data;
+    if gone.is_empty() {
+        question.push_str(&format!("\nType yes to remove, no to stop. ({SETTING} answers this ahead of time.)"));
+    } else if remove_data {
+        question.push_str(&format!(
+            "\nTheir saved data is deleted too (remove_mod_data is true).\nType yes to remove, no to stop. ({SETTING} \
+             answers this ahead of time.)"
+        ));
+    } else {
+        question.push_str(&format!(
+            "\nType yes to remove (their saved data is kept, for when they come back), all to also delete their saved \
+             data, no to stop. ({SETTING} answers this ahead of time.)"
+        ));
+    }
+    let mut delete_data = remove_data;
     match missing {
-        MissingMods::Ask => {
-            if !answer(&question)? {
+        MissingMods::Ask => match answer(&question, offer_all)? {
+            Reply::No => {
                 return Err("Weld: stopped at your answer; nothing in the world was changed. Re-add the missing mods, or \
                             answer yes at the next start."
                     .into());
             }
-        }
+            Reply::All => delete_data = true,
+            Reply::Yes => {}
+        },
         MissingMods::Remove => {
             for line in question.lines() {
                 log::warn!("{line}");
@@ -411,7 +448,42 @@ fn remove(
         applied.files,
         applied.backup.display()
     );
+    if delete_data {
+        forget_data(root, worlds, &gone);
+    }
     Ok(())
+}
+
+/// The world folders: each region folder's parent.
+fn world_dirs(worlds: &Worlds) -> Vec<PathBuf> {
+    worlds.configured.iter().map(|w| &w.region).chain(&worlds.unconfigured).filter_map(|r| r.parent()).map(Path::to_path_buf).collect()
+}
+
+/// Deletes these mods' saved data (after the content is removed). A failure is logged, not a reason to stop: the
+/// content is already gone, and `weld steel world forget` finishes it.
+fn forget_data(root: &Path, worlds: &Worlds, mods: &BTreeSet<String>) {
+    if mods.is_empty() {
+        return;
+    }
+    let ids = mods.iter().map(String::as_str).collect::<Vec<_>>().join(", ");
+    match super::saved::forget(root, &world_dirs(worlds), mods) {
+        Ok(forgot) => {
+            for (file, why) in &forgot.unreadable {
+                log::warn!("Weld: couldn't read the saved mod data in {} ({why}); left as it is", file.display());
+            }
+            match &forgot.backup {
+                Some(backup) => log::warn!(
+                    "Weld: deleted {} saved data entr{} of {ids} from {} file(s); the originals are backed up in {}",
+                    forgot.entries,
+                    if forgot.entries == 1 { "y" } else { "ies" },
+                    forgot.files,
+                    backup.display()
+                ),
+                None => log::info!("[Weld API] {ids} had no saved data"),
+            }
+        }
+        Err(e) => log::error!("{e}\nWeld: `weld steel world forget` deletes what's left of {ids}'s saved data."),
+    }
 }
 
 fn mods_of(removed: &Removed) -> Vec<swap::MarkMod> {
@@ -439,8 +511,8 @@ pub fn start_server(
         None => Worlds::with_unconfigured(root, convert::default_worlds(root).unwrap_or_default()),
     };
     let now = ContentList::current(registered, &registered.versions());
-    let missing = super::companion::settings().missing_mods;
-    start(root, &worlds, &now, &registered.migrations, missing, &mut ask_console, &cancelled)
+    let settings = super::companion::settings();
+    start(root, &worlds, &now, &registered.migrations, settings.missing_mods, settings.remove_mod_data, &mut ask_console, &cancelled)
 }
 
 #[cfg(test)]
@@ -476,10 +548,26 @@ mod tests {
     }
 
     fn run(root: &Path, worlds: &Worlds, missing: MissingMods, reply: Option<bool>, asked: &Cell<usize>) -> Result<(), String> {
-        start(root, worlds, &now(), &Migrations::default(), missing, &mut |_| {
+        let reply = reply.map(|yes| if yes { Reply::Yes } else { Reply::No });
+        run_with(root, worlds, missing, false, reply, asked).map(|_| ())
+    }
+
+    /// Runs the start; returns the questions asked, with whether `all` was offered.
+    fn run_with(
+        root: &Path,
+        worlds: &Worlds,
+        missing: MissingMods,
+        remove_data: bool,
+        reply: Option<Reply>,
+        asked: &Cell<usize>,
+    ) -> Result<Vec<(String, bool)>, String> {
+        let mut questions = Vec::new();
+        start(root, worlds, &now(), &Migrations::default(), missing, remove_data, &mut |q, all| {
             asked.set(asked.get() + 1);
+            questions.push((q.to_owned(), all));
             reply.ok_or_else(|| "no console".to_owned())
-        }, &|| false)
+        }, &|| false)?;
+        Ok(questions)
     }
 
     fn clean(root: &Path) -> bool {
@@ -503,6 +591,55 @@ mod tests {
         // the next start has nothing to ask
         run(&root, &configured(&root), MissingMods::Ask, None, &asked).unwrap();
         assert_eq!(asked.get(), 1);
+        done(&root);
+    }
+
+    #[test]
+    fn yes_keeps_the_removed_mods_saved_data() {
+        use crate::mods::weld_api::saved::tests::{keys_in, write_data};
+        let (root, _) = gems_save("q-yes-data");
+        write_data(&root);
+        let before = keys_in(&root);
+        let asked = Cell::new(0);
+        let questions = run_with(&root, &configured(&root), MissingMods::Ask, false, Some(Reply::Yes), &asked).unwrap();
+        assert!(clean(&root));
+        assert_eq!(keys_in(&root), before, "every entry kept");
+        let (question, all) = &questions[0];
+        assert!(*all && question.contains("all to also delete their saved data"), "{question}");
+        done(&root);
+    }
+
+    #[test]
+    fn all_and_remove_mod_data_delete_the_removed_mods_saved_data() {
+        use crate::mods::weld_api::saved::tests::{keys_in, write_data};
+        let gone = |root: &Path| {
+            let keys = keys_in(root);
+            assert!(!keys.is_empty() && keys.iter().all(|(k, _)| k.starts_with("other:")), "{keys:?}");
+            let backups: Vec<_> = swap::backups_dir(root).read_dir().unwrap().filter_map(Result::ok).map(|e| e.file_name()).collect();
+            assert!(backups.iter().any(|n| n.to_string_lossy().starts_with("weld-forgot-")), "{backups:?}");
+        };
+        let (root, _) = gems_save("q-all");
+        write_data(&root);
+        run_with(&root, &configured(&root), MissingMods::Ask, false, Some(Reply::All), &Cell::new(0)).unwrap();
+        assert!(clean(&root));
+        gone(&root);
+        done(&root);
+
+        // remove_mod_data with "ask": said in the question, `all` not offered
+        let (root, _) = gems_save("q-ask-data");
+        write_data(&root);
+        let questions = run_with(&root, &configured(&root), MissingMods::Ask, true, Some(Reply::Yes), &Cell::new(0)).unwrap();
+        assert!(!questions[0].1 && questions[0].0.contains("remove_mod_data is true"), "{questions:?}");
+        gone(&root);
+        done(&root);
+
+        // with "remove": nobody asked
+        let (root, _) = gems_save("q-remove-data");
+        write_data(&root);
+        let asked = Cell::new(0);
+        run_with(&root, &configured(&root), MissingMods::Remove, true, None, &asked).unwrap();
+        assert_eq!(asked.get(), 0);
+        gone(&root);
         done(&root);
     }
 
@@ -553,9 +690,9 @@ mod tests {
         saved.mods.get_mut("example_gems").unwrap().blocks.get_mut("example_gems:ruby_ore").unwrap().properties.insert("lit".into(), vec!["true".into()]);
         saved.write(&root.join(content::FILE)).unwrap();
         let asked = Cell::new(0);
-        let err = start(&root, &configured(&root), &now, &Migrations::default(), MissingMods::Ask, &mut |_| {
+        let err = start(&root, &configured(&root), &now, &Migrations::default(), MissingMods::Ask, false, &mut |_, _| {
             asked.set(1);
-            Ok(true)
+            Ok(Reply::Yes)
         }, &|| false)
         .unwrap_err();
         assert!(err.contains("lit"), "{err}");

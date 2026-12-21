@@ -7,8 +7,10 @@
 //! SteelMC's `steel_main` runs the tool and exits before any config or world loads.
 //!
 //! ```text
-//! weld steel world check <saves folder>                        list every chunk that wouldn't load, and where
-//!                                                               content this server no longer has is saved
+//! weld steel world check <saves folder>                        list every chunk that wouldn't load, where
+//!                                                               content this server no longer has is saved,
+//!                                                               and each mod's saved data
+//! weld steel world forget <saves folder> <mod>                 delete a removed mod's saved data (backed up)
 //! weld steel world discard-chunk <world folder> <x> <z>        back up its region file, then delete the chunk
 //! weld steel world content <file>                              write the content bundle Weld Client installs
 //! ```
@@ -25,6 +27,7 @@ use steel_registry::{REGISTRY, RegistryExt as _};
 use steel_utils::{ChunkPos, Identifier};
 
 use super::content::{ContentList, Removed};
+use super::saved::{self, Scope, Usage};
 use super::removal::{self, FileKind, Names, Scan};
 use crate::bootstrap::init_globals;
 use crate::chunk_saver::{
@@ -58,7 +61,9 @@ pub fn run_tool<R>() -> Option<R> {
 
 fn tool(args: &[String]) -> io::Result<i32> {
     let usage = || {
-        io::Error::other("usage: check <saves folder> | discard-chunk <world folder> <x> <z> | content <file>")
+        io::Error::other(
+            "usage: check <saves folder> | forget <saves folder> <mod> | discard-chunk <world folder> <x> <z> | content <file>",
+        )
     };
     match args {
         [cmd, saves] if cmd == "check" => {
@@ -69,7 +74,32 @@ fn tool(args: &[String]) -> io::Result<i32> {
             print!("{}", report(checked, &found));
             let removed = removed_content(saves)?;
             print!("{}", removal_report(&removed));
+            let installed = installed()?;
+            print!("{}", data_report(&installed, &saved::usage(saves, &world_dirs(saves)?), &saved::is_declared));
             Ok(i32::from(!found.is_empty() || !removed.0.is_empty() || !removed.1.is_empty()))
+        }
+        [cmd, saves, id] if cmd == "forget" => {
+            init_globals();
+            let saves = Path::new(saves);
+            if installed()?.contains(id.as_str()) {
+                return Err(io::Error::other(format!("`{id}` is installed on this server: take it out first")));
+            }
+            let _lock = super::swap::lock(saves).map_err(io::Error::other)?;
+            let forgot = saved::forget(saves, &world_dirs(saves)?, &[id.clone()].into()).map_err(io::Error::other)?;
+            for (file, why) in &forgot.unreadable {
+                println!("Couldn't read {} ({why}); left as it is.", file.display());
+            }
+            match &forgot.backup {
+                Some(backup) => println!(
+                    "Deleted {} saved data entr{} of `{id}` from {} file(s). The originals were backed up to {}",
+                    forgot.entries,
+                    if forgot.entries == 1 { "y" } else { "ies" },
+                    forgot.files,
+                    backup.display()
+                ),
+                None => println!("No saved data of `{id}` found."),
+            }
+            Ok(i32::from(!forgot.unreadable.is_empty()))
         }
         [cmd, world, x, z] if cmd == "discard-chunk" => {
             let parse = |s: &String| s.parse::<i32>().map_err(|_| usage());
@@ -101,6 +131,52 @@ fn tool(args: &[String]) -> io::Result<i32> {
         }
         _ => Err(usage()),
     }
+}
+
+/// The mods installed on this server (registration has run).
+fn installed() -> io::Result<std::collections::BTreeSet<&'static str>> {
+    let registered = super::registered().ok_or_else(|| io::Error::other("the registry wasn't built"))?;
+    Ok(registered.versions().into_iter().map(|(id, _)| id).collect())
+}
+
+/// The save's world folders (each region folder's parent).
+fn world_dirs(saves: &Path) -> io::Result<Vec<PathBuf>> {
+    Ok(removal::default_region_dirs(saves)?.iter().filter_map(|r| r.parent()).map(Path::to_path_buf).collect())
+}
+
+/// The part of `check`'s report about mods' saved data (9c): each mod's keys and size, which mods aren't
+/// installed (and how to delete their data), and keys an installed mod doesn't declare any more.
+#[must_use]
+pub(crate) fn data_report(installed: &std::collections::BTreeSet<&str>, usage: &Usage, declared: &dyn Fn(&str, Scope) -> bool) -> String {
+    let mut out = String::new();
+    if usage.keys.is_empty() && usage.unreadable.is_empty() {
+        return out;
+    }
+    let _ = writeln!(out, "Saved mod data:");
+    let mut mods: std::collections::BTreeMap<&str, Vec<(&(String, Scope), &saved::KeyUse)>> = std::collections::BTreeMap::new();
+    for (at, used) in &usage.keys {
+        mods.entry(at.0.split_once(':').map_or(at.0.as_str(), |(m, _)| m)).or_default().push((at, used));
+    }
+    for (id, keys) in &mods {
+        let bytes: usize = keys.iter().map(|(_, u)| u.bytes).sum();
+        let places: usize = keys.iter().map(|(_, u)| u.places).sum();
+        let size = format!("{} key(s), {bytes} byte(s) in {places} place(s)", keys.len());
+        if installed.contains(id) {
+            let _ = writeln!(out, "  {id}: {size}");
+            for ((key, scope), used) in keys {
+                if !declared(key, *scope) {
+                    let scope = format!("{scope:?}").to_lowercase();
+                    let _ = writeln!(out, "    - {key} ({scope}, {} byte(s)): no longer declared by {id}", used.bytes);
+                }
+            }
+        } else {
+            let _ = writeln!(out, "  {id} (not installed): {size}; kept for when it comes back. `weld steel world forget <saves folder> {id}` deletes it");
+        }
+    }
+    for (file, why) in &usage.unreadable {
+        let _ = writeln!(out, "  couldn't read {} ({why})", file.display());
+    }
+    out
 }
 
 /// What the save's content list has that this server doesn't (design, removal.md §1): the removable part,
@@ -367,6 +443,23 @@ mod tests {
             }
             manager.close_all().await.unwrap();
         });
+    }
+
+    #[test]
+    fn the_data_report_sizes_each_mod_and_names_what_nobody_declares() {
+        let saves = std::env::temp_dir().join(format!("weld-world-data-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&saves);
+        super::super::saved::tests::write_data(&saves);
+        std::fs::create_dir_all(saves.join("minecraft/worlds/overworld/region")).unwrap(); // how the tools find a world
+        let usage = super::saved::usage(&saves, &super::world_dirs(&saves).unwrap());
+        let installed = ["example_gems"].into();
+        let report = super::data_report(&installed, &usage, &|key, _| key != "example_gems:mined");
+        assert!(report.contains("example_gems: 5 key(s), 15 byte(s) in 7 place(s)"), "{report}");
+        assert!(report.contains("- example_gems:mined (player, 3 byte(s)): no longer declared by example_gems"), "{report}");
+        assert!(!report.contains("example_gems:joins (world"), "declared keys aren't listed: {report}");
+        assert!(report.contains("other (not installed): 4 key(s)") && report.contains("world forget <saves folder> other"), "{report}");
+        assert_eq!(super::data_report(&installed, &super::saved::Usage::default(), &|_, _| true), "", "no data, no section");
+        let _ = std::fs::remove_dir_all(&saves);
     }
 
     #[test]
