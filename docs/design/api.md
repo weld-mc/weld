@@ -1051,6 +1051,288 @@ separate `place-scope` enum so `data-scope` stays the same for 0.1.15 mods). Whe
 - The world tools find world folders under `<domain>/worlds/` only, as `check` does; the start uses the
   configured worlds too.
 
+## 9d. Commands and permissions
+
+**Draft 6** (2026-12-21; self-review and reviews 1 to 4 folded in; status: ready to build once Sjims answers the
+open questions, marked "(self-review)", "(review N)"). A mod adds commands (`/gems`, `/claim`, `/home`, a mod's `/<mod> reload` in 9e) with
+arguments, tab completion and permissions, and checks permissions anywhere else (may this player claim, vein-mine,
+break here). Both forms. Nothing is saved, so the data-lifecycle list is short (below).
+
+### What exists today
+
+- **SteelMC has a public command API made for this** (`command/api.rs`, "Public startup command-registration
+  API"): `CommandRegistration::new(id, factory)` with `alias`, `default_access`, `permission`,
+  `subcommand_permission` (`:46-86`); `CommandRegistry` with `register` and `declare_permission` (`:88-126`);
+  `CommandNode` with `literal`, `argument`, `then`, `executes`, `executes_suspended`, `requires`, `suggests`
+  (`:159-245`); `CommandContext` getters (`boolean`, `integer`, `long`, `float`, `double`, `string`, `world`,
+  `player`, `players`, `entity`, `entities`, `:310-396`); `CommandSource` (`player`, `entity`, `world`, `server`,
+  `position`, `rotation`, `permission_state`, `send_success`, `send_failure`, `:398-460`); argument kinds
+  (`boolean`, `integer(min, max)`, `long`, `float`, `double`, `word`, `string`, `greedy_string`, `entity`,
+  `entities`, `player`, `players`, `domain`, `world`, `custom`, `:519-637`). No block-position argument in the
+  public API (only through `custom`).
+- **Where the registry goes in**: `SteelServer::new_with_commands` (`steel/src/lib.rs:88`) takes a
+  `CommandRegistry` (`SteelServer::new` passes an empty one, `:82`) and hands it to `Server::new_with_commands`
+  (`server/mod.rs:661`), which runs `init_globals()` (`:670`, where Weld's registration runs) and only much later
+  builds the dispatcher: `create_registered_dispatcher(command_registry)` (`:845`). The built-ins are registered
+  first, then `builder.extend(extension_commands)` (`command/builtins/mod.rs:130`). An error there stops the start
+  ("failed to register commands", on the main thread before any player).
+- **Names and collisions** (`command/registration/mod.rs:250-312`): a command's root literal must equal its id's
+  path (`RootDoesNotMatchId`); the same id twice is an error (`DuplicateCommandId`, `:212`). Two commands
+  claiming one root are **not** an error: the first registered (built-ins before extensions) keeps the bare name,
+  and every one that collided is also registered as `/<namespace>:<name>`.
+- **Permissions** (`permission/`): groups in `config/groups.toml` (`default` for everyone, `op` with `*`,
+  `groups.rs:28-44`), per-player overrides and metadata, per-world contexts. A command's permission is derived
+  from its id: `<namespace>.command.<path>` (`registration/mod.rs:419-428`); unset means denied unless the
+  registration has `default_access` (an explicit deny still wins); `subcommand_permission(path)` adds a grant
+  for one literal path (`<ns>.command.<path>.<sub>`), as a **scoped** key (`PermissionExpr::ScopedKey`,
+  `permission/set.rs:364-396`): allowing the parent allows the child unless the child is denied more
+  specifically, which is how `/perms` and the built-ins work (review 1). A plain rule matches its key exactly,
+  or every key under it when it ends in `.*` (`permission/key.rs:77-88`). Outside commands: `Player::has_permission(&PermissionExpr)`
+  and `permission_state` (`player/permissions.rs:97-130`, a `parking_lot` lock per player, any thread). Declared
+  keys are only used for `/perms` suggestions (`server/mod.rs:602`): a key in `groups.toml` that nothing declares
+  is harmless.
+- **Where commands run** (`server/run_loop.rs:256-257`, `:430-520`): on the main loop, after the packet close and
+  before the world ticks, every world idle: the same moment as 9b's server events. Up to
+  `COMMAND_REQUESTS_PER_TICK` (128) per tick. The dispatcher's read lock is held only while parsing
+  (`:513-515`); the executor runs after. Console lines, players' commands and `/execute ... run` all go through
+  it; SteelMC has no command blocks or functions. **Off the main loop** (review 1): the chat packet handler
+  parses for signed arguments (`server/mod.rs:1076-1099`), and the command tree packet evaluates every node's
+  requirement (`broadcasting.rs:227`), both under the dispatcher's read lock: requirements must stay pure and
+  fast. The dispatcher is never rebuilt after the start, so `/reload` keeps mods' commands.
+- **A command's permissions are the initiator's** (`execution/source.rs:190-230`): captured when it starts, kept
+  through `/execute as`; the console is allowed everything (review 1).
+- **Weld's hook runner**: `ModRef::enter` treats a hook's `Err` as a mod failure (`hooks.rs:1030`): a
+  command's own error must not reach it as one (review 1). `enter` returns `None` alike for "inside another
+  hook", "switched off", "failed now" and "over budget"; `is_off()` tells them apart. The per-tick limit
+  (`tick_limit_ms`, `hooks.rs:780-792`) is a failure when a mod's hooks add up past it in one tick. Release builds
+  abort on a panic (`panic = "abort"`, SteelMC's `Cargo.toml:151`; Weld keeps it for woven mods, `wasm.md`
+  2026-12-11): a native hook's panic is caught only in dev, test and CI builds; a package's trap always is
+  (review 2).
+- **Suggestions** (review 2): the public `SuggestionProvider` gets a `CommandParserSource` with world, player and
+  group names but **not the asking player**; the internal `brigadier::SuggestionProvider` gets the
+  `CommandSource` (through `CommandNodeBuilder::suggests_arc`). They run on the main loop under the dispatcher's
+  read lock (`run_loop.rs:481-492, 537-566`), synchronously. `SuggestionsBuilder::suggest` doesn't filter by what
+  was typed (`suggestion.rs:280-286`); `suggest_list` does (`execution/suggestions.rs:64`). **The console's tab
+  completion runs on the logger's thread** on every keystroke, while worlds tick
+  (`steel/src/logger/suggestions.rs:85`) (review 3).
+- **Limits on one call** (review 3): `enter_writing` caps a call at `MAX_WRITES` (4096, `writes.rs:31`), over it a
+  mod failure; a package's misuse (`state.misuse`) becomes the call's `Err`, a failure (`package.rs:2049`).
+- **SteelMC's own tests** assert the exact list of root commands (`builtins/mod.rs:153`, after
+  `init_vanilla_registry`, which runs mods' registration) (review 3).
+- **Weld today**: no command API. The console question (7f) hooks the console's `dispatch_command` only while a
+  question is open. 9b's server events give mods every world at once (`events_ii.rs:230`).
+
+### Options
+
+1. **Hand mods SteelMC's API** (woven mods can already: it's `pub`). No work, but nothing for packages, no Weld
+   failure handling (a panicking executor takes the main loop down), and woven mods would tie themselves to
+   SteelMC's types. **Rejected** as the API; it's what Weld builds on.
+2. **Weld's own builder, built into SteelMC's internal registration at the dispatcher** (chosen). Mods describe a
+   tree at registration (data, so packages can too); an `arg` hook on `builder.extend(...)` inside
+   `create_registered_dispatcher` (`command/builtins/mod.rs:130`; the argument is the internal
+   `CommandDispatcherBuilder<CommandSource>`) registers every mod's command with SteelMC's internal
+   `CommandRegistration` and `CommandNodeBuilder`. The internal types give suggestions the asking player and take
+   `Arc`s (no leaks); the public API gains nothing, since Weld lives in the crate. The function also runs for
+   SteelMC's test servers and `create_dispatcher` tests, so tests run the real path (reviews 1 and 2). Executors run through Weld's hook runner
+   (time budget, `on_mod_failure`, a switched-off mod).
+3. **Weld's own parser on chat commands** (a `head` hook on dispatch). Full control, but no client-side tree (no
+   tab completion, red text on every mod command), and `/execute ... run` wouldn't reach it. **Rejected.**
+
+### Chosen design
+
+```rust
+// Native form (weld_api / weld-mod): a tree, described at registration.
+pub fn register(reg: &mut Registrar) {
+    let mined = reg.player_data::<u32>("rubies_mined");
+    reg.command("gems")                         // /gems; permission example_gems.command.gems
+        .everyone()                             // allowed unless a group denies it (default: ops and groups given it)
+        .alias("rubies")
+        .executes(move |cmd| {
+            let n = cmd.player_id().and_then(|id| mined.get(&id)).unwrap_or(0);   // cmd: &CommandEvent
+            cmd.reply(&format!("You've mined {n} rubies."));
+            Ok(n as i32)                        // the result /execute store sees
+        })
+        .then(literal("reset").needs_permission()          // example_gems.command.gems.reset (scoped)
+            .then(argument("player", Arg::player()).executes(move |cmd| {
+                let who = cmd.player("player")?;            // OnlinePlayer; an error replies in red
+                mined.remove(&who.id);
+                cmd.reply(&format!("Reset {}'s rubies.", who.name));
+                Ok(1)
+            })))
+        .register();
+    let vein = reg.permission("vein_mine").everyone();     // example_gems.vein_mine; unset: allowed
+    // ...in an event with a player:  if ev.allowed(&vein) { ... }
+}
+```
+
+- **The builder** stores a plain tree (`CommandSpec { name, everyone, aliases, root: NodeSpec }`, `NodeSpec {
+  kind: Literal(name) | Argument(name, Arg), executes: Option<Hook>, needs_permission, suggest: Vec<String>,
+  children }`). `reg.command(name)` checks the name (it's always a permission segment, `<mod>.command.<name>`:
+  lowercase `a-z0-9_-`, `key.rs:141`) and every literal under a `needs_permission`, and refuses a second command of
+  the same name, or an alias equal to another of the mod's names (registration errors, listed with the rest).
+  `needs_permission` goes on any literal: its path is the literals from the root, skipping arguments (SteelMC's
+  `literal_path_match_count` steps through them, `builder.rs:215-235`); refused on an argument node, and when two
+  of the command's literals give the same path (SteelMC's `AmbiguousSubcommandPermissionPath`). The id is
+  `<mod>:<name>`; `.alias(name)` adds a root (aliases collide like names) (reviews 1 and 2).
+- **Arguments** (v1): `Arg::bool()`, `int(min, max)`, `double(min, max)`, `word()`, `text()` (quoted or one
+  word), `rest()` (greedy, the rest of the line), `player()`, `players()`, `world()`. `.suggest(["a", "b"])` on an
+  argument gives fixed completions; `.suggest_with(|s| ...)` gives them from code (your homes, warps), with a
+  `SuggestContext` (the asking player's id, what's typed so far, the arguments before it), run through the hook
+  runner on the main loop. A mod returns every candidate: Weld filters by what's typed (`suggest_list`). A
+  switched-off mod's `suggest_with` returns nothing without being called (reviews 1 and 2). `.optional()` on the
+  last argument of a path builds both paths (`/hello` and `/hello <name>`) for one executor, which reads it with
+  `cmd.opt_string("name")` (review 2); refused when the argument has children or its parent has its own
+  executor; a plain `string("name")` on it when it's absent is an `Err` naming it (review 3). Positions, items and blocks as arguments wait for a mod that needs them
+  (SteelMC's public API has none; `custom` can add them).
+- **Building** (the `arg` hook, on the start task's thread, before any player; rebuilt from the stored specs on
+  each call): each spec becomes an internal `CommandRegistration` (`default_access` from `everyone`; each `needs_permission` literal
+  path becomes `subcommand_permission(path)`, which declares its key, sets the client tree's restricted flag and
+  SteelMC's traversal rules). An `arg` hook can't return an error: a registration error is kept and the `tail`
+  hook puts it in the function's `&mut Result` (`CommandRegistrationError` is in the crate), so the start stops
+  with it as today. The `tail` hook takes (clears) the stored error on every call, so a failed test build can't
+  leave one for the next (review 4). Every variant names the command's id (`<mod>:<name>`) except `InvalidGraph`, which Weld
+  prefixes with the mods that registered commands (reviews 1 and 3; no scratch build needed).
+- **Tests** (reviews 2 and 3): under `cfg(test)` the hook adds only the specs a test set through a thread-local
+  override, and **nothing when none is set** (not the global list), so SteelMC's own tests (the exact root list)
+  see no mod commands. Tests that use it run on a current-thread runtime.
+- **Running**: SteelMC calls the executor on the main loop with every world idle. Weld's wrapper runs the mod's
+  hook through the hook runner (`enter_writing`, `on_mod_failure`). **The command's own result is the hook's
+  value**: `Ok(Ok(n))` succeeds, `Ok(Err(e))` (a mistyped player name, `fail`; `CommandSyntaxError::dynamic`,
+  `error.rs:242`) is a red reply and nothing more;
+  the changes it made before failing are kept, as in vanilla (a command that fails partway keeps what it did)
+  (reviews 1 and 2). A package's trap, and a native panic in dev, test and CI builds, is a failure: it replies
+  "The command failed (example_gems)." in red and is handled like any failing hook; in release a native panic
+  aborts the server, as for every woven hook (review 2). The wrapper checks `is_off()` before the call (the
+  existing switched-off line, returned as an `Err`, so `/execute store` sees a failure) and after (the failure
+  line). Called from inside another mod's hook (a woven mod dispatching a command), it replies that a mod's
+  command can't run there. A switched-off mod's commands stay in the tree (tab completion still offers them).
+  Inside an `/execute` fork an error is silent, as in vanilla (`source.rs:573-576`). **Too many changes** in one
+  command (over `MAX_WRITES`) are dropped with a red reply ("too many changes in one command"), not a failure;
+  big work goes through `on_server_tick` (review 3). Changes apply at once, as in server events
+  (loaded chunks only); the saved-data queue is the same as there (`events_ii.rs:519`'s `after` runner).
+- **Time** (reviews 2 and 3): **executors** don't add to the per-tick total (`/execute as @e run` runs one per
+  entity in one tick, and an admin's big command mustn't fail the mod); each call has its own limit,
+  `tick_limit_ms` (a package is stopped at it, by its epoch deadline, `package.rs:2007`; a native mod is judged
+  after it returns, a failure over it), and over `tick_budget_ms` a warning, with its own line (the per-call path
+  does only these two checks, not the "over budget N ticks in a row" rule, which would count every slow command
+  as a first; review 4). **Suggestion hooks**: the package's deadline stays `tick_limit_ms` (a trap there is a
+  real failure); `tick_budget_ms` per call is **judged after the call returns** (over it: that call's suggestions
+  are dropped, a warning once a minute); and a per-tick total of `tick_budget_ms` across the mod's suggestion
+  calls is a **check before each call** (over it: the hook isn't called this tick). So tab spam can't stall the
+  loop or switch a mod off (review 4). The console's completions don't call `suggest_with` hooks (they'd run on the logger's thread while
+  worlds tick): fixed suggestions only (review 3). A command that does a lot (a large fill) spreads its work
+  over ticks (`on_server_tick`) for now; SteelMC's `executes_suspended` is the later way (self-review).
+- **`CommandEvent`** is a server event with arguments (review 1): what `ServerEvent` has (`world(dimension)`,
+  `players()`, `tell(player_id, text)`), plus the source: `player_id()`, `player_name()` (`None` for the console or
+  a non-player `/execute as`), `world()` (the source's world, a `World` handle), `pos()`; the arguments by name
+  (`int`, `double`, `bool`, `string`, `player`, `players`, `world`, and `opt_*` for an optional one; a wrong name is a mod bug: a red
+  reply and one error in the log naming it, not a failure); `reply(text)` (to the sender; the console gets a log
+  line), `reply_admins(text)` (vanilla's "[Admin: ...]" broadcast too), `fail(text)` (an `Err`, red),
+  `allowed(&perm)` through **`CommandSource::permission_state`** (the initiator's, as above). The executor
+  returns `Result<i32, CommandError>` (`?` on the getters).
+- **Permissions elsewhere**: `reg.permission(name)` declares `<mod>.<name>` (each dot-separated part checked as a
+  `PermissionSegment`; a name may not start with `command.`, which the commands' keys use) and returns a `Permission`; `.everyone()` makes unset mean allowed,
+  as on commands (review 1). The player-carrying events and contexts gain `allowed(&perm) -> bool` (`Allow` →
+  true, `Deny` → false, unset → the permission's default), through `Player::permission_state` in the player's
+  world. Docs for admins: subcommand keys are scoped, so allowing `example_gems.command.gems` for `default` (to
+  let everyone use `/gems`) allows `/gems reset` too; `.everyone()` in the mod is the way to open only the root
+  (review 3).
+- **Collisions**: the first mod in load order keeps the bare name; vanilla's commands always win; every
+  colliding one, the winner too, is also `/<mod>:<name>` (SteelMC's rule; an alias collides too, but only
+  `<mod>:<name>` is added). Weld warns once per lost root, from a `tail` hook on the same
+  `create_registered_dispatcher` (its `&mut Result<RegisteredCommandDispatcher, _>`). Who won needs the roots
+  claimed before Weld's. A `before` hook can't reach `extend`'s receiver (it gets the function's `self`, and this
+  is a free function), so the `tail` hook builds the dispatcher once more with a thread-local "no mods" flag set
+  (the `arg` hook adds nothing, the `tail` hook returns at once; a drop guard clears the flag; skipped when the
+  Result is already an error) and reads that one's roots: about a millisecond, once at start (self-review of
+  review 3, review 4). The rebuild passes an empty registry, so a non-Weld extension's roots (none today:
+  `SteelServer::new` passes an empty one) aren't seen. Then: a root claimed before Weld was lost to vanilla; else one an earlier mod
+  in load order claims was lost to that mod (reviews 1 to 3; `Server::command_dispatcher` is a private field,
+  `server/mod.rs:525`).
+- **WebAssembly** (WIT 0.1.16): the registrar gains a `command-builder` resource with `constructor(name)` (as
+  `block-builder` has), `node(parent: u32, kind: node-kind) -> u32` (0 is the root; `node-kind` is
+  `literal(string)` or `argument(tuple<string, arg-kind>)`), `executes(node, hook: u32)`, `needs-permission(node)`,
+  `optional(node)`, `suggest(node, list<string>)`, `suggest-with(node, hook: u32)`, `alias(name)`, `everyone()`,
+  `register()`; and `declare-permission(name, everyone: bool)`. The guest exports `call-command(hook, cmd:
+  borrow<command-event>) -> result<s32, string>` (an `err` is the red reply, like `Ok(Err)` natively; a trap is
+  the failure) and `call-suggest(hook, ctx: borrow<suggest-context>) -> list<string>`. Both resources are owned
+  copies, as every call resource is (`ServerCall`, `LootCall`): **the host resolves the node path's arguments
+  before the call** (each wrapper knows its path, so which arguments exist and their kinds), so a bad player name
+  is a red reply before the guest runs; natively the same check happens at the getter, with the same reply (the
+  forms answer alike for a mod that reads its arguments first, which is what the test compares; one that replies
+  first and reads after answers differently, documented). Replies and `tell`s are buffered and sent after the
+  call, as `tells` are today; a trap drops them with the rest (and they count toward `MAX_SENDS`, checked when
+  building). The getters return `result<option<T>, string>`: `ok(none)` for an absent optional argument,
+  `err` for a wrong name or kind (one log line, **not** pushed as misuse, which would be a failure), so
+  `weld-mod` gives the native red reply for it (reviews 3 and 4). `command-event` has the getters above (`opt-int(name) -> result<option<s32>, string>` and so on) and the
+  server event's; `suggest-context` has `player-id`, `typed` and the earlier arguments (review 2). `allowed(name: string)`
+  joins the contexts that have a player, taking the permission's short name (as declared; an undeclared one is
+  `false` and one log line); `declare-permission` returns nothing (review 3). `weld-mod` wraps it in the native builder's shape, so one source builds both ways.
+
+### Execution context, failures
+
+| Where | Thread, locks | A failure |
+|---|---|---|
+| Registration (`reg.command`) | main, registration window | a registration error, listed with the rest; the start stops |
+| Building (the `arg` and `tail` hooks) | main, before any world ticks or player joins | SteelMC's error, naming the mod; the start stops (nothing to lose) |
+| An executor | main loop, every world idle, no SteelMC lock | its `Err`: a red reply only. A trap (or a native panic outside release): red reply, then `on_mod_failure` (stop saves and stops cleanly, from the main loop). A native panic in release: the process aborts, as for every woven hook |
+| A `suggest_with` hook | main loop, under the dispatcher's read lock (never written after the start) | nothing suggested; a trap or panic as above |
+| SteelMC's requirements (`everyone`, subcommand keys) | main loop, and the packet handler and tree packet under the dispatcher's read lock | none: SteelMC's own checks, no mod code (review 1) |
+| `allowed` | any thread; the player's permission lock, briefly | none (a read) |
+
+### Data lifecycle
+
+Commands and permissions aren't saved by Weld. An admin's `groups.toml` rules naming a removed mod's
+permissions stay, harmless (SteelMC only uses declared keys for suggestions). A command a mod drops simply
+disappears from the tree.
+
+### Performance budget
+
+- No mod adds a command: the `arg` and `tail` hooks are one call each at start (plus the attribution rebuild
+  when a mod adds one: about a millisecond).
+- A command: SteelMC's parse plus one hook call. `allowed`: one lock and a lookup, as SteelMC's own checks.
+
+### Bugs we could cause, and the tests
+
+| Bug | Consequence | Test | Step |
+|---|---|---|---|
+| A mod's command isn't in the tree | no completion, "unknown command" | unit: build with a mod's spec, parse `/gems` | 9d-1 |
+| A `needs_permission` path runs without it | a player resets others' data | unit: source without the key: refused; with it: runs; the parent allowed: runs (scoped); the child denied: refused | 9d-1 |
+| A command's `Err` counts as a mod failure (review 1) | a typo stops the server | unit: `fail` and a bad player name: red reply, the mod still on | 9d-1 |
+| `allowed` in a command reads the target, not the initiator (review 1) | `/execute as` borrows rights | unit: `/execute as` another player: the initiator's state | 9d-1 |
+| Console and non-player sources break a command (review 1) | a crash or a wrong reply | unit: from the console and `/execute as` an entity: `player_id` is `None`, replies reach the log | 9d-1 |
+| A collision with vanilla goes unnoticed (review 1) | a mod's `/list` is only `/<mod>:list` | unit: the warning names vanilla | 9d-1 |
+| `everyone` ignores an explicit deny | a server can't take it away | unit: a group denies the key: refused | 9d-1 |
+| Mod commands appear in SteelMC's own tests (review 3) | `weld steel check` fails | no override: no mod commands; the exact-root-list test passes woven | 9d-1 |
+| A registration error is lost in the `arg` hook (review 3) | a mod's command silently missing | unit: an invalid spec stops the build with an error naming it | 9d-1 |
+| Tab spam stalls the main loop (review 3) | lag | unit: suggestion calls over the per-tick total are skipped | 9d-1 |
+| A command over the change cap fails the mod (review 3) | an admin command stops the server | unit: 5000 changes: red reply, nothing applied, the mod on | 9d-1 |
+| A failing executor takes the main loop down | the server crashes | unit (tests unwind; release aborts on a native panic, as every woven hook): a panic replies in red, `on_mod_failure` runs; a package's trap the same | 9d-1 |
+| `/execute as @e run` fails the mod on time (review 2) | an admin command stops the server | unit: many calls in one tick: no failure; one call over the limit: a failure | 9d-1 |
+| Suggestions miss who's asking (review 2) | `/home` can't list your homes | unit: `suggest_with` sees the player; output filtered by what's typed | 9d-1 |
+| Mod specs leak between tests (review 2) | flaky collision tests | the thread-local override; SteelMC's own tests unchanged | 9d-1 |
+| A switched-off mod's command still runs | a broken mod keeps acting | unit: switched off: the reply says so, the hook isn't called | 9d-1 |
+| Two mods' `/home` | one is unreachable | unit: both reachable, `/<mod>:home` | 9d-1 |
+| An argument read by the wrong name | a confusing panic | unit: an error naming the argument | 9d-1 |
+| The forms parse arguments differently | a mod behaves differently as a package | unit: the same command, both forms, same results | 9d-1 |
+| `allowed` reads the wrong world's rules | per-world rules ignored | unit: a world-context deny | 9d-2 |
+| A command's changes are dropped or half-applied | lost work | unit: a command that sets a block and data; one that sets a block, then `fail`s: the block stays (vanilla) | 9d-1 |
+
+### Build order
+
+1. **9d-1: commands**, both forms (WIT 0.1.16). Example Gems: `/gems` (your ruby count and the server's) and
+   `/gems reset <player>` (needs its permission). `hello_wasm`: `/hello [name]` (an optional argument) with
+   suggestions from code.
+2. **9d-2: permissions elsewhere**: `reg.permission`, `allowed` in events, both forms. Example Gems: the ruby
+   pickaxe vein-mines only with `example_gems.vein_mine` (allowed unless denied).
+
+### Open questions
+
+1. A command's default: **ops only** unless the mod says `.everyone()` (SteelMC's own default, and vanilla's for
+   most commands) or everyone unless the mod says otherwise? Recommended: ops only; mods opt in with one call.
+2. Should 9d-1 include position, item and block arguments (`custom` parsers), or wait for a mod that needs
+   them? Recommended: wait (none of Example Gems' or the top-100's first commands need them).
+
 ## 7. Cross-cutting, for every sub-step
 
 - **Both forms, always**: each call in `weld_api` and in WIT (a patch version per sub-step), `weld-mod` wrapping it.
