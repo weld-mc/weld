@@ -3,6 +3,26 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.19 (2026-12-22): Phase 2 step 9d, commands and permissions
+
+Design: `docs/design/api.md` 9d (with its "As built" notes for 9d-1 and 9d-2). Needs Weld Client 0.1.7 when a mod's
+block has `on_used` (bundle format 8).
+- Mods **add commands**: `reg.command("gems")` with literals, arguments of every kind SteelMC has (but the
+  permission ones), aliases, an optional last argument, and completions from a list or from code. They sit in
+  SteelMC's own command tree, so tab completion, `/execute` and the console work as for a built-in. A name that's
+  taken is reachable as `/<mod>:<name>`, with a warning at start.
+- Commands are **for ops unless the mod says `.everyone()`**: `<mod>.command.<name>` in `/perms` or `groups.toml`,
+  and `.needs_permission()` gives a sub-command its own.
+- A command's `Err` is its red reply, not a mod failure; one that makes too many changes makes none.
+- Mods **declare permissions of their own** with `reg.permission("vein_mine")` and ask them in any hook that has a
+  player (`ev.allowed(&vein)`), or of any player by id. World and domain rules count, and `/perms` suggests them.
+- `player_id()` on `on_used` and screen hooks.
+- Fixed: right-clicking a mod's block with a block in hand played that block's place sound; shift-clicking out of a
+  screen with a backward route filled the inventory before the hotbar.
+- WebAssembly mods: WIT `weld:api@0.1.16`; `weld-mod` gains the same commands and permissions.
+- Example Gems: `/gems` (or `/rubies`), `/gems reset <player>`, and vein mining needs `example_gems.vein_mine`
+  (allowed unless denied).
+
 ## 0.2.18 (2026-12-21): Phase 2 step 9c, saved data
 
 Design: `docs/design/api.md` 9c (with its "As built" notes for 9c-1 to 9c-3). No Weld Client change.
