@@ -792,6 +792,14 @@ pub(crate) fn add_mod_commands(mut extension: CommandDispatcherBuilder<CommandSo
     if NO_MODS.with(Cell::get) {
         return extension;
     }
+    // Weld's own `/weld` (settings) first: a mod's command of that name is the one that gives way.
+    if let Some(own) = super::settings_command::registration()
+        && let Err(e) = extension.register(own)
+    {
+        log::error!("[Weld API] `/weld` can't be added: {e}");
+        FAILED.with_borrow_mut(|f| *f = Some(e));
+        return extension;
+    }
     for spec in commands() {
         if let Err(e) = extension.register(registration(&spec)) {
             log::error!("[Weld API] mod `{}`: command `/{}` can't be added: {e}", spec.owner.id(), spec.name);
@@ -830,13 +838,16 @@ pub(crate) fn mod_commands_built(result: &mut Result<RegisteredCommandDispatcher
         log::error!("[Weld API] building the commands failed; these mods add commands: {}", mods.join(", "));
         return;
     }
-    let vanilla = {
+    let mut vanilla = {
         let _flag = NoMods::set();
         match crate::command::create_registered_dispatcher(crate::command::CommandRegistry::new()) {
             Ok(built) => root_names(&built),
             Err(_) => return,
         }
     };
+    if super::settings_command::registration().is_some() {
+        vanilla.push(super::settings_command::NAME.to_owned());
+    }
     for (owner, name, lost_to) in collisions(&specs, &vanilla) {
         log::warn!("[Weld API] mod `{owner}`: `/{name}` is taken by {lost_to}, so this one is `/{owner}:{name}`");
     }
@@ -951,7 +962,7 @@ fn executor(
 }
 
 /// A red reply.
-fn red(text: impl Into<String>) -> CommandSyntaxError {
+pub(crate) fn red(text: impl Into<String>) -> CommandSyntaxError {
     CommandSyntaxError::dynamic(TextComponent::plain(text.into()))
 }
 
@@ -1532,7 +1543,7 @@ pub(crate) mod tests {
         static NOTES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     }
 
-    pub(super) fn note(text: &str) {
+    pub(crate) fn note(text: &str) {
         NOTES.with_borrow_mut(|n| n.push(text.to_owned()));
     }
 
@@ -1561,9 +1572,9 @@ pub(crate) mod tests {
     const OP: u128 = 2;
 
     pub(crate) struct Test {
-        server: Arc<Server>,
+        pub(crate) server: Arc<Server>,
         pub(crate) fixture: TestWorld,
-        _runtime: tokio::runtime::Runtime,
+        pub(crate) runtime: tokio::runtime::Runtime,
     }
 
     impl Test {
@@ -1607,7 +1618,7 @@ pub(crate) mod tests {
                 index,
                 config,
             ))?;
-            Ok(Self { server, fixture, _runtime: runtime })
+            Ok(Self { server, fixture, runtime })
         }
 
         pub(crate) fn join(&self, id: u128, name: &'static str) -> Arc<Player> {
@@ -1637,6 +1648,14 @@ pub(crate) mod tests {
 
         /// Parses and runs `command`; `Err` when it doesn't parse (unknown, or not allowed).
         pub(crate) fn run(&self, source: &CommandSource, command: &str) -> Result<(), String> {
+            let (_, stop) = self.start(source, command)?;
+            assert!(matches!(stop, ExecutionStop::Completed));
+            Ok(())
+        }
+
+        /// As `run`, for a command that may wait for something: it's polled by whoever gets it.
+        pub(crate) fn start(&self, source: &CommandSource, command: &str) -> Result<(CommandExecutionContext<CommandSource>, ExecutionStop), String> {
+            let _in = self.runtime.enter();
             let chain = {
                 let d = self.server.command_dispatcher.read();
                 let parse = d.parse(command, source.clone());
@@ -1645,8 +1664,8 @@ pub(crate) mod tests {
             let chain = chain.map_err(|e| e.to_string())?;
             let mut execution = CommandExecutionContext::for_source(source);
             execution.queue_initial_command(chain, source.clone(), CommandResultCallback::empty());
-            assert!(matches!(execution.run(), ExecutionStop::Completed));
-            Ok(())
+            let stop = execution.run();
+            Ok((execution, stop))
         }
 
         pub(crate) fn suggestions(&self, source: &CommandSource, input: &str) -> Vec<String> {

@@ -2266,6 +2266,19 @@ where
     W: wasmtime::component::ComponentNamedList + wasmtime::component::Lift + Send + Sync + 'static,
 {
     let live = live.ok_or("it has no running WebAssembly instance")?;
+    let lent = live.store.data_mut().lend(ctx);
+    let borrowed = Resource::new_borrow(lent.rep());
+    let result = call_export(live, export, params(borrowed));
+    let ctx = live.store.data_mut().table.delete(lent).map_err(|e| format!("taking its context back: {e}"))?;
+    result.map(|w| (w, ctx))
+}
+
+/// Calls one of a package's exports. `Err` is a failure, as `call_hook`'s.
+fn call_export<P, W>(live: &mut Live, export: &'static str, params: P) -> Result<W, String>
+where
+    P: wasmtime::component::ComponentNamedList + wasmtime::component::Lower + Send + Sync + 'static,
+    W: wasmtime::component::ComponentNamedList + wasmtime::component::Lift + Send + Sync + 'static,
+{
     let found = live.exports.iter().find(|(name, _)| *name == export).and_then(|(_, f)| f.downcast_ref::<wasmtime::component::TypedFunc<P, W>>());
     let func = match found {
         Some(func) => *func,
@@ -2278,16 +2291,13 @@ where
             func
         }
     };
-    let lent = live.store.data_mut().lend(ctx);
-    let borrowed = Resource::new_borrow(lent.rep());
     let state = live.store.data();
     state.stdout.start_call();
     state.stderr.start_call();
-    let result = func.call(&mut live.store, params(borrowed));
+    let result = func.call(&mut live.store, params);
     let state = live.store.data_mut();
     state.stdout.end_call();
     state.stderr.end_call();
-    let ctx = state.table.delete(lent).map_err(|e| format!("taking its context back: {e}"))?;
     if !state.ops.is_empty() {
         state.ops.clear();
         return Err("it called the registrar from a hook, after registration ended".to_owned());
@@ -2295,10 +2305,16 @@ where
     if let Some(m) = state.misuse.pop() {
         return Err(m);
     }
-    match result {
-        Ok(w) => Ok((w, ctx)),
-        Err(e) => Err(failure(&e, &live.store.data().stderr.recent())),
-    }
+    result.map_err(|e| failure(&e, &live.store.data().stderr.recent()))
+}
+
+/// New values for a WebAssembly mod's settings: each one's number, JSON text, and whether to take it over (else it's
+/// only checked). As the mod read them, or why not; if it refuses one, none is taken over.
+pub(crate) fn call_apply_settings(live: Option<&mut Live>, values: Vec<(u32, String, bool)>) -> Result<Vec<Result<String, String>>, String> {
+    let live = live.ok_or("it has no running WebAssembly instance")?;
+    let sent = values.len();
+    let (read,): (Vec<Result<String, String>>,) = call_export(live, "apply-settings", (values,))?;
+    if read.len() == sent { Ok(read) } else { Err(format!("it answered {} of {sent} new settings", read.len())) }
 }
 
 /// A WebAssembly mod's `on_used` hook number `n`.
@@ -3291,7 +3307,8 @@ pub(crate) fn call_server_event(live: Option<&mut Live>, n: u32, ev: &super::eve
     let export = match which {
         0 => "call-server-tick",
         1 => "call-server-started",
-        _ => "call-server-stopping",
+        2 => "call-server-stopping",
+        _ => "call-setting-changed",
     };
     let ((), call): ((), ServerCall) = call_hook(live, export, call, |c| (n, c))?;
     for (id, m) in &call.tells {
@@ -3924,6 +3941,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 9e-2, bugs E7 and E9: a package's settings change while it runs, all or none, and its own code reads the new ones.
+    #[test]
+    fn a_packages_settings_change_while_it_runs() {
+        use crate::mods::weld_api::commands::tests::{Test, notes};
+        use crate::mods::weld_api::settings_file::Settings;
+        use crate::mods::weld_api::settings_live::tests::live_here;
+
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        let dir = std::env::temp_dir().join(format!("weld-package-live-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("hello_wasm.toml");
+        std::fs::write(&file, "").unwrap();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        reg.settings = Settings::in_dir(Some(dir.clone()));
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let (_, _here) = live_here(std::mem::take(&mut reg.settings).finished());
+        let commands = std::mem::take(&mut reg.commands);
+        drop(reg);
+        let t = Test::new("wasm_live", commands, &[]).unwrap();
+        let run = |command: &str| {
+            let (mut execution, mut stop) = t.start(&t.console(), command).unwrap();
+            let start = std::time::Instant::now();
+            while matches!(stop, crate::command::execution::ExecutionStop::Suspended) {
+                assert!(start.elapsed().as_secs() < 10, "{command} never ended");
+                let _in = t.runtime.enter();
+                crate::mods::weld_api::settings_live::tick(&t.server);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                stop = execution.poll_suspension();
+            }
+            notes()
+        };
+        assert_eq!(run("weld config hello_wasm greeting set Hi"), ["hello_wasm: `greeting` is now \"Hi\" (was \"Hello\")"]);
+        assert_eq!(run("weld config hello_wasm start set 4"), ["hello_wasm: `start` will be 4 from the next start (now 3)"]);
+        assert_eq!(run("hello_settings"), ["Hi 2.5 x5 2"], "its on_change ran once");
+        assert!(run("weld config hello_wasm limits set { most = 10 }")[0].contains("most is at most 9"));
+        // one good, one the mod refuses: neither
+        std::fs::write(&file, "greeting = \"Hi\"\nstart = 4\nwave.reach = 3\nlimits = { most = 10 }\n").unwrap();
+        let reload = |lines: usize| {
+            let _ = t.start(&t.console(), "reload").unwrap();
+            let start = std::time::Instant::now();
+            let mut said = Vec::new();
+            while said.len() < lines && start.elapsed().as_secs() < 10 {
+                t.runtime.block_on(async {
+                    crate::mods::weld_api::settings_live::tick(&t.server);
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                });
+                said.extend(notes());
+            }
+            said
+        };
+        assert!(reload(2)[0].contains("line 4: `limits` is"));
+        assert_eq!(run("hello_settings"), ["Hi 2.5 x5 2"]);
+        std::fs::write(&file, "greeting = \"Hi\"\nstart = 4\nwave.reach = 3\nlimits = { most = 7 }\n").unwrap();
+        assert_eq!(reload(2), ["hello_wasm: `wave.reach` is now 3.0 (was 2.5)", "hello_wasm: `limits` is now { most = 7, name = \"x\" } (was { most = 5, name = \"x\" })"]);
+        assert_eq!(run("hello_settings"), ["Hi 3 x7 2"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_client_part_must_match_its_mod_toml_and_pass_the_checks() {
         let zip = |files: &[(&str, &[u8])]| {
@@ -3982,7 +4061,7 @@ mod tests {
         assert_eq!(notes(), ["red: You may not shout (by id: false).", "HELLO! (by id: true)", "HELLO! (by id: true)"]);
         // its settings (9e), read in a hook
         t.run(&t.console(), "hello_settings").unwrap();
-        assert_eq!(notes(), ["Hello 2.5 x5"]);
+        assert_eq!(notes(), ["Hello 2.5 x5 0"]);
         assert!(t.run(&t.console(), "hello block 0 64").is_err(), "a bad position is SteelMC's own reply");
     }
 

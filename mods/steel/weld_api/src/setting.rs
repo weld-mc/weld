@@ -145,8 +145,7 @@ pub(crate) type Check<T> = Box<dyn Fn(&T) -> Result<(), String> + Send + Sync>;
 /// A declared setting without its type: what checks and changes its value. Values are JSON text, as the mod read
 /// them (so a caller can tell which of the file's keys it didn't know).
 pub(crate) trait Keep: Send + Sync {
-    /// Checks a new value without taking it over (woven mods' from 9e-2).
-    #[allow(dead_code)]
+    /// Checks a new value without taking it over.
     fn check(&self, json: &str) -> Result<String, String>;
     fn set(&self, json: &str) -> Result<String, String>;
     /// Whether it was read while registering.

@@ -381,6 +381,19 @@ registering: a start setting), `polish_sparkle` (synced).
 - The guest's `apply-settings` and `call-setting-changed` are in, but the server doesn't call them before 9e-2.
 - Example Gems: `polish_sparkle` comes with 9e-4, which it's the test of.
 
+### As built: 9e-2, changing while running
+
+- `settings_live.rs` has the job queue and applies new values; `settings_command.rs` has `/weld config`. Both work on a
+  `Live`; the server has one, a test its own, and SteelMC's own tests none (so no `/weld` there).
+- Checks, new values and `on_change` all go in through `ModRef::enter_command`, 9d's way in for commands: it's timed per
+  call and hands too many changes back instead of failing the mod. No new path was needed.
+- `/weld` is registered before the mods' commands, so a mod's own `weld` gives way (`/<mod>:weld`), with the usual
+  warning. Without settings on the server there is no `/weld`.
+- A file that's gone is made again by `set` too, not only by `reset`, with the values the server has.
+- A struct is changed field by field, so the comments inside its table stay. The new text is read back and compared, as
+  when settings are added.
+- A `/reload` shows its mistakes and unknown keys in chat as well as in the log.
+
 ### Changes to other documents when built
 
 `api.md` §6's 9e row links here; its decision log gets C3, B1, W2 and the reserved channel; the comment at

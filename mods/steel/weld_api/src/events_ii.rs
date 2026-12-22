@@ -616,6 +616,10 @@ impl super::events::Events {
 
 /// Server ticks so far (`on_server_tick`'s count).
 static TICKS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn ticks() -> u64 {
+    TICKS.load(Ordering::Relaxed)
+}
 /// Whether `on_server_started` has fired.
 static STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -678,6 +682,7 @@ pub fn entity_died<E: LivingEntity + ?Sized>(entity: &E, source: &&DamageSource,
 /// closed).
 pub fn server_tick<N, J>(server: &Arc<Server>, _next: &mut N, _saves: &mut J) -> Option<()> {
     TICKS.fetch_add(1, Ordering::Relaxed);
+    super::settings_live::tick(server);
     let events = events()?;
     if !events.server_tick.is_empty() {
         events.server_event(&events.server_tick, "on_server_tick", server, 0);

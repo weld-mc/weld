@@ -788,6 +788,13 @@ arg = 0
 count = 1
 hook = "add_mod_commands"
 
+# `/reload` reads the mods' settings files again (src/settings_live.rs, step 9e-2); this is where who asked is known.
+[[inject]]
+file = "steel-core/src/command/builtins/reload.rs"
+target = "start_reload"
+at = "head"
+hook = "settings_reload"
+
 # An `int_range` argument's bounds.
 [[widen]]
 file = "steel-core/src/command/execution/score.rs"

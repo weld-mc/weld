@@ -9,12 +9,13 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use serde_json::Value;
 use toml_edit::{Document, DocumentMut, Item, Key, Table, TableLike};
 
 use super::Registrar;
+use super::settings_live::LIVE;
 use super::events_ii::{ServerEvent, ServerHandler};
 use super::hooks::Hook;
 pub use super::setting::{Bounds, Number, Setting, SettingValue};
@@ -40,18 +41,32 @@ pub struct Spec {
 }
 
 /// A declared setting.
+#[derive(Clone)]
 pub(crate) struct Declared {
     pub(crate) spec: Spec,
-    default: Value,
-    /// The file's value (JSON), if it has one; `line` is where.
-    from_file: Option<Value>,
-    line: Option<usize>,
+    pub(crate) default: Value,
+    /// The file's value (JSON) as last accepted, if it has one; `line` is where.
+    pub(crate) from_file: Option<Value>,
+    pub(crate) line: Option<usize>,
     /// The value in use, as the mod read it (JSON text).
     pub(crate) value: String,
     /// Read while the mod registered: a change waits for the next start.
     pub(crate) at_start: bool,
+    /// The value the next start will have, when that isn't the one in use (JSON text).
+    pub(crate) next: Option<String>,
     /// A woven mod's value; a package keeps its own.
-    keep: Option<Box<dyn Keep>>,
+    pub(crate) keep: Option<Arc<dyn Keep>>,
+}
+
+impl Declared {
+    /// Whether a change waits for the next start.
+    pub(crate) const fn waits(&self) -> bool {
+        self.at_start || self.spec.needs_restart
+    }
+    /// The file's value as last accepted, or the default.
+    pub(crate) fn accepted(&self) -> &Value {
+        self.from_file.as_ref().unwrap_or(&self.default)
+    }
 }
 
 impl std::fmt::Debug for Declared {
@@ -61,7 +76,7 @@ impl std::fmt::Debug for Declared {
 }
 
 #[derive(Debug)]
-enum File {
+pub(crate) enum File {
     /// Not looked at yet (read when the mod declares its first setting).
     Unread,
     Missing,
@@ -75,8 +90,8 @@ enum File {
 pub struct ModSettings {
     pub(crate) owner: &'static str,
     /// `None`: no files (SteelMC's own tests), only defaults.
-    path: Option<PathBuf>,
-    file: File,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) file: File,
     pub(crate) declared: Vec<Declared>,
     errors: Vec<String>,
 }
@@ -90,8 +105,6 @@ pub(crate) struct Settings {
     pub(crate) late: bool,
 }
 
-/// Every mod's settings, once registration ended.
-static MODS: Mutex<Vec<ModSettings>> = Mutex::new(Vec::new());
 /// Set by a world tool that only needs the installed mods' names: mistakes in the files are warnings.
 static MISTAKES_ARE_WARNINGS: AtomicBool = AtomicBool::new(false);
 
@@ -141,12 +154,16 @@ impl Settings {
     }
 
     /// Registration ended without mistakes: these are the server's settings.
-    pub(crate) fn publish(mut self) {
+    pub(crate) fn publish(self) {
+        *super::lock(&LIVE.mods) = self.finished();
+    }
+
+    pub(crate) fn finished(mut self) -> Vec<ModSettings> {
         self.mods.retain(|m| !m.declared.is_empty());
         for d in self.mods.iter_mut().flat_map(|m| &mut m.declared) {
             d.at_start |= d.keep.as_ref().is_some_and(|k| k.read_at_start());
         }
-        *super::lock(&MODS) = self.mods;
+        self.mods
     }
 
     #[cfg(test)]
@@ -158,7 +175,7 @@ impl Settings {
 /// From `weld_api`'s `init`, as the server starts: makes the missing files, adds the settings the others lack, and
 /// warns about keys no setting has.
 pub(crate) fn write_files() {
-    for m in super::lock(&MODS).iter() {
+    for m in super::lock(&LIVE.mods).iter() {
         for warning in m.unknown_keys() {
             log::warn!("[Weld API] {warning}");
         }
@@ -171,7 +188,7 @@ pub(crate) fn write_files() {
 }
 
 /// The text of a settings file: UTF-8, at most 1 MiB; `None` if there's none.
-fn read_file(path: &Path) -> Result<Option<String>, String> {
+pub(crate) fn read_file(path: &Path) -> Result<Option<String>, String> {
     let bytes = match std::fs::metadata(path) {
         Ok(m) if m.len() > MAX_FILE_BYTES => return Err(format!("{} is larger than 1 MiB", shown_path(path))),
         Ok(_) => std::fs::read(path),
@@ -185,7 +202,7 @@ fn read_file(path: &Path) -> Result<Option<String>, String> {
 }
 
 /// A path with `/` on Windows too: `config/weld` is joined with the file's name.
-fn shown_path(path: &Path) -> String {
+pub(crate) fn shown_path(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
 
@@ -196,7 +213,7 @@ fn line_of(text: &str, at: usize) -> usize {
     1 + text.as_bytes().iter().take(at).filter(|b| **b == b'\n').count()
 }
 
-fn parse(path: &Path, text: &str) -> Result<Document<String>, String> {
+pub(crate) fn parse(path: &Path, text: &str) -> Result<Document<String>, String> {
     let text = text.trim_start_matches(BOM).to_owned();
     Document::parse(text.clone()).map_err(|e| {
         let line = e.span().map(|s| format!(", line {}", line_of(&text, s.start))).unwrap_or_default();
@@ -205,12 +222,12 @@ fn parse(path: &Path, text: &str) -> Result<Document<String>, String> {
 }
 
 /// What a file has at a setting's name.
-enum Found {
+pub(crate) enum Found {
     Nothing,
     Value { value: Value, line: Option<usize>, written: String },
 }
 
-fn find(doc: &Document<String>, name: &str) -> Result<Found, (Option<usize>, String)> {
+pub(crate) fn find(doc: &Document<String>, name: &str) -> Result<Found, (Option<usize>, String)> {
     let mut table: &dyn TableLike = doc.as_table();
     let mut parts = name.split('.').peekable();
     while let Some(part) = parts.next() {
@@ -227,7 +244,7 @@ fn find(doc: &Document<String>, name: &str) -> Result<Found, (Option<usize>, Str
 }
 
 /// A TOML value as JSON; what JSON lacks is refused by name.
-fn to_json(item: &Item) -> Result<Value, String> {
+pub(crate) fn to_json(item: &Item) -> Result<Value, String> {
     fn table(t: &dyn TableLike) -> Result<Value, String> {
         t.iter().map(|(k, v)| Ok((k.to_owned(), to_json(v)?))).collect::<Result<serde_json::Map<_, _>, String>>().map(Value::Object)
     }
@@ -275,13 +292,13 @@ fn to_toml(value: &Value) -> Result<toml_edit::Value, String> {
 }
 
 /// A value as an admin would write it.
-fn shown(value: &Value) -> String {
+pub(crate) fn shown(value: &Value) -> String {
     to_toml(value).map_or_else(|_| value.to_string(), |v| v.to_string().trim().to_owned())
 }
 
 impl Spec {
     /// The limits in words: "a whole number from 1 to 16".
-    fn limits(&self) -> Option<String> {
+    pub(crate) fn limits(&self) -> Option<String> {
         match self.range {
             Some(Bounds::Whole(min, max)) => Some(format!("a whole number from {min} to {max}")),
             Some(Bounds::Decimal(min, max)) => Some(format!("a number from {min} to {max}")),
@@ -304,11 +321,20 @@ impl Spec {
     }
 
     /// The comment above it in the file.
-    fn comment(&self, default: &Value, at_start: bool) -> String {
+    fn comment(&self, default: &Value, waits: bool) -> String {
         let mut out = String::from("\n");
         for line in self.help.lines() {
             let _ = writeln!(out, "# {}", line.trim_end());
         }
+        let notes = self.notes(default, waits);
+        if !notes.is_empty() {
+            let _ = writeln!(out, "# {notes}");
+        }
+        out
+    }
+
+    /// Its limits, default, and whether a change waits: "1 to 16. Default: 8."
+    pub(crate) fn notes(&self, default: &Value, waits: bool) -> String {
         let mut notes = Vec::new();
         match self.range {
             Some(Bounds::Whole(min, max)) => notes.push(format!("{min} to {max}.")),
@@ -323,13 +349,10 @@ impl Spec {
         if !default.is_object() {
             notes.push(format!("Default: {}.", shown(default)));
         }
-        if self.needs_restart || at_start {
+        if waits {
             notes.push("A change needs a restart.".to_owned());
         }
-        if !notes.is_empty() {
-            let _ = writeln!(out, "# {}", notes.join(" "));
-        }
-        out
+        notes.join(" ")
     }
 }
 
@@ -374,7 +397,7 @@ impl ModSettings {
     }
 
     /// Where a mistake is, for its message: "config/weld/gems.toml, line 3".
-    fn place(&self, line: Option<usize>) -> String {
+    pub(crate) fn place(&self, line: Option<usize>) -> String {
         let path = self.path.as_ref().map(|p| shown_path(p)).unwrap_or_default();
         line.map_or_else(|| path.clone(), |l| format!("{path}, line {l}"))
     }
@@ -434,7 +457,7 @@ impl ModSettings {
         }
         let value = from_file.as_ref().unwrap_or(&default).to_string();
         let n = u32::try_from(self.declared.len()).unwrap_or(u32::MAX);
-        self.declared.push(Declared { spec, default, from_file, line: at, value: value.clone(), at_start: false, keep: None });
+        self.declared.push(Declared { spec, default, from_file, line: at, value: value.clone(), at_start: false, next: None, keep: None });
         (n, value)
     }
 
@@ -519,7 +542,7 @@ impl ModSettings {
             parse(path, text).map_err(|e| format!("{e}; its new settings aren't added"))?;
         }
         let made = old.is_none();
-        let text = old.unwrap_or_else(|| format!("# Settings of {}. Weld adds new ones as the mod gets them; your changes stay.\n", self.owner));
+        let text = old.unwrap_or_else(|| self.header());
         let (new, added) = self.with_missing(&text).map_err(|e| format!("{}: {e}; its new settings aren't added", shown_path(path)))?;
         if added.is_empty() {
             return Ok(None);
@@ -532,46 +555,151 @@ impl ModSettings {
         }))
     }
 
-    /// The file's text with every setting it lacks at its default, and their names.
-    fn with_missing(&self, text: &str) -> Result<(String, Vec<&str>), String> {
-        let bom = text.starts_with(BOM);
-        let windows = text.contains("\r\n");
-        let text = text.trim_start_matches(BOM);
-        let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.message().to_owned())?;
-        // A file of comments only: to toml_edit they're what follows the last setting, so they'd end up below.
-        let mut top = String::new();
-        if doc.as_table().is_empty() {
-            doc = DocumentMut::new();
-            text.clone_into(&mut top);
-            if !top.is_empty() && !top.ends_with('\n') {
-                top.push('\n');
-            }
-        }
-        let mut added = Vec::new();
-        for d in &self.declared {
-            if insert_missing(&mut doc, d)? {
-                added.push(d.spec.name.as_str());
-            }
-        }
-        let mut new = top + &doc.to_string();
-        // The admin's values must be exactly what they were: checked, since a table can be written in many ways.
-        let before = Document::parse(text.to_owned()).map_err(|e| e.message().to_owned())?;
-        let after = Document::parse(new.clone()).map_err(|e| format!("adding settings would break it ({})", e.message()))?;
-        let (old, mut now) = (to_json(before.as_item())?, to_json(after.as_item())?);
-        for name in &added {
-            remove(&mut now, name);
-        }
-        if !same_without_empty_tables(&old, &now) {
-            return Err("adding settings would change others".to_owned());
-        }
-        if windows {
-            new = new.replace("\r\n", "\n").replace('\n', "\r\n");
-        }
-        if bom {
-            new.insert(0, BOM);
-        }
-        Ok((new, added))
+    fn header(&self) -> String {
+        format!("# Settings of {}. Weld adds new ones as the mod gets them; your changes stay.\n", self.owner)
     }
+
+    /// A copy for work on its file off the main loop.
+    pub(crate) fn snapshot(&self) -> Self {
+        Self { owner: self.owner, path: self.path.clone(), file: File::Unread, declared: self.declared.clone(), errors: Vec::new() }
+    }
+
+    /// Changes setting `n` in the file, read fresh, and only that: the admin's other lines stay. A file that's gone is
+    /// made again, with the settings as the server has them.
+    pub(crate) fn write_value(&self, n: usize, new: &Value) -> Result<(), String> {
+        let path = self.path.as_ref().ok_or("there are no settings files here")?;
+        let old = read_file(path)?;
+        if let Some(text) = &old {
+            parse(path, text)?;
+        }
+        let text = self.with_value(old.as_deref(), n, new).map_err(|e| format!("{}: {e}", shown_path(path)))?;
+        if old.is_some_and(|old| old == text) {
+            return Ok(());
+        }
+        write(path, &text).map_err(|e| format!("couldn't write {}: {e}", shown_path(path)))
+    }
+
+    fn with_value(&self, text: Option<&str>, n: usize, new: &Value) -> Result<String, String> {
+        let d = self.declared.get(n).ok_or("no such setting")?;
+        let base = match text {
+            Some(text) => text.to_owned(),
+            None => {
+                let (mut text, _) = self.with_missing(&self.header())?;
+                for (i, other) in self.declared.iter().enumerate().filter(|(i, _)| *i != n) {
+                    if let Some(value) = &other.from_file {
+                        text = self.with_value(Some(&text), i, value)?;
+                    }
+                }
+                text
+            }
+        };
+        let (text, _) = edited(&base, |doc| {
+            put(doc, d, new)?;
+            Ok(vec![d.spec.name.clone()])
+        })?;
+        let written = Document::parse(text.trim_start_matches(BOM).to_owned()).map_err(|e| e.message().to_owned())?;
+        match find(&written, &d.spec.name) {
+            Ok(Found::Value { value, .. }) if value == *new => Ok(text),
+            _ => Err("the new value wouldn't read back the same".to_owned()),
+        }
+    }
+
+    /// The file's text with every setting it lacks at its default, and their names.
+    fn with_missing(&self, text: &str) -> Result<(String, Vec<String>), String> {
+        edited(text, |doc| {
+            let mut added = Vec::new();
+            for d in &self.declared {
+                if insert_missing(doc, d)? {
+                    added.push(d.spec.name.clone());
+                }
+            }
+            Ok(added)
+        })
+    }
+}
+
+/// Edits a file's text: `edit` answers which settings it changed; every other value must stay exactly what it was.
+fn edited(text: &str, edit: impl FnOnce(&mut DocumentMut) -> Result<Vec<String>, String>) -> Result<(String, Vec<String>), String> {
+    let bom = text.starts_with(BOM);
+    let windows = text.contains("\r\n");
+    let text = text.trim_start_matches(BOM);
+    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.message().to_owned())?;
+    // A file of comments only: to toml_edit they're what follows the last setting, so they'd end up below.
+    let mut top = String::new();
+    if doc.as_table().is_empty() {
+        doc = DocumentMut::new();
+        text.clone_into(&mut top);
+        if !top.is_empty() && !top.ends_with('\n') {
+            top.push('\n');
+        }
+    }
+    let changed = edit(&mut doc)?;
+    let mut new = top + &doc.to_string();
+    // The admin's values must be exactly what they were: checked, since a table can be written in many ways.
+    let before = Document::parse(text.to_owned()).map_err(|e| e.message().to_owned())?;
+    let after = Document::parse(new.clone()).map_err(|e| format!("the change would break it ({})", e.message()))?;
+    let (mut old, mut now) = (to_json(before.as_item())?, to_json(after.as_item())?);
+    for name in &changed {
+        remove(&mut old, name);
+        remove(&mut now, name);
+    }
+    if !same_without_empty_tables(&old, &now) {
+        return Err("the change would touch other settings".to_owned());
+    }
+    if windows {
+        new = new.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
+    if bom {
+        new.insert(0, BOM);
+    }
+    Ok((new, changed))
+}
+
+/// Gives a setting a new value in the document.
+fn put(doc: &mut DocumentMut, d: &Declared, new: &Value) -> Result<(), String> {
+    insert_missing(doc, d)?;
+    let mut table: &mut dyn TableLike = doc.as_table_mut();
+    let mut parts = d.spec.name.split('.').peekable();
+    while let Some(part) = parts.next() {
+        let item = table.get_mut(part).ok_or("a table is missing")?;
+        if parts.peek().is_none() {
+            return replace(item, new);
+        }
+        table = item.as_table_like_mut().ok_or_else(|| format!("`{part}` isn't a table"))?;
+    }
+    Ok(())
+}
+
+/// Replaces a value, keeping the comments around it; a table is changed key by key.
+fn replace(item: &mut Item, new: &Value) -> Result<(), String> {
+    if to_json(item).is_ok_and(|old| old == *new) {
+        return Ok(());
+    }
+    if let (Some(table), Value::Object(map)) = (item.as_table_like_mut(), new) {
+        let gone: Vec<String> = table.iter().map(|(k, _)| k.to_owned()).filter(|k| !map.contains_key(k)).collect();
+        for key in &gone {
+            table.remove(key);
+        }
+        for (key, value) in map {
+            match table.get_mut(key) {
+                Some(old) => replace(old, value)?,
+                None => {
+                    table.insert(key, Item::Value(to_toml(value)?));
+                }
+            }
+        }
+        // the last key of a `{ .. }` takes the space before the `}` with it
+        if !gone.is_empty() && let Item::Value(toml_edit::Value::InlineTable(t)) = item {
+            t.fmt();
+        }
+        return Ok(());
+    }
+    let mut value = to_toml(new)?;
+    if let Item::Value(old) = item {
+        *value.decor_mut() = old.decor().clone();
+    }
+    *item = Item::Value(value);
+    Ok(())
 }
 
 /// Puts a setting in the document at its default, under its comment, unless it's there.
@@ -599,7 +727,7 @@ fn insert_missing(doc: &mut DocumentMut, d: &Declared) -> Result<bool, String> {
     if table.contains_key(last) {
         return Ok(false);
     }
-    let comment = if own_line { d.spec.comment(&d.default, d.at_start) } else { String::new() };
+    let comment = if own_line { d.spec.comment(&d.default, d.waits()) } else { String::new() };
     // a struct or map gets a `[table]` of its own, a line for each field
     if own_line && let Value::Object(map) = &d.default && !map.is_empty() {
         let mut new = Table::new();
@@ -649,7 +777,7 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// "; a line that works: `radius = 8`", for a mistake's message.
-fn works(name: &str, default: &Value) -> String {
+pub(crate) fn works(name: &str, default: &Value) -> String {
     let key = name.rsplit('.').next().unwrap_or(name);
     if default.is_object() { String::new() } else { format!(" (a line that works: `{key} = {}`)", shown(default)) }
 }
@@ -764,7 +892,7 @@ impl<T: SettingValue> SettingBuilder<'_, '_, T> {
             Ok(default) => {
                 let kept = Kept { setting, default, check };
                 of.checked(n, kept.set(&value));
-                of.declared[n as usize].keep = Some(Box::new(kept));
+                of.declared[n as usize].keep = Some(Arc::new(kept));
             }
             Err(why) => of.checked(n, Err(why)),
         }
@@ -889,6 +1017,32 @@ mod tests {
         assert_eq!(settings.mods()[0].unknown_keys().len(), 2, "old_key and other");
     }
 
+    /// Bug E2: a `set` changes its own value only, however the file has it, and keeps the comments around it.
+    #[test]
+    fn a_new_value_keeps_everything_else() {
+        let declare = |reg: &mut Registrar<'_>| {
+            reg.setting("sense.radius", 8).register();
+            reg.setting("limits", limits()).register();
+        };
+        let new = serde_json::json!({ "most": 6, "name": "y", "per_world": { "b": 1 } });
+        for (i, (old, n, new, want)) in [
+            ("a = 0x10 # hex\n[sense] # s\nradius = 3 # near\n[z]\n", 0, 5.into(), "a = 0x10 # hex\n[sense] # s\nradius = 5 # near\n[z]\n"),
+            ("sense.radius = 3\n", 0, 5.into(), "sense.radius = 5\n"),
+            ("sense = { radius = 3, x = 1 } # s\n", 0, 5.into(), "sense = { radius = 5, x = 1 } # s\n"),
+            ("[limits]\n# many\nmost = 5 # five\nextra = 1\nname = \"x\"\n[limits.per_world]\n# bee\nb = 2\n", 1, new.clone(),
+                "[limits]\n# many\nmost = 6 # five\nname = \"y\"\n[limits.per_world]\n# bee\nb = 1\n"),
+        ].into_iter().enumerate() {
+            let dir = folder(&format!("value{i}"), Some(old));
+            let (_, settings, errors) = with(&dir, declare);
+            assert!(errors.is_empty() || i == 3, "{errors:?}");
+            settings.mods()[0].snapshot().write_value(n, &new).unwrap();
+            assert_eq!(text(&dir), want);
+        }
+        let dir = folder("value", Some("x = 1\n"));
+        with(&dir, declare).1.mods()[0].write_value(0, &3.into()).unwrap();
+        assert!(text(&dir).starts_with("x = 1\n") && text(&dir).contains("# Default: 8.\nradius = 3\n"), "{}", text(&dir));
+    }
+
     /// The ways a table can be written: each still gets its new setting, and stays valid.
     #[test]
     fn settings_are_added_to_any_kind_of_table() {
@@ -984,7 +1138,7 @@ mod tests {
         let dir = folder("start", None);
         let ((a, b, c), mut settings, errors) = with(&dir, |reg| {
             let a = reg.setting("a", 1).register();
-            let b = reg.setting("b", 1).check(move |_| { a.get(); Ok(()) }).register();
+            let b = reg.setting("b", 1).check(move |_| { let _ = a.get(); Ok(()) }).register();
             let c = reg.setting("c", 1).register();
             assert_eq!(c.get(), 1);
             (a, b, c)
@@ -1029,7 +1183,7 @@ mod tests {
         let dir = folder("late", None);
         let (_, mut settings, errors) = with(&dir, |reg| {
             let s = reg.setting("s", 1).register();
-            reg.blocks().with_tag("minecraft:beds").each(move |_, _| { s.get(); });
+            reg.blocks().with_tag("minecraft:beds").each(move |_, _| { let _ = s.get(); });
             crate::mods::weld_api::changes::run_late(reg);
         });
         assert!(errors.is_empty(), "{errors:?}");
