@@ -32,10 +32,12 @@ mods stay as fast as the server's own code. The goal: the modpacks you like, on 
 - ✅ Their own screens, HUD elements and key bindings (with Weld Client)
 - ✅ Gameplay: reacting to breaking, placing, using, damage, death, chat, respawning and more
 - ✅ Saving their own data per player, world, chunk and block
+- ✅ Commands and permissions of their own
+- ✅ Settings in one tidy file per mod, changed while the server runs with `/weld config` or `/reload`
 - ✅ Safe removal: take a mod out, and Weld offers to clean its blocks and items out of your world, with a backup
 - ✅ Sandboxed mods: a mod that breaks can't corrupt the server; it saves and stops cleanly, or only that mod is
   switched off, as the owner chooses
-- ⬜ Next: commands, settings, block entities, sounds and particles, world generation, new mobs, biomes
+- ⬜ Next: block entities (machines and storage), sounds and particles, world generation, new mobs, biomes
 
 The full roadmap is the step list in [`docs/design/api.md`](docs/design/api.md).
 
@@ -98,8 +100,8 @@ one-click Weld app for players and hosts is planned.
 
 ## Where it's going
 
-1. **Now: the full mod API**, so every kind of mod is possible: commands, settings, machines, world generation,
-   new mobs, biomes.
+1. **Now: the full mod API**, so every kind of mod is possible: machines, storage, world generation, new mobs,
+   biomes.
 2. **Then: performance**, measured against Fabric servers and published with the method.
 3. **Later: Fabric mods on Weld**, running the mods you already know on a Rust server.
 4. **The Weld app**: one place to find servers and mods, install them and host your own.

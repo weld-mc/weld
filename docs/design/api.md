@@ -122,7 +122,7 @@ Ordered by what most mods need and what later steps build on.
 | 9b | **Events** II: item use, entity damage and death, player tick, respawn, chat, block interact before `on_used`, server tick and start/stop | VeinMiner-like, Starter Kit-like, Hardcore Revival-like | ruby pickaxe vein-mines ruby ore |
 | 9c | **Saved data**: per player, per world, per chunk, per block; kept in the save, removed with the mod | Waystones, OPAC, Lootr, Curios' slots | the polisher keeps its progress; a player's ruby count |
 | 9d | **Commands and permissions** | OPAC, WorldEdit-like, every mod's `/mod reload` | `/gems` |
-| 9e | **Config**: a mod's settings file, checked, reloaded, synced to Weld Client | every mod | ruby sense radius as a setting |
+| 9e | **Config** ([step9e.md](step9e.md)): a mod's settings file, checked, reloaded, synced to Weld Client | every mod | ruby sense radius as a setting |
 | 9f | **Block entities**: a block that holds items and data, ticks, has a screen (8c's screens on top) | Supplementaries, storage mods, Farmer's Delight | the polisher as a block entity (its items stay when closed) |
 | 9g | **Registries** I: sounds, particles, effects, attributes by call; enchantments, damage types and trims as **data files** (they are in 26.3), on 9a's reader | Easy Magic, VeinMiner Enchantment, AttributeFix | a "ruby sight" effect; a polish sound |
 | 9h | **Data files** II: structures (templates, pools, processors, structure sets), features (a modded ore generates), advancements | YUNG's, Dungeons and Taverns, Towns and Towers; every ore mod | ruby ore generates; a small ruby shrine |
@@ -1422,3 +1422,7 @@ disappears from the tree.
 | 2026-12-20 | 9a reads data files at start into SteelMC's types (tags, recipes) and Weld's `Loot` (block loot); WIT 0.1.13 is a version bump with no new functions | build-free for packages; files are read on the host, so guests need no new types; the bump dates packages (review rounds 1–2) |
 | 2026-12-20 | 9b: damage and death through the weaver learning trait defaults (D1); breaks from handlers queued to the player's tick (V2); `Cancel` plus `Handled` for uses; chat and server tick at `head`s of `queue_player_chat` and `tick_command_data_autosave`; `/kill` and the void not asked; `set_amount` (review 1) | one site for every entity; no reentrancy in `destroy_block`; the draft's sites couldn't be woven (by-value `self`, a receiver with a call) |
 | 2026-12-20 | Finish line: the top 100 Fabric mods needing the server, minus engine changes and Java libraries | Sjims's "every kind of mod" made measurable; engine changes are woven or step 10, Java libraries Phase 4 |
+| 2026-12-22 | 9e: settings are declared in code (C3), not in a `config.toml`; that stays for woven mods without the API | one source for both forms, checked and shown by Weld |
+| 2026-12-22 | 9e: a mistake in a settings file stops the start (B1), listing all | a server never runs on values nobody chose |
+| 2026-12-22 | 9e: `/weld config` for every mod and `/reload` for edited files; a package keeps its own copy of a value (W2) | no mod writes a reload command, and `get` costs the same in both forms |
+| 2026-12-22 | 9e: message channels starting with `weld:` are reserved | synced settings use `weld:settings` |

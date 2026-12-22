@@ -1,6 +1,6 @@
 # 9e. Config: a mod's settings
 
-**Reviewed, ready to build** (2026-12-22): draft 4, the self-review and three review rounds folded in; round 3 found
+**Built** (0.2.20, 2026-12-22), as designed but for the "As built" notes. The design: draft 4, the self-review and three review rounds folded in; round 3 found
 it ready with its two points added, which are in. A mod says what admins can set; Weld makes the file, checks it,
 reloads it, gives every mod commands to see and change its settings, and sends the ones a mod marks to its client
 part. Both forms, one source. Builds on 9d-1's commands; nothing here needs 9d-2's `allowed`. Its place in the

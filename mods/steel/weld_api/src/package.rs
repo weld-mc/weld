@@ -69,7 +69,7 @@ pub use super::hooks::{Held, State as BlockView};
 use weld::api::log::Level;
 
 /// The folder packages are loaded from, in the server's working folder. Fixed: the registry is also built by
-/// SteelMC's tests and the world tools, which read no server config (wasm.md §2).
+/// SteelMC's tests and the world tools, which don't read SteelMC's own config (wasm.md §2).
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";

@@ -192,6 +192,9 @@ the mod is part of the core crate.
 
 ### Settings
 
+A mod that uses Weld's API declares its settings in code (`reg.setting(..)`, design `docs/design/step9e.md`), and has no
+`config.toml`. This is for the others:
+
 A mod's `config.toml` holds its default settings. On first start it's copied to `config/weld/<id>.toml` in the
 server folder for players to edit, and the mod reads it with `weld::config::<Settings>()` (a helper Weld adds to
 every mod, next to `weld::ID`).

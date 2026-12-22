@@ -3,6 +3,29 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## 0.2.20 (2026-12-22): Phase 2 step 9e, settings
+
+Design: `docs/design/step9e.md` (with its "As built" notes for 9e-1 to 9e-4). No Weld Client change.
+- Mods **declare settings in code**: `reg.setting("sense_radius", 8).range(1, 16).help("..").register()` gives a
+  handle to `get()` in any hook. A setting is a number, `bool`, text, list, map or a struct with serde's derives.
+- Weld **makes and keeps the file**, `config/weld/<mod>.toml`: each setting under its help, limits and default. New
+  settings are added; the admin's comments, order and other keys stay. A misspelled name gets a warning with the
+  nearest one.
+- **`/weld config <mod> <setting> set <value>`** (ops only) changes one while the server runs, and `/reload` reads
+  files edited by hand: all of a mod's changes go in, or none. `.on_change(..)` runs the mod's code after a change. A
+  setting a mod read while registering waits for the next start, and the command says so.
+- **`.synced()`** sends a setting to the mod's client part, at join and after every change:
+  `ctx.setting::<bool>("polish_sparkle")` and `c.on_setting(..)` in `weld-client-mod`.
+- **Weld's own settings** (`weld_api.toml`) work the same, so the install message, `on_mod_failure` and the time limits
+  change live.
+- **Changed: a mistake in a settings file stops the start**, listing every mistake with its line. Before, one typo in
+  `weld_api.toml` gave every setting its default. The time limits have a smallest and largest value now
+  (`tick_limit_ms`: 50 to 600,000).
+- Message channels starting with `weld:` are Weld's own; mods can't use them.
+- Woven mods that don't use the API keep `config.toml` and `weld::config`.
+- WebAssembly mods: WIT `weld:api@0.1.17`; `weld-mod` gains the same settings.
+- Example Gems: `sense_radius`, `vein_size`, `polish_ticks` and `polish_sparkle`.
+
 ## 0.2.19 (2026-12-22): Phase 2 step 9d, commands and permissions
 
 Design: `docs/design/api.md` 9d (with its "As built" notes for 9d-1 and 9d-2). Needs Weld Client 0.1.7 when a mod's
