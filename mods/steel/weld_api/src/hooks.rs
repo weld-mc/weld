@@ -565,6 +565,15 @@ pub(crate) enum Hook<F> {
     Wasm(u32),
 }
 
+impl<F> std::fmt::Debug for Hook<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Native(_) => f.write_str("Native"),
+            Self::Wasm(n) => write!(f, "Wasm({n})"),
+        }
+    }
+}
+
 /// The hooks a block was given (on its builder).
 #[derive(Clone, Default)]
 pub(crate) struct HookSet {

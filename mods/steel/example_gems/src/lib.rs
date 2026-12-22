@@ -7,6 +7,14 @@ use weld_mod::hooks::Hand;
 use weld_mod::prelude::*;
 
 pub fn register(reg: &mut Registrar) {
+    // Step 9e's settings: Weld keeps them in `config/weld/example_gems.toml`, each under its help and limits.
+    let sense_radius = reg.setting("sense_radius", 8).range(1, 16).help("How far ruby sense (the K key) reaches, in blocks.").register();
+    let vein_size =
+        reg.setting("vein_size", 16).range(0, 64).help("The most ruby ore one swing of the ruby pickaxe mines after the first; 0 turns it off.").register();
+    let polish_ticks = reg.setting("polish_ticks", 60).range(1, 1200).help("How long the Ruby Polisher takes per ruby, in ticks (20 are a second).").register();
+    // The polisher's screen is built with it, so it's the value the server started with: a change needs a restart.
+    let polish_ticks = polish_ticks.get();
+
     // Diamond ore's settings and behaviour (its experience), mined like it, dropping a ruby: itself with
     // silk touch, more with fortune, nothing with the wrong tool.
     let ore = reg
@@ -64,7 +72,7 @@ pub fn register(reg: &mut Registrar) {
     reg.item("ruby_candy").copy_of("minecraft:sugar").model("minecraft:item/sugar").food(3, 0.4).register();
 
     // The Ruby Polisher (step 8c): a screen described by data, drawn by Weld Client. A ruby in, press "Polish",
-    // the arrow fills over 3 seconds, a polished ruby out. Shift-clicks go where vanilla's furnace sends them;
+    // the arrow fills over 3 seconds (`polish_ticks`), a polished ruby out. Shift-clicks go where vanilla's furnace sends them;
     // what's in the screen goes back to the player when it closes, and it closes when they walk away.
     reg.item("polished_ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").stack_size(16).fire_resistant().register();
     // Step 9c-2's block data: each polisher counts the rubies it polished, kept across restarts; breaking it
@@ -82,7 +90,7 @@ pub fn register(reg: &mut Registrar) {
         .shift_click("player", "input", Fill::Forward)
         .inventory_hotbar_fallback()
         .progress("progress", 79, 34, 24, 17, "minecraft:container/furnace/burn_progress")
-        .max(POLISH_TICKS)
+        .max(polish_ticks)
         .button("polish", 52, 58, 72, 20)
         .label("Polish")
         .reach_from_block()
@@ -99,7 +107,7 @@ pub fn register(reg: &mut Registrar) {
             }
             if ctx.count("input") == 0 {
                 ctx.set_data("progress", 0); // the ruby was taken out: stop
-            } else if progress < POLISH_TICKS {
+            } else if progress < polish_ticks {
                 ctx.set_data("progress", progress + 1);
             } else if output_has_room(ctx) {
                 ctx.remove("input", 1);
@@ -136,14 +144,15 @@ pub fn register(reg: &mut Registrar) {
     reg.block_item(station);
     reg.block_tag("minecraft:mineable/pickaxe", station);
 
-    // Ruby sense (step 8d): hold K to sense ruby ore within 8 blocks. A HUD bar fills the closer the nearest
+    // Ruby sense (step 8d): hold K to sense ruby ore within 8 blocks (`sense_radius`). A HUD bar fills the closer the nearest
     // one is, and a line of text counts them, updated twice a second while held; letting go hides both. Players with Weld Client see the key in
     // Controls (under "Gems") and can rebind it.
     let closeness = reg.hud("sense_bar").bar("example_gems:hud/sense_bar").at(Anchor::TopCenter, 0, 24).register();
     let count = reg.hud("sense_text").text(48).at(Anchor::TopCenter, 0, 32).register();
     let show = move |ctx: &KeyContext<'_>| {
-        let (found, nearest) = sense(ctx);
-        ctx.hud().set(closeness, nearest.map_or(0.0, |d| 1.0 - d / (SENSE_RADIUS as f32 + 1.0)));
+        let radius = sense_radius.get();
+        let (found, nearest) = sense(ctx, radius);
+        ctx.hud().set(closeness, nearest.map_or(0.0, |d| 1.0 - d / (radius as f32 + 1.0)));
         ctx.hud().set_text(count, &match found {
             0 => "No ruby ore nearby".to_owned(),
             1 => "1 ruby ore nearby".to_owned(),
@@ -211,7 +220,7 @@ pub fn register(reg: &mut Registrar) {
         if ev.by_mod() || !ev.state().is("example_gems:ruby_ore") || !ev.tool().is("example_gems:ruby_pickaxe") || !ev.allowed(&vein_mine) {
             return;
         }
-        for pos in vein(&ev.world(), ev.pos()) {
+        for pos in vein(&ev.world(), ev.pos(), vein_size.get()) {
             ev.break_block_as_player(pos);
         }
     });
@@ -255,20 +264,17 @@ pub fn register(reg: &mut Registrar) {
         .register();
 }
 
-/// The most ruby ore one pickaxe swing mines, after the first block.
-const VEIN_SIZE: usize = 16;
-
-/// The ruby ore touching `start` (corners too), nearest first, up to `VEIN_SIZE` blocks; `start` itself is
+/// The ruby ore touching `start` (corners too), nearest first, up to `most` blocks; `start` itself is
 /// already broken.
-fn vein(world: &weld_mod::hooks::World, start: Pos) -> Vec<Pos> {
+fn vein(world: &weld_mod::hooks::World, start: Pos, most: usize) -> Vec<Pos> {
     let mut seen = vec![start];
     let mut next = 0;
-    while next < seen.len() && seen.len() <= VEIN_SIZE {
+    while next < seen.len() && seen.len() <= most {
         let at = seen[next];
         next += 1;
         for (dx, dy, dz) in (-1..=1).flat_map(|x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| (x, y, z)))) {
             let pos = Pos { x: at.x + dx, y: at.y + dy, z: at.z + dz };
-            if seen.len() <= VEIN_SIZE && !seen.contains(&pos) && world.block_at(pos).is("example_gems:ruby_ore") {
+            if seen.len() <= most && !seen.contains(&pos) && world.block_at(pos).is("example_gems:ruby_ore") {
                 seen.push(pos);
             }
         }
@@ -276,14 +282,10 @@ fn vein(world: &weld_mod::hooks::World, start: Pos) -> Vec<Pos> {
     seen.split_off(1)
 }
 
-/// How far ruby sense reaches, in blocks.
-const SENSE_RADIUS: i32 = 8;
-
-/// The ruby ore around a position: how many, and how far the nearest is.
-fn sense(ctx: &KeyContext<'_>) -> (u32, Option<f32>) {
+/// The ruby ore within `r` blocks of the player: how many, and how far the nearest is.
+fn sense(ctx: &KeyContext<'_>, r: i32) -> (u32, Option<f32>) {
     let (world, at) = (ctx.world(), ctx.pos());
     let (mut found, mut nearest) = (0, None::<f32>);
-    let r = SENSE_RADIUS;
     for x in -r..=r {
         for y in -r..=r {
             for z in -r..=r {
@@ -297,9 +299,6 @@ fn sense(ctx: &KeyContext<'_>) -> (u32, Option<f32>) {
     }
     (found, nearest)
 }
-
-/// A polish takes 3 seconds.
-const POLISH_TICKS: i32 = 60;
 
 /// Whether one more polished ruby fits in the output (they stack to 16).
 fn output_has_room(ctx: &MenuContext<'_>) -> bool {

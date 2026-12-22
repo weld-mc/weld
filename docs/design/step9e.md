@@ -366,6 +366,21 @@ registering: a start setting), `polish_sparkle` (synced).
 4. **9e-4: synced settings**: the channel, `weld-client-mod`. *In game*: turn `polish_sparkle` off and on while a
    friend polishes. Then the release.
 
+### As built: 9e-1, declaring and reading
+
+- The value side (`Setting<T>`, reading JSON as `T`, filling in a struct's new fields, `.range`'s number types) is one
+  file, `weld_api/src/setting.rs`, compiled into both forms. The server's side is `settings_file.rs`.
+- The comment also says "A change needs a restart." for `.needs_restart()` and start settings. A struct or map default
+  gets a `[table]` of its own.
+- Before a file is written, the new text is read back and compared: every value the admin had must be the same, or
+  nothing is written. New settings in an inline or dotted table get no comment (there's no line for one).
+- A mod's text setting takes a `String` (`"ask".to_owned()`): a `&str` can't be read from a file.
+- **A mistake now reaches the log.** A release build's panic ended the process before SteelMC's log task wrote the
+  message, so any registration mistake could stop the start without a reason. `register_all` logs the list and waits
+  half a second first.
+- The guest's `apply-settings` and `call-setting-changed` are in, but the server doesn't call them before 9e-2.
+- Example Gems: `polish_sparkle` comes with 9e-4, which it's the test of.
+
 ### Changes to other documents when built
 
 `api.md` §6's 9e row links here; its decision log gets C3, B1, W2 and the reserved channel; the comment at

@@ -81,6 +81,8 @@ fn tool(args: &[String]) -> io::Result<i32> {
         }
         [cmd, saves, id] if cmd == "forget" => {
             let saves = &in_server_folder(saves)?;
+            // It only needs the installed mods' names (step9e.md: `check` and `content` stop on a bad settings file).
+            super::settings_file::mistakes_are_warnings();
             init_globals();
             if installed()?.contains(id.as_str()) {
                 return Err(io::Error::other(format!("`{id}` is installed on this server: take it out first")));

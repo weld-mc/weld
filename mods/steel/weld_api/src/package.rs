@@ -56,6 +56,7 @@ wasmtime::component::bindgen!({
         "weld:api/hooks.chat-event": ChatCall,
         "weld:api/hooks.player-event": PlayerCall,
         "weld:api/registrar.command-builder": CommandWire,
+        "weld:api/registrar.setting-builder": super::settings_file::Spec,
         "weld:api/hooks.command-event": CommandCall,
         "weld:api/hooks.suggest-context": super::commands::SuggestContext,
         "weld:api/hooks.block-test": super::commands::BlockTest,
@@ -67,12 +68,12 @@ pub use super::hooks::{Held, State as BlockView};
 
 use weld::api::log::Level;
 
-/// The folder packages are loaded from, in the server's working folder. Fixed: registration runs
-/// before the server's config is read (wasm.md §2).
+/// The folder packages are loaded from, in the server's working folder. Fixed: the registry is also built by
+/// SteelMC's tests and the world tools, which read no server config (wasm.md §2).
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 16;
+pub const API_PATCH: u32 = 17;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -595,6 +596,10 @@ struct State {
     menus: u32,
     huds: u32,
     keys: u32,
+    /// Its settings and file, while `register` runs.
+    settings: Option<super::settings_file::ModSettings>,
+    /// The settings it read while registering, by number.
+    settings_read: Vec<u32>,
     /// A mistake in how the mod used the interface (not a registration mistake), reported after.
     misuse: Vec<String>,
     /// What it prints, to the log line by line.
@@ -1163,7 +1168,66 @@ fn replay_menu(reg: &mut Registrar<'_>, spec: MenuSpec) {
     let _ = b.register();
 }
 
+impl State {
+    fn setting(&mut self, r: &Resource<super::settings_file::Spec>, f: impl FnOnce(&mut super::settings_file::Spec)) {
+        match self.table.get_mut(r) {
+            Ok(s) => f(s),
+            Err(e) => self.misuse.push(format!("a setting builder: {e}")),
+        }
+    }
+}
+
+impl weld::api::registrar::HostSettingBuilder for State {
+    fn new(&mut self, name: String, default: String) -> Resource<super::settings_file::Spec> {
+        self.table.push(super::settings_file::Spec { name, default, ..Default::default() }).expect("the resource table has room")
+    }
+    fn help(&mut self, r: Resource<super::settings_file::Spec>, text: String) {
+        self.setting(&r, |s| s.help = text);
+    }
+    fn int_range(&mut self, r: Resource<super::settings_file::Spec>, min: i64, max: i64) {
+        self.setting(&r, |s| s.range = Some(super::setting::Bounds::Whole(min, max)));
+    }
+    fn float_range(&mut self, r: Resource<super::settings_file::Spec>, min: f64, max: f64) {
+        self.setting(&r, |s| s.range = Some(super::setting::Bounds::Decimal(min, max)));
+    }
+    fn one_of(&mut self, r: Resource<super::settings_file::Spec>, values: Vec<String>) {
+        self.setting(&r, |s| s.one_of = values);
+    }
+    fn synced(&mut self, r: Resource<super::settings_file::Spec>) {
+        self.setting(&r, |s| s.synced = true);
+    }
+    fn needs_restart(&mut self, r: Resource<super::settings_file::Spec>) {
+        self.setting(&r, |s| s.needs_restart = true);
+    }
+    fn on_change(&mut self, r: Resource<super::settings_file::Spec>, hook: u32) {
+        self.setting(&r, |s| s.on_change = Some(super::hooks::Hook::Wasm(hook)));
+    }
+    fn register(&mut self, r: Resource<super::settings_file::Spec>) -> (u32, String) {
+        let spec = self.table.get(&r).cloned().unwrap_or_default();
+        let default = spec.default.clone();
+        match &mut self.settings {
+            Some(settings) => settings.declare(spec),
+            None => {
+                self.misuse.push(format!("setting `{}` is declared after `register` (in `blocks().each` or a hook); declare it in `register`", spec.name));
+                (u32::MAX, default)
+            }
+        }
+    }
+    fn drop(&mut self, r: Resource<super::settings_file::Spec>) -> wasmtime::Result<()> {
+        self.table.delete(r)?;
+        Ok(())
+    }
+}
+
 impl weld::api::registrar::Host for State {
+    fn setting_checked(&mut self, n: u32, value: Result<String, String>) {
+        if let Some(settings) = &mut self.settings {
+            settings.checked(n, value);
+        }
+    }
+    fn setting_read(&mut self, n: u32) {
+        self.settings_read.push(n);
+    }
     fn block_item(&mut self, block: u32) -> u32 {
         self.ops.push(Op::BlockItem(block));
         self.items += 1;
@@ -1571,7 +1635,7 @@ impl std::fmt::Debug for Live {
 
 /// Compiles a package and runs its `register`, returning what it asked for, its weld_api version, and
 /// the instance, kept running for its hooks.
-fn run_register(package: &Package, owner: &'static str) -> Result<(Vec<Op>, String, Live), String> {
+fn run_register(package: &Package, owner: &'static str, settings: &mut super::settings_file::ModSettings) -> Result<(Vec<Op>, String, Live), String> {
     let engine = engine();
     let wasm = package.wasm.as_deref().ok_or("it has no code")?;
     let component = Component::new(engine, wasm).map_err(|e| format!("its code doesn't load: {e:#}"))?;
@@ -1592,6 +1656,8 @@ fn run_register(package: &Package, owner: &'static str) -> Result<(Vec<Op>, Stri
         menus: 0,
         huds: 0,
         keys: 0,
+        settings: Some(settings.taken()),
+        settings_read: Vec::new(),
         misuse: Vec::new(),
         stdout: stdout.clone(),
         stderr: stderr.clone(),
@@ -1607,6 +1673,14 @@ fn run_register(package: &Package, owner: &'static str) -> Result<(Vec<Op>, Stri
     })();
     stdout.end_call();
     stderr.end_call();
+    // Handed back also when `register` failed: every mistake in the file is listed.
+    let state = store.data_mut();
+    if let Some(back) = state.settings.take() {
+        *settings = back;
+    }
+    for n in std::mem::take(&mut state.settings_read) {
+        settings.mark_at_start(n);
+    }
     let instance = match result {
         Ok(instance) => instance,
         Err(e) => return Err(format!("`register` failed: {}", failure(&e, &stderr.recent()))),
@@ -3489,10 +3563,15 @@ pub(crate) fn run_each(reg: &mut Registrar<'_>, n: u32, block: &super::changes::
         if let Some(m) = state.misuse.first() {
             return Err(format!("used the interface wrongly: {m}"));
         }
-        Ok(std::mem::take(&mut state.ops))
+        Ok((std::mem::take(&mut state.ops), std::mem::take(&mut state.settings_read)))
     });
     match ops {
-        Some(ops) => replay(reg, ops),
+        Some((ops, read)) => {
+            for n in read {
+                reg.settings.of(reg.owner).mark_at_start(n);
+            }
+            replay(reg, ops);
+        }
         None => reg.error(format_args!("`blocks().each` failed on \"{}\" (the reason is logged above)", block.key())),
     }
 }
@@ -3529,7 +3608,7 @@ fn load_one(reg: &mut Registrar<'_>, package: Package) {
     reg.out.mods.push(owner);
     // A data-only package registers nothing: its files are read with the other mods' (`data`).
     let ran = match &package.wasm {
-        Some(_) => run_register(&package, owner).map(|(ops, api, live)| (Some((ops, live)), api)),
+        Some(_) => run_register(&package, owner, reg.settings.of(owner)).map(|(ops, api, live)| (Some((ops, live)), api)),
         None => Ok((None, package.manifest.weld_api.clone())),
     };
     match ran {
@@ -3791,7 +3870,7 @@ mod tests {
         assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.16"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.17"));
         // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
         let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
         assert_eq!(reg.out.drops[0].loot, glow);
@@ -3803,6 +3882,46 @@ mod tests {
         let code: Vec<_> = reg.out.code.iter().map(|c| (c.owner, c.name, c.version)).collect();
         assert_eq!(code, [("hello_wasm", "Hello WASM", "0.1.0")]);
         assert!(reg.out.packages[0].client.is_none(), "moved into `code`");
+    }
+
+    /// Settings from a package (step9e.md): the file's values reach its code, reads while registering are marked in
+    /// `register` and in `each` (bug E6), and every mistake is listed (bug E19).
+    #[test]
+    fn a_packages_settings_come_from_its_file() {
+        use crate::mods::weld_api::settings_file::Settings;
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        let dir = std::env::temp_dir().join(format!("weld-package-settings-{}", std::process::id()));
+        let load = |text: &str| {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("hello_wasm.toml"), text).unwrap();
+            let mut registry = Registry::new_vanilla();
+            let mut reg = Registrar::new(&mut registry);
+            reg.settings = Settings::in_dir(Some(dir.clone()));
+            load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+            super::super::changes::run_late(&mut reg);
+            let mistakes = reg.settings.mistakes();
+            reg.errors.extend(mistakes);
+            (std::mem::take(&mut reg.settings), std::mem::take(&mut reg.errors))
+        };
+        // 8 for a float, a struct with a field missing
+        let (mut settings, errors) = load("greeting = \"Hi\"\nlimits = { most = 7 }\nwave.reach = 8\n");
+        assert!(errors.is_empty(), "{errors:?}");
+        let got: Vec<_> = settings.of("hello_wasm").declared.iter().map(|d| (d.spec.name.as_str(), d.value.as_str(), d.at_start)).collect();
+        assert_eq!(got, [
+            ("wave.reach", "8.0", false),
+            ("greeting", "\"Hi\"", false),
+            ("start", "3", true),
+            ("late", "true", true),
+            ("limits", "{\"most\":7,\"name\":\"x\"}", false),
+        ]);
+        let (_, errors) = load("greeting = \"Yo\"\nstart = 1.5\nlimits = { most = 10 }\n");
+        assert_eq!(errors.len(), 3, "{errors:#?}");
+        for (e, want) in errors.iter().zip(["line 1: `greeting` is \"Yo\"", "line 2: `start` is 1.5, which is refused", "line 3: `limits` is"]) {
+            assert!(e.starts_with("mod `hello_wasm`: ") && e.contains(want), "{e}");
+        }
+        assert!(errors[2].contains("most is at most 9"), "{errors:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3842,7 +3961,7 @@ mod tests {
         load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         let commands = std::mem::take(&mut reg.commands);
-        assert_eq!(commands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["hello"]);
+        assert_eq!(commands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["hello_settings", "hello"]);
         let t = Test::new("wasm_command", commands, &[]).unwrap();
         let ann = t.join(PLAIN, "Ann");
         t.run(&t.player(&ann), "hello").unwrap();
@@ -3861,6 +3980,9 @@ mod tests {
             t.run(&source, "hello loud").unwrap();
         }
         assert_eq!(notes(), ["red: You may not shout (by id: false).", "HELLO! (by id: true)", "HELLO! (by id: true)"]);
+        // its settings (9e), read in a hook
+        t.run(&t.console(), "hello_settings").unwrap();
+        assert_eq!(notes(), ["Hello 2.5 x5"]);
         assert!(t.run(&t.console(), "hello block 0 64").is_err(), "a bad position is SteelMC's own reply");
     }
 

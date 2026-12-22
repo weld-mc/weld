@@ -76,7 +76,9 @@ pub mod question;
 pub use question::{capture_cancel, console_line, console_reader};
 pub mod removal;
 pub mod saved;
+pub mod setting;
 pub mod settings;
+pub mod settings_file;
 pub mod swap;
 pub mod world;
 pub mod writes;
@@ -373,6 +375,10 @@ pub struct Registrar<'a> {
     permission_names: std::collections::HashSet<(&'static str, String)>,
     /// The commands, in load order (api.md 9d).
     commands: Vec<commands::CommandSpec>,
+    /// The mods' settings and files (step9e.md).
+    pub(crate) settings: settings_file::Settings,
+    /// While it exists, a setting's `get` on this thread marks it as read at start.
+    _registering: setting::Registering,
 }
 
 impl<'a> Registrar<'a> {
@@ -403,6 +409,8 @@ impl<'a> Registrar<'a> {
             data_keys: std::collections::HashSet::new(),
             permission_names: std::collections::HashSet::new(),
             commands: Vec::new(),
+            settings: settings_file::Settings::new(),
+            _registering: setting::Registering::start(),
         }
     }
 
@@ -1377,14 +1385,23 @@ fn register_all(registry: &mut Registry) {
     data_and_late_pass(&mut reg, &woven);
     loot::check_declared(&mut reg);
     reg.build_tabs();
+    let mistakes = reg.settings.mistakes();
+    reg.errors.extend(mistakes);
     if !reg.errors.is_empty() {
         let list = reg.errors.iter().map(|e| format!("\n  - {e}")).collect::<String>();
+        // The server's log is written by a task of its own, and a release build's panic ends the process before that
+        // task gets to the panic's message: log the list and give it time, or the start stops without a reason.
+        if !cfg!(test) {
+            log::error!("Weld: the server can't start until this is fixed:{list}");
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
         panic!("Weld: registration failed:{list}");
     }
     *lock(&PENDING_BLOCK_BEHAVIORS) = block_behaviors_with_adapter(&mut reg);
     *lock(&PENDING_ITEM_BEHAVIORS) = std::mem::take(&mut reg.item_behaviors);
     events::freeze(std::mem::take(&mut reg.events));
     commands::freeze(std::mem::take(&mut reg.commands));
+    std::mem::take(&mut reg.settings).publish();
     steel_registry::weld::set_light_overrides(&reg.out.light);
     let _ = REGISTERED.set(reg.out);
 }
@@ -1538,6 +1555,7 @@ fn install_register_hook() {
 }
 
 pub fn init() {
+    settings_file::write_files();
     match registered() {
         Some(r) => log::info!(
             "[Weld API] {} mod(s) registered {} block(s) and {} item(s); {} WebAssembly mod(s) loaded from {}/",

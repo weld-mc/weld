@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 weld-mod = { path = "../../../crates/weld-mod" }
+serde = { version = "1", features = ["derive"] }
 
 # Its own workspace, so building it here doesn't look for Weld's.
 [workspace]

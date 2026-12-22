@@ -3,7 +3,7 @@
 // Versions (wasm.md §1): additions go in a patch version while on 0.1 (a mod built for 0.1.0 runs on a
 // 0.1.1 server); the server reads a mod's version from its imports. Builders and contexts are resources,
 // not records, so they can grow without breaking older mods.
-package weld:api@0.1.16;
+package weld:api@0.1.17;
 
 /// Declared drops (`loot_model.rs`): a mod's `Loot` as a flat list of nodes. Children come before their
 /// parent, the root is last, and a node only points back (the server refuses a list that doesn't). Added in
@@ -730,6 +730,25 @@ interface registrar {
     /// Declares a permission, `<mod id>.<name>` (0.1.16): lowercase letters, digits, `_` and `-`, dots between
     /// parts, once per mod; not under `command`, which the mod's commands use.
     declare-permission: func(name: string);
+    /// A setting being declared (0.1.17), kept in `config/weld/<mod id>.toml`. Values are JSON text.
+    resource setting-builder {
+        constructor(name: string, default: string);
+        help: func(text: string);
+        int-range: func(min: s64, max: s64);
+        float-range: func(min: f64, max: f64);
+        one-of: func(values: list<string>);
+        /// Sent to the mod's client part.
+        synced: func();
+        needs-restart: func();
+        /// Handler number `hook`, run through `call-setting-changed`.
+        on-change: func(hook: u32);
+        /// Its number and its value now. Only while `register` runs. Answer with `setting-checked`.
+        register: func() -> tuple<u32, string>;
+    }
+    /// How the mod read the value `register` gave (as JSON again), or why it refuses it.
+    setting-checked: func(setting: u32, value: result<string, string>);
+    /// The mod read this setting while registering: what it registered depends on it.
+    setting-read: func(setting: u32);
     /// Changing other blocks' drops (0.1.5): `change-drops` on a block the mod doesn't own, where the nodes
     /// at `current` (empty `pick`s) stand for `Loot::current()` (a new `loot-node` case would change the
     /// variant's type for every older package); `blocks-each`
@@ -814,4 +833,9 @@ world weld-mod {
     export call-command: func(hook: u32, cmd: borrow<command-event>) -> result<s32, string>;
     /// A suggestion hook (0.1.16): every candidate (the server keeps those matching what's typed).
     export call-suggest: func(hook: u32, ctx: borrow<suggest-context>) -> list<string>;
+    /// New values for settings (0.1.17): number, JSON text, and whether to take it over (else it's only checked).
+    /// Answers each value as the mod read it, or why it's refused; if any is refused, none is taken over.
+    export apply-settings: func(values: list<tuple<u32, string, bool>>) -> list<result<string, string>>;
+    /// A setting's `on-change` handler, after the change is in.
+    export call-setting-changed: func(hook: u32, ev: borrow<server-event>);
 }

@@ -162,6 +162,7 @@ impl<'a> Registrar<'a> {
 /// every drops change in the order made. Called by `register_all` after every mod has registered.
 pub(crate) fn run_late(reg: &mut Registrar<'_>) {
     let blocks_before = reg.out.blocks.len();
+    reg.settings.late = true;
     for late in std::mem::take(&mut reg.late) {
         let blocks = match reg.each_blocks(late.tag.as_deref()) {
             Ok(b) => b,

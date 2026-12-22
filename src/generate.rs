@@ -40,6 +40,9 @@ pub fn mod_files(server: &Server, mods: &[Mod]) -> Result<BTreeMap<PathBuf, Stri
             );
         }
     }
+    if let Some(m) = mods.iter().find(|m| m.is_api() && m.config_file().is_some()) {
+        anyhow::bail!("mod `{}`: a mode = \"api\" mod declares its settings in code (`reg.setting`), not in a config.toml", m.id());
+    }
     let mods_dir = server.mods_dir();
     for m in mods {
         let dir = mods_dir.join(m.id());
@@ -237,6 +240,10 @@ fn mods_rs(server: &Server, mods: &[Mod]) -> Result<String> {
             let name = m.manifest.name.as_deref().unwrap_or(m.id());
             s += &format!("    ({:?}, {:?}),\n", m.id(), name);
         }
+        s += "];\n\n/// The mods with a `config.toml` of their own, which can't also declare settings (`weld_api`).\npub const OWN_CONFIG: &[&str] = &[";
+        for m in mods.iter().filter(|m| m.config_file().is_some()) {
+            s += &format!("{:?}, ", m.id());
+        }
         s += "];\n";
         s += &assets_rs(mods)?;
         s += &data_rs(mods)?;
@@ -408,6 +415,11 @@ pub mod weld_mod {
         pub use super::super::weld_api::permissions::Permission;
     }
 
+    /// A mod's settings (step9e.md): `reg.setting("sense_radius", 8).range(1, 16).register()`, then `radius.get()`.
+    pub mod settings {
+        pub use super::super::weld_api::settings_file::{Setting, SettingBuilder};
+    }
+
     /// The names a mod uses.
     pub mod prelude {
         pub use super::commands::{Arg, CommandError, CommandEvent, SuggestContext, argument, literal};
@@ -419,6 +431,7 @@ pub mod weld_mod {
         pub use super::keys::{KeyContext, ModKey};
         pub use super::menus::{Fill, MenuContext, ModMenu};
         pub use super::permissions::Permission;
+        pub use super::settings::Setting;
         pub use super::saved::{BlockData, ChunkData, PlayerData, ServerData, WorldData};
         pub use super::state::ModState;
         pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};

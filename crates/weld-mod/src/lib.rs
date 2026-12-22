@@ -567,6 +567,12 @@ pub mod events_ii {
 
     /// What `on_server_tick`, `on_server_started` and `on_server_stopping` handlers get.
     pub struct ServerEvent<'a>(&'a host::ServerEvent);
+
+    impl<'a> ServerEvent<'a> {
+        pub(crate) const fn __new(ev: &'a host::ServerEvent) -> Self {
+            Self(ev)
+        }
+    }
     impl ServerEvent<'_> {
         /// Ticks since the server started (the first is 1).
         #[must_use]
@@ -2216,9 +2222,169 @@ pub mod prelude {
     pub use super::hooks::{Drops, Pos, State, Used};
     pub use super::loot::{Loot, Tier, Tool};
     pub use super::permissions::Permission;
+    pub use super::settings::Setting;
     pub use super::saved::{BlockData, ChunkData, PlayerData, ServerData, WorldData};
     pub use super::state::ModState;
     pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, OtherBlock, Registrar};
+}
+
+/// Settings' values (the same file as woven mods').
+#[path = "../../../mods/steel/weld_api/src/setting.rs"]
+mod setting;
+
+/// A mod's settings (step9e.md): `reg.setting("sense_radius", 8).range(1, 16).help("..").register()`, then
+/// `radius.get()` in any hook. Weld keeps them in `config/weld/<mod id>.toml`.
+pub mod settings {
+    use std::cell::RefCell;
+
+    use super::events_ii::ServerEvent;
+    use super::setting::{Bounds, Check, Keep, Kept, Number, SettingValue};
+    use super::{host, host_hooks};
+
+    pub use super::setting::Setting;
+
+    type ChangeHook = Box<dyn Fn(&ServerEvent<'_>) + Send + Sync>;
+
+    struct Declared {
+        number: u32,
+        keep: Box<dyn Keep>,
+        /// The server was told it's read while registering.
+        told: bool,
+    }
+
+    thread_local! {
+        static DECLARED: RefCell<Vec<Declared>> = const { RefCell::new(Vec::new()) };
+        static CHANGED: RefCell<Vec<ChangeHook>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// A setting being declared; see `Registrar::setting`.
+    #[must_use = "finish the setting with .register()"]
+    pub struct SettingBuilder<T: 'static> {
+        inner: host::SettingBuilder,
+        /// The default as JSON, or why it can't be.
+        default: Result<serde_json::Value, String>,
+        setting: Setting<T>,
+        check: Option<Check<T>>,
+    }
+
+    impl<T: SettingValue> SettingBuilder<T> {
+        pub(crate) fn new(name: &str, default: T) -> Self {
+            let encoded = super::setting::encode(&default);
+            let text = encoded.as_ref().map_or_else(|_| "null".to_owned(), ToString::to_string);
+            Self { inner: host::SettingBuilder::new(name, &text), default: encoded, setting: Setting::new(default), check: None }
+        }
+
+        /// The comment above it in the file.
+        pub fn help(self, text: &str) -> Self {
+            self.inner.help(text);
+            self
+        }
+
+        /// The smallest and largest value allowed.
+        pub fn range(self, min: T, max: T) -> Self
+        where
+            T: Number,
+        {
+            match T::bounds(min, max) {
+                Bounds::Whole(min, max) => self.inner.int_range(min, max),
+                Bounds::Decimal(min, max) => self.inner.float_range(min, max),
+            }
+            self
+        }
+
+        /// Any other rule for the value: `Err` says why not. It can't look at other settings (values that belong
+        /// together go in one struct).
+        pub fn check(mut self, rule: impl Fn(&T) -> Result<(), String> + Send + Sync + 'static) -> Self {
+            self.check = Some(Box::new(rule));
+            self
+        }
+
+        /// Sends it to the mod's client part. Players can read it there: not for secrets.
+        pub fn synced(self) -> Self {
+            self.inner.synced();
+            self
+        }
+
+        /// A change waits for the next start: for a setting read once after registering (`on_server_started`). One
+        /// read in `register` waits by itself.
+        pub fn needs_restart(self) -> Self {
+            self.inner.needs_restart();
+            self
+        }
+
+        /// Runs after a change while the server runs, with the new value.
+        pub fn on_change(self, hook: impl Fn(&ServerEvent<'_>, T) + Send + Sync + 'static) -> Self {
+            let setting = self.setting;
+            let n = CHANGED.with_borrow_mut(|v| {
+                v.push(Box::new(move |ev: &ServerEvent<'_>| hook(ev, setting.get())));
+                u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
+            });
+            self.inner.on_change(n);
+            self
+        }
+
+        /// Reads it from the mod's file. The handle works from now on.
+        pub fn register(self) -> Setting<T> {
+            let (number, value) = self.inner.register();
+            match self.default {
+                Ok(default) => {
+                    let kept = Kept { setting: self.setting, default, check: self.check };
+                    host::setting_checked(number, kept.set(&value).as_deref().map_err(String::as_str));
+                    DECLARED.with_borrow_mut(|v| v.push(Declared { number, keep: Box::new(kept), told: false }));
+                }
+                Err(why) => host::setting_checked(number, Err(&why)),
+            }
+            self.setting
+        }
+    }
+
+    impl SettingBuilder<String> {
+        /// The texts allowed.
+        pub fn one_of<S: Into<String>>(self, values: impl IntoIterator<Item = S>) -> Self {
+            let values: Vec<String> = values.into_iter().map(Into::into).collect();
+            self.inner.one_of(&values);
+            self
+        }
+    }
+
+    /// Runs a part of registration, then tells the server which settings it read.
+    #[doc(hidden)]
+    pub fn __registering(f: impl FnOnce()) {
+        let registering = super::setting::Registering::start();
+        f();
+        drop(registering);
+        DECLARED.with_borrow_mut(|v| {
+            for d in v.iter_mut().filter(|d| !d.told && d.keep.read_at_start()) {
+                host::setting_read(d.number);
+                d.told = true;
+            }
+        });
+    }
+
+    #[doc(hidden)]
+    pub fn __apply(values: &[(u32, String, bool)]) -> Vec<Result<String, String>> {
+        DECLARED.with_borrow(|v| {
+            let each = |n: u32, f: &dyn Fn(&dyn Keep) -> Result<String, String>| match v.iter().find(|d| d.number == n) {
+                Some(d) => f(&*d.keep),
+                None => Err(format!("the mod has no setting number {n}")),
+            };
+            let read: Vec<_> = values.iter().map(|(n, value, _)| each(*n, &|k| k.check(value))).collect();
+            if read.iter().all(Result::is_ok) {
+                for (n, value, _) in values.iter().filter(|(_, _, take)| *take) {
+                    let _ = each(*n, &|k| k.set(value)); // it just passed the same check
+                }
+            }
+            read
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn __call_changed(n: u32, ev: &host_hooks::ServerEvent) {
+        CHANGED.with_borrow(|v| match v.get(n as usize) {
+            Some(hook) => hook(&ServerEvent::__new(ev)),
+            None => panic!("the server asked for setting change handler {n}, which this mod never registered"),
+        });
+    }
 }
 
 /// A mod's own state: `static COUNT: ModState<u32> = ModState::new(0);` (the same file as woven mods').
@@ -2812,6 +2978,14 @@ impl Registrar {
     pub fn permission(&mut self, name: &str) -> permissions::Permission {
         host::declare_permission(name);
         permissions::Permission::new(Box::leak(name.to_owned().into_boxed_str()))
+    }
+
+    /// A setting admins can change, in `config/weld/<mod id>.toml` (made on the first start):
+    /// `let radius = reg.setting("sense_radius", 8).range(1, 16).help("How far it reaches.").register();`, then
+    /// `radius.get()` in any hook. Its type is the default's: a number, `bool`, `String`, a list, a map, or a struct
+    /// with serde's derives. `name`: lowercase letters, digits and `_`, with dots for tables.
+    pub fn setting<T: setting::SettingValue>(&mut self, name: &str, default: T) -> settings::SettingBuilder<T> {
+        settings::SettingBuilder::new(name, default)
     }
 
     /// A value kept per player across restarts (api.md 9c), as JSON: `get`, `set`, `update`, `remove` by the
@@ -3483,7 +3657,7 @@ macro_rules! export {
         impl $crate::bindings::Guest for __WeldMod {
             fn register() {
                 let mut reg = $crate::Registrar::__new();
-                $register(&mut reg);
+                $crate::settings::__registering(|| $register(&mut reg));
             }
             fn call_used(hook: u32, ctx: &$crate::bindings::weld::api::hooks::UseContext) -> $crate::bindings::Used {
                 $crate::hooks::__call_used(hook, ctx)
@@ -3522,7 +3696,7 @@ macro_rules! export {
                 $crate::events::__call_loot(hook, ev)
             }
             fn call_each(hook: u32, block: $crate::bindings::weld::api::registrar::OtherBlock) {
-                $crate::__call_each(hook, block)
+                $crate::settings::__registering(|| $crate::__call_each(hook, block))
             }
             fn call_menu_button(hook: u32, button: ::std::string::String, ctx: &$crate::bindings::weld::api::hooks::MenuContext) {
                 $crate::menus::__call_button(hook, &button, ctx)
@@ -3544,6 +3718,12 @@ macro_rules! export {
             }
             fn call_entity_death(hook: u32, ev: &$crate::bindings::weld::api::hooks::HurtEvent) {
                 $crate::events_ii::__call_entity_death(hook, ev)
+            }
+            fn apply_settings(values: ::std::vec::Vec<(u32, ::std::string::String, bool)>) -> ::std::vec::Vec<::std::result::Result<::std::string::String, ::std::string::String>> {
+                $crate::settings::__apply(&values)
+            }
+            fn call_setting_changed(hook: u32, ev: &$crate::bindings::weld::api::hooks::ServerEvent) {
+                $crate::settings::__call_changed(hook, ev)
             }
             fn call_server_tick(hook: u32, ev: &$crate::bindings::weld::api::hooks::ServerEvent) {
                 $crate::events_ii::__call_server(0, hook, ev)
