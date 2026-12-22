@@ -30,6 +30,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
       - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+        working-directory: crates/weld-client-mod
 
   steel:
     name: SteelMC check

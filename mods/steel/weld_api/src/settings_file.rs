@@ -24,6 +24,8 @@ use super::setting::{self, Check, Keep, Kept};
 
 const MAX_FILE_BYTES: u64 = 1 << 20;
 const MAX_NAME: usize = 64;
+/// A synced setting's value goes to players in one message (`messages::MAX_BODY`).
+const MAX_SYNCED: usize = 30_000;
 
 /// What a mod says about a setting; its value is the mod's business (`setting::Keep`).
 #[derive(Debug, Clone, Default)]
@@ -34,10 +36,10 @@ pub struct Spec {
     pub help: String,
     pub range: Option<Bounds>,
     pub one_of: Vec<String>,
-    /// Sent to the mod's client part (from 9e-4).
+    /// Sent to the mod's client part, for every player who has it.
     pub synced: bool,
     pub needs_restart: bool,
-    /// Runs after a change (from 9e-2).
+    /// Runs after a change.
     pub(crate) on_change: Option<Hook<ServerHandler>>,
 }
 
@@ -315,6 +317,9 @@ impl Spec {
 
     /// Whether a value is within the limits.
     pub(crate) fn allows(&self, value: &Value) -> Result<(), String> {
+        if self.synced && value.to_string().len() > MAX_SYNCED {
+            return Err(format!("must be at most {MAX_SYNCED} bytes long, since it's sent to players"));
+        }
         let ok = match self.range {
             Some(Bounds::Whole(min, max)) => value.as_i64().is_some_and(|n| (min..=max).contains(&n)),
             Some(Bounds::Decimal(min, max)) => value.as_f64().is_some_and(|n| (min..=max).contains(&n)),

@@ -405,6 +405,16 @@ registering: a start setting), `polish_sparkle` (synced).
   before.
 - `/weld` is now on every server with mods, since `weld_api` always has settings.
 
+### As built: 9e-4, synced settings
+
+- `messages.rs` packs and sends them (`send_settings`), `settings_live.rs` says when: `joined`, and after a change
+  before the `on_change` hooks. `weld-client-mod` keeps every value of a message before it runs a handler, so a handler
+  sees all the new ones.
+- A mod's `on_client_message` on a `weld:` channel is a registration error; `send_to_client` drops one with a debug
+  line, as any bad channel; the client part's `on_message` says so in the game's log.
+- The 30,000 byte limit is checked with the other limits, so it's a mistake with its line at the start.
+- `setting::<T>()` that doesn't fit the value gives `None` and a line in the game's log.
+
 ### Changes to other documents when built
 
 `api.md` §6's 9e row links here; its decision log gets C3, B1, W2 and the reserved channel; the comment at

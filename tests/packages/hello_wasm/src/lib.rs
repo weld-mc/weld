@@ -18,7 +18,7 @@ struct Limits {
 pub fn register(reg: &mut Registrar) {
     // Settings (9e): read in a hook, in `register`, in `blocks().each`, and with a rule of the mod's own.
     let reach = reg.setting("wave.reach", 2.5_f32).range(0.5, 8.0).help("How far a wave is seen.").register();
-    let greeting = reg.setting("greeting", "Hello".to_owned()).one_of(["Hello", "Hi"]).on_change(|ev, _| CHANGES.with(|n| *n += u32::from(ev.players().is_empty()) + 1)).register();
+    let greeting = reg.setting("greeting", "Hello".to_owned()).one_of(["Hello", "Hi"]).synced().on_change(|ev, _| CHANGES.with(|n| *n += u32::from(ev.players().is_empty()) + 1)).register();
     let start = reg.setting("start", 3).register();
     let late = reg.setting("late", true).register();
     let limits = reg.setting("limits", Limits { most: 5, name: "x".into() }).check(|l| if l.most > 9 { Err("most is at most 9".into()) } else { Ok(()) }).register();

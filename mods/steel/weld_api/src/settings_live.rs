@@ -14,6 +14,7 @@ use tokio::sync::oneshot::{self, error::TryRecvError};
 use toml_edit::Document;
 
 use crate::command::execution::{CommandSource, SteelCommandContext};
+use crate::player::Player;
 use crate::server::Server;
 
 use super::companion::Own;
@@ -131,6 +132,21 @@ pub(crate) fn tick(server: &Arc<Server>) {
     if let Some(live) = live() {
         live.tick(server);
     }
+}
+
+/// A player joined (from `player_joined_event`, before the mods' own handlers): every mod's synced settings, to its
+/// client part.
+pub(crate) fn joined(player: &Player) {
+    let Some(live) = live() else { return };
+    let all: Vec<_> = lock(&live.mods).iter().map(|m| (m.owner, synced(m, |_| true))).collect();
+    for (owner, values) in all {
+        super::messages::send_settings(player, owner, &values);
+    }
+}
+
+/// The values in use of a mod's synced settings, those `which` wants by number.
+fn synced(m: &ModSettings, which: impl Fn(usize) -> bool) -> Vec<(String, String)> {
+    m.declared.iter().enumerate().filter(|(n, d)| d.spec.synced && which(*n)).map(|(_, d)| (d.spec.name.clone(), d.value.clone())).collect()
 }
 
 impl Live {
@@ -338,25 +354,38 @@ impl Live {
         if mistakes.is_empty() { Ok(texts) } else { Err(Refused::Mistakes(mistakes)) }
     }
 
-    /// New values for one mod: all of them or none, then its `on_change` hooks. What changed, in words.
+    /// New values for one mod: all of them or none, then to players' client parts, then its `on_change` hooks. What changed, in words.
     fn take(&self, server: &Arc<Server>, owner: &'static str, news: Vec<New>, doc: Option<Document<String>>) -> Result<Vec<String>, Refused> {
         let texts = if news.is_empty() { Vec::new() } else { self.ask_about(owner, &news, true)? };
         let (mut lines, mut hooks) = (Vec::new(), Vec::new());
-        {
+        let to_send = {
             let mut mods = lock(&self.mods);
             let Some(m) = mods.iter_mut().find(|m| m.owner == owner) else { return Ok(lines) };
+            let mut now = Vec::new();
             for (new, text) in news.into_iter().zip(texts) {
                 let missing = new.from_file.is_none();
                 let d = &mut m.declared[new.n];
                 d.from_file = new.from_file;
                 d.line = new.line;
                 if let Some(line) = changed(d, text, &mut hooks) {
+                    if !d.waits() {
+                        now.push(new.n);
+                    }
                     let gone = if missing { " (it's not in the file, so the default)" } else { "" };
                     lines.push(format!("{owner}: {line}{gone}"));
                 }
             }
             if let Some(doc) = doc {
                 m.file = File::Read(doc);
+            }
+            synced(m, |n| now.contains(&n))
+        };
+        if !to_send.is_empty() {
+            for world in server.worlds.values() {
+                world.players.iter_players(|_, p| {
+                    super::messages::send_settings(p, owner, &to_send);
+                    true
+                });
             }
         }
         for (name, hook) in hooks {
@@ -719,6 +748,47 @@ pub(crate) mod tests {
         assert!(m.text().contains("slow = 9"));
         assert_eq!(m.handles.get(), 8);
         assert!(m.reload().wrong[0].contains("switched off"));
+    }
+
+    /// Bugs E12 and E14: a joining player's client part gets the synced settings, before the mod's own join hook; a
+    /// change goes to everyone who has the part; one that isn't synced, or waits, never leaves the server.
+    #[test]
+    fn synced_settings_go_to_players_with_the_client_part() {
+        use super::super::messages::tests::{SENT, WITH_PART, read_settings};
+        WITH_PART.set(Some("live_synced"));
+        let m = server("live_synced", "sparkle = false\n", |reg| {
+            reg.setting("sparkle", true).synced().register();
+            reg.setting("secret", 1).register();
+            reg.setting("long", String::new()).synced().register();
+            let start = reg.setting("start", 5).synced().register();
+            let _ = start.get();
+        });
+        let sent = || SENT.take().into_iter().map(|(to, body)| (to, read_settings(&body))).collect::<Vec<_>>();
+        let message = |values: &[(&str, &str)]| {
+            ("live_synced".to_owned(), values.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect::<Vec<_>>())
+        };
+        let (op, plain) = (m.t.join_op(), m.t.join(PLAIN, "Plain"));
+        let op_id = op.gameprofile.id();
+        super::super::menus::mark_with_client(op_id);
+        for p in [&op, &plain] {
+            super::super::events::player_joined_event::<_, _, _, ()>(&(), &p, &(), &());
+        }
+        assert_eq!(sent(), [(op_id, message(&[("sparkle", "false"), ("long", "\"\""), ("start", "5")]))], "not to one without Weld Client");
+
+        assert_eq!(m.set("sparkle", true).wrong, Vec::<String>::new());
+        assert_eq!(sent(), [(op_id, message(&[("sparkle", "true")]))], "only what changed");
+        for (name, new) in [("sparkle", Value::Bool(true)), ("secret", 2.into()), ("start", 9.into())] {
+            assert_eq!(m.set(name, new).wrong, Vec::<String>::new());
+            assert_eq!(sent(), [], "{name}: the same value, not synced, or waiting");
+        }
+        let long = "x".repeat(30_000);
+        assert!(m.live.set("live_synced", "long", Some(long.into())).unwrap_err().contains("sent to players"));
+        m.write("sparkle = false\nsecret = 3\nlong = \"y\"\nstart = 9\n");
+        assert!(m.reload().wrong.is_empty());
+        assert_eq!(sent(), [(op_id, message(&[("sparkle", "false"), ("long", "\"y\"")]))]);
+        super::super::menus::forget_player(op_id);
+        assert_eq!(m.set("sparkle", true).wrong, Vec::<String>::new());
+        assert_eq!(sent(), []);
     }
 
     /// Bug E16: Weld's own settings mean what they did (a file from before, all nine changed), already count while mods

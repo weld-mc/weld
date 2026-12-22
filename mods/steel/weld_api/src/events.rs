@@ -645,6 +645,7 @@ pub fn block_placed<T, E, R>(_item: &T, _event: &E, pos: &BlockPos, ctx: &&GameE
 /// in the world and their inventory sent (events.md: the join message comes too early).
 pub fn player_joined_event<S, T, U, R>(_server: &S, player: &&Arc<Player>, _token: &T, _restores: &U) -> Option<R> {
     super::hud::resend(player);
+    super::settings_live::joined(player);
     if let Some(events) = events().filter(|e| !e.player_joined.is_empty()) {
         events.player_joined(player, &player.get_world());
     }

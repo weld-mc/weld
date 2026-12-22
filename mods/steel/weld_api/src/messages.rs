@@ -27,6 +27,11 @@ use super::hooks::{Hook, Limits, ModRef, Pos, World};
 pub const MAX_BODY: usize = 32_767;
 /// The longest channel name, in characters.
 pub const MAX_CHANNEL: usize = 64;
+/// Channels starting with this are Weld's own: no mod sends or receives on them.
+pub const RESERVED: &str = "weld:";
+/// The mod's synced settings to its client part (step9e.md): repeated (name, JSON text), each a VarInt length and UTF-8.
+/// `weld-client-mod` reads it.
+pub const SETTINGS: &str = "weld:settings";
 /// At most this many messages from a player run each tick; more are dropped.
 pub const MAX_PER_TICK: usize = 16;
 
@@ -45,16 +50,16 @@ impl fmt::Debug for MessageDef {
     }
 }
 
-/// Whether a channel's name is one Weld accepts: 1 to [`MAX_CHANNEL`] characters, no control characters.
+/// Whether a channel's name is one a mod can use: 1 to [`MAX_CHANNEL`] characters, no control characters, not Weld's.
 pub(crate) fn valid_channel(channel: &str) -> bool {
-    !channel.is_empty() && channel.chars().count() <= MAX_CHANNEL && !channel.chars().any(char::is_control)
+    !channel.starts_with(RESERVED) && !channel.is_empty() && channel.chars().count() <= MAX_CHANNEL && !channel.chars().any(char::is_control)
 }
 
 /// `Registrar::on_client_message` (both forms): the handler, or the error.
 pub(crate) fn register(reg: &mut super::Registrar<'_>, channel: &str, hook: Hook<MessageHook>) {
     let owner = reg.owner();
     if !valid_channel(channel) {
-        reg.error(format_args!("on_client_message: \"{channel}\" is not a channel name (1 to {MAX_CHANNEL} characters)"));
+        reg.error(format_args!("on_client_message: \"{channel}\" is not a channel name (1 to {MAX_CHANNEL} characters, not starting with `{RESERVED}`)"));
     } else if reg.out.messages.iter().any(|m| m.owner.id() == owner && m.channel == channel) {
         reg.error(format_args!("on_client_message: channel \"{channel}\" has two handlers"));
     } else {
@@ -72,12 +77,48 @@ fn defs() -> &'static [Arc<MessageDef>] {
 #[must_use]
 pub fn body(owner: &str, channel: &str, data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(owner.len() + channel.len() + data.len() + 4);
-    for s in [owner, channel] {
-        let _ = VarInt(i32::try_from(s.len()).unwrap_or(i32::MAX)).write(&mut out);
-        out.extend(s.as_bytes());
-    }
+    write_string(&mut out, owner);
+    write_string(&mut out, channel);
     out.extend(data);
     out
+}
+
+fn write_string(out: &mut Vec<u8>, s: &str) {
+    let _ = VarInt(i32::try_from(s.len()).unwrap_or(i32::MAX)).write(out);
+    out.extend(s.as_bytes());
+}
+
+/// The [`SETTINGS`] bodies for a mod's values (name, JSON text): as few as fit.
+pub(crate) fn settings_bodies(owner: &str, values: &[(String, String)]) -> Vec<Vec<u8>> {
+    let empty = body(owner, SETTINGS, &[]);
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    for (name, json) in values {
+        let mut one = Vec::with_capacity(name.len() + json.len() + 4);
+        write_string(&mut one, name);
+        write_string(&mut one, json);
+        if empty.len() + one.len() > MAX_BODY {
+            // its file value is limited, but fields filled in from the default can make it longer
+            log::error!("[Weld API] {owner}: setting `{name}` is too long to send to players");
+            continue;
+        }
+        match out.last_mut().filter(|last| last.len() + one.len() <= MAX_BODY) {
+            Some(last) => last.extend(one),
+            None => out.push([empty.as_slice(), &one].concat()),
+        }
+    }
+    out
+}
+
+/// Sends a mod's setting values to its client part, if the player's game runs it.
+pub(crate) fn send_settings(player: &Player, owner: &str, values: &[(String, String)]) {
+    if values.is_empty() || !has_code(player, owner) {
+        return;
+    }
+    for body in settings_bodies(owner, values) {
+        #[cfg(test)]
+        tests::SENT.with_borrow_mut(|sent| sent.push((player.gameprofile.id(), body.clone())));
+        super::hud::send_weld(player, "mod", &body);
+    }
 }
 
 fn read_string(cursor: &mut Cursor<&[u8]>, max_bytes: usize) -> Option<String> {
@@ -117,8 +158,11 @@ fn players() -> &'static Mutex<HashMap<Uuid, PlayerMessages>> {
 /// Whether the mod has client code running for this player: they have Weld Client (so they said yes to the
 /// server's code, or they couldn't have joined) and it hasn't switched the mod's part off.
 pub(crate) fn has_code(player: &Player, owner: &str) -> bool {
+    let part = super::registered().is_some_and(|r| r.code.iter().any(|c| c.owner == owner));
+    #[cfg(test)]
+    let part = part || tests::WITH_PART.get() == Some(owner);
     super::menus::has_client(player)
-        && super::registered().is_some_and(|r| r.code.iter().any(|c| c.owner == owner))
+        && part
         && !super::lock(players()).get(&player.gameprofile.id()).is_some_and(|p| p.off.contains(owner))
 }
 
@@ -283,10 +327,45 @@ impl MessageContext<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use steel_registry::Registry;
+pub(crate) mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::io::Cursor;
 
-    use super::{MAX_BODY, MAX_PER_TICK, PlayerMessages, body, read_body, valid_channel};
+    use steel_registry::Registry;
+    use uuid::Uuid;
+
+    use super::{MAX_BODY, MAX_PER_TICK, PlayerMessages, SETTINGS, body, read_body, read_string, settings_bodies, valid_channel};
+
+    thread_local! {
+        /// A mod this test gives a client part.
+        pub(crate) static WITH_PART: Cell<Option<&'static str>> = const { Cell::new(None) };
+        /// The settings messages this test sent, and to whom.
+        pub(crate) static SENT: RefCell<Vec<(Uuid, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// A settings message read back: the mod, then its names and values.
+    pub(crate) fn read_settings(body: &[u8]) -> (String, Vec<(String, String)>) {
+        let mut cursor = Cursor::new(body);
+        let next = |cursor: &mut Cursor<&[u8]>| read_string(cursor, MAX_BODY).unwrap();
+        let owner = next(&mut cursor);
+        assert_eq!(next(&mut cursor), SETTINGS);
+        let mut values = Vec::new();
+        while cursor.position() < body.len() as u64 {
+            values.push((next(&mut cursor), next(&mut cursor)));
+        }
+        (owner, values)
+    }
+
+    #[test]
+    fn long_settings_go_in_several_messages() {
+        let value = |name: &str, len| (name.to_owned(), format!("\"{}\"", "x".repeat(len)));
+        let values = [value("a", 10), value("b", 20_000), value("c", 20_000), value("d", 5), value("e", MAX_BODY)];
+        let bodies = settings_bodies("gems", &values);
+        assert!(bodies.len() == 2 && bodies.iter().all(|b| b.len() <= MAX_BODY));
+        let read: Vec<_> = bodies.iter().flat_map(|b| read_settings(b).1).collect();
+        assert_eq!(read, values[..4], "all but the one no message can hold");
+        assert!(settings_bodies("gems", &[]).is_empty());
+    }
 
     #[test]
     fn handlers_register_once_per_channel() {
@@ -296,10 +375,12 @@ mod tests {
         reg.on_client_message("polished", |_, _| {});
         reg.on_client_message("polished", |_, _| {});
         reg.on_client_message("", |_, _| {});
+        reg.on_client_message(SETTINGS, |_, _| {}); // bug E13: Weld's own channel
         reg.owner = "other";
         reg.on_client_message("polished", |_, _| {});
         assert_eq!(reg.out.messages.len(), 2, "one per mod and channel");
-        assert_eq!(reg.errors.len(), 2, "{:?}", reg.errors);
+        assert_eq!(reg.errors.len(), 3, "{:?}", reg.errors);
+        assert!(reg.errors[2].contains("not starting with `weld:`"), "{:?}", reg.errors);
         assert!(reg.errors[0].contains("two handlers") && reg.errors[1].contains("not a channel name"), "{:?}", reg.errors);
     }
 
@@ -326,6 +407,6 @@ mod tests {
         assert_eq!(read_body(&body("gems", &"c".repeat(65), &[])), None, "a channel too long");
         assert_eq!(read_body(&body("gems", "x", &vec![0; MAX_BODY])), None, "over vanilla's limit");
         assert_eq!(read_body(&[0x05, b'g']), None, "cut short");
-        assert!(valid_channel("polished") && !valid_channel("a\nb"));
+        assert!(valid_channel("polished") && !valid_channel("a\nb") && !valid_channel(SETTINGS));
     }
 }

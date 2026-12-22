@@ -1,7 +1,7 @@
 //! Example Gems' client part (step 8f): runs in the player's game, in Weld Client, once they say it may.
 //!
 //! When the Ruby Polisher finishes a ruby, its server part sends `polished`; this part plays a sparkle over the
-//! output slot for a second (five frames, out and back), if the polisher's screen is open.
+//! output slot for a second (five frames, out and back), if the polisher's screen is open and the server's `polish_sparkle` setting is on.
 use std::cell::Cell;
 use weld_client_mod::prelude::*;
 
@@ -34,8 +34,10 @@ fn init(c: &mut Client) {
         FRAME.set(None);
     });
     c.on_message("polished", |ctx, _| {
-        FRAME.set(Some(0));
-        step(ctx);
+        if ctx.setting::<bool>("polish_sparkle").unwrap_or(true) {
+            FRAME.set(Some(0));
+            step(ctx);
+        }
     });
     c.on_tick(2, step);
 }

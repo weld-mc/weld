@@ -6,4 +6,7 @@ description = "What a Weld mod's client part is written against: Rust compiled t
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+# Reading synced settings (JSON) as the mod's types; only linked into parts that use them.
+serde = "1"
+serde_json = "1"
 wit-bindgen = "0.46"

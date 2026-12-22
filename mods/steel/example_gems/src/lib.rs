@@ -12,6 +12,8 @@ pub fn register(reg: &mut Registrar) {
     let vein_size =
         reg.setting("vein_size", 16).range(0, 64).help("The most ruby ore one swing of the ruby pickaxe mines after the first; 0 turns it off.").register();
     let polish_ticks = reg.setting("polish_ticks", 60).range(1, 1200).help("How long the Ruby Polisher takes per ruby, in ticks (20 are a second).").register();
+    // Only the client part uses this one: `.synced()` sends it there, now and after every change.
+    reg.setting("polish_sparkle", true).help("Whether a finished ruby sparkles in the polisher's screen.").synced().register();
     // The polisher's screen is built with it, so it's the value the server started with: a change needs a restart.
     let polish_ticks = polish_ticks.get();
 

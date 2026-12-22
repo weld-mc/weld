@@ -3960,7 +3960,10 @@ mod tests {
         reg.settings = Settings::in_dir(Some(dir.clone()));
         load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
-        let (_, _here) = live_here(std::mem::take(&mut reg.settings).finished());
+        let mods = std::mem::take(&mut reg.settings).finished();
+        let synced: Vec<_> = mods[0].declared.iter().filter(|d| d.spec.synced).map(|d| d.spec.name.as_str()).collect();
+        assert_eq!(synced, ["greeting"]);
+        let (_, _here) = live_here(mods);
         let commands = std::mem::take(&mut reg.commands);
         drop(reg);
         let t = Test::new("wasm_live", commands, &[]).unwrap();

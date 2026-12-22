@@ -34,6 +34,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use bindings::weld::client::host;
+use serde::de::DeserializeOwned;
 
 pub use host::{Anchor, PlayerState};
 
@@ -46,6 +47,12 @@ type KeyHook = Box<dyn Fn(&Ctx, bool)>;
 type MessageHook = Box<dyn Fn(&Ctx, &[u8])>;
 type ScreenHook = Box<dyn Fn(&Ctx, bool)>;
 type TickHook = Box<dyn Fn(&Ctx)>;
+type SettingHook = Box<dyn Fn(&Ctx, &str)>;
+
+/// Weld's own channels start with this; the server refuses them for mods too.
+const RESERVED: &str = "weld:";
+/// The mod's synced settings: repeated (name, JSON text), each a `VarInt` length and UTF-8.
+const SETTINGS: &str = "weld:settings";
 
 /// The part's handlers, registered in `init`. A part runs on one thread, so a thread-local is enough.
 #[derive(Default)]
@@ -53,11 +60,14 @@ struct Handlers {
     keys: HashMap<u32, KeyHook>,
     messages: HashMap<String, MessageHook>,
     screens: HashMap<u32, ScreenHook>,
+    settings: HashMap<String, SettingHook>,
     tick: Option<TickHook>,
 }
 
 thread_local! {
     static HANDLERS: RefCell<Handlers> = RefCell::default();
+    /// The synced settings the server sent, as JSON text.
+    static VALUES: RefCell<HashMap<String, String>> = RefCell::default();
 }
 
 /// What `init` registers handlers on.
@@ -75,7 +85,12 @@ impl Client {
     }
 
     /// Runs `hook` for each message the server part sends on `channel` (`ctx.send_to_client` on the server).
+    /// Channels starting with `weld:` are Weld's own.
     pub fn on_message(&mut self, channel: &str, hook: impl Fn(&Ctx, &[u8]) + 'static) -> &mut Self {
+        if channel.starts_with(RESERVED) {
+            host::log(&format!("on_message: channel \"{channel}\" is Weld's own, so this handler never runs"));
+            return self;
+        }
         HANDLERS.with_borrow_mut(|h| h.messages.insert(channel.to_owned(), Box::new(hook)));
         self
     }
@@ -84,6 +99,19 @@ impl Client {
     pub fn on_screen(&mut self, name: &str, hook: impl Fn(&Ctx, bool) + 'static) -> &mut Self {
         let screen = host::subscribe_screen(name);
         HANDLERS.with_borrow_mut(|h| h.screens.insert(screen, Box::new(hook)));
+        self
+    }
+
+    /// Runs `hook` with the server's setting `name` (one the server part marked `.synced()`): when its value arrives as
+    /// the player joins, and after every change. `T` is the setting's type on the server. One handler per setting.
+    pub fn on_setting<T: DeserializeOwned>(&mut self, name: &str, hook: impl Fn(&Ctx, T) + 'static) -> &mut Self {
+        let setting = name.to_owned();
+        let run = move |ctx: &Ctx, json: &str| {
+            if let Some(value) = parse(&setting, json) {
+                hook(ctx, value);
+            }
+        };
+        HANDLERS.with_borrow_mut(|h| h.settings.insert(name.to_owned(), Box::new(run)));
         self
     }
 
@@ -121,6 +149,13 @@ impl Ctx {
     /// Sends `data` to the mod's server part, on `channel`.
     pub fn send(&self, channel: &str, data: &[u8]) {
         host::send(channel, data);
+    }
+
+    /// The server's setting `name` as it is now, if the server part marked it `.synced()` and it has arrived (just
+    /// after the player joins): `ctx.setting::<bool>("sparkle").unwrap_or(true)`.
+    #[must_use]
+    pub fn setting<T: DeserializeOwned>(&self, name: &str) -> Option<T> {
+        VALUES.with_borrow(|v| v.get(name).and_then(|json| parse(name, json)))
     }
 
     /// Writes a line to the game's log, under the mod's name.
@@ -165,6 +200,47 @@ impl Element {
     }
 }
 
+/// A setting's value as `T`; a type that doesn't fit is said in the game's log.
+fn parse<T: DeserializeOwned>(name: &str, json: &str) -> Option<T> {
+    serde_json::from_str(json).inspect_err(|e| host::log(&format!("setting `{name}` can't be read: {e}"))).ok()
+}
+
+/// Reads a [`SETTINGS`] message; what's cut short is left out.
+fn read_settings(mut data: &[u8]) -> Vec<(String, String)> {
+    fn string(data: &mut &[u8]) -> Option<String> {
+        let mut len = 0_usize;
+        for shift in (0..35).step_by(7) {
+            let (byte, rest) = data.split_first()?;
+            *data = rest;
+            len |= usize::from(byte & 0x7F).checked_shl(shift)?;
+            if byte & 0x80 == 0 {
+                let (text, rest) = data.split_at_checked(len)?;
+                *data = rest;
+                return String::from_utf8(text.to_vec()).ok();
+            }
+        }
+        None
+    }
+    let mut out = Vec::new();
+    while let (Some(name), Some(json)) = (string(&mut data), string(&mut data)) {
+        out.push((name, json));
+    }
+    out
+}
+
+/// Keeps the values first, then runs the handlers: each sees all the new ones.
+fn take_settings(data: &[u8]) {
+    let new = read_settings(data);
+    VALUES.with_borrow_mut(|v| v.extend(new.iter().cloned()));
+    HANDLERS.with_borrow(|h| {
+        for (name, json) in &new {
+            if let Some(f) = h.settings.get(name) {
+                f(&Ctx { _private: () }, json);
+            }
+        }
+    });
+}
+
 #[doc(hidden)]
 pub fn __init(init: fn(&mut Client)) {
     init(&mut Client { _private: () });
@@ -181,6 +257,10 @@ pub fn __on_key(key: u32, pressed: bool) {
 
 #[doc(hidden)]
 pub fn __on_message(channel: &str, data: &[u8]) {
+    if channel == SETTINGS {
+        take_settings(data);
+        return;
+    }
     HANDLERS.with_borrow(|h| {
         if let Some(f) = h.messages.get(channel) {
             f(&Ctx { _private: () }, data);
@@ -231,4 +311,50 @@ macro_rules! main {
         }
         $crate::bindings::__export_world!(__WeldClient with_types_in $crate::bindings);
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+
+    fn message(values: &[(&str, &str)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for s in values.iter().flat_map(|(n, v)| [n, v]) {
+            let mut len = s.len();
+            while len > 0x7F {
+                out.push((len & 0x7F) as u8 | 0x80);
+                len >>= 7;
+            }
+            out.push(len as u8);
+            out.extend(s.as_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn settings_arrive_together_and_change() {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&seen);
+        let mut c = Client { _private: () };
+        c.on_setting("on", move |ctx, on: bool| log.borrow_mut().push((on, ctx.setting::<String>("name"))));
+        let ctx = Ctx { _private: () };
+        assert_eq!(ctx.setting::<bool>("on"), None, "nothing arrived yet");
+        let long = format!("\"{}\"", "x".repeat(300));
+        __on_message(SETTINGS, &message(&[("on", "false"), ("name", &long)]));
+        assert_eq!(ctx.setting::<bool>("on"), Some(false));
+        __on_message(SETTINGS, &message(&[("on", "true")]));
+        let name = Some("x".repeat(300));
+        assert_eq!(*seen.borrow(), [(false, name.clone()), (true, name)], "every value is in before a handler runs");
+    }
+
+    #[test]
+    fn a_message_cut_short_gives_what_was_whole() {
+        let all = message(&[("a", "1"), ("b", "22")]);
+        assert_eq!(read_settings(&all).len(), 2);
+        assert_eq!(read_settings(&all[..all.len() - 1]), [("a".to_owned(), "1".to_owned())]);
+        assert!(read_settings(&[0xFF; 9]).is_empty() && read_settings(&[]).is_empty());
+    }
 }
