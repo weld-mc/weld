@@ -255,6 +255,11 @@ impl MessageContext<'_> {
     pub fn player_id(&self) -> String {
         Who(self.player).id()
     }
+    /// Whether the player has a permission (`Registrar::permission`), in the world they're in.
+    #[must_use]
+    pub fn allowed(&self, permission: &super::permissions::Permission) -> bool {
+        permission.allows_player(self.player)
+    }
     /// Where the player is.
     #[must_use]
     pub fn pos(&self) -> Pos {

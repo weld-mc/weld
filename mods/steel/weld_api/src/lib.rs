@@ -69,6 +69,7 @@ pub mod loot;
 pub mod menus;
 pub mod migrate;
 pub mod package;
+pub mod permissions;
 pub mod player_breaks;
 pub mod convert;
 pub mod question;
@@ -368,6 +369,8 @@ pub struct Registrar<'a> {
     tags: data::tags::Graph,
     /// The saved data keys declared so far (`<mod>:<key>`, by scope), to refuse one declared twice.
     data_keys: std::collections::HashSet<(String, saved::Scope)>,
+    /// Declared permissions, by mod: a second one of the same name is a mistake.
+    permission_names: std::collections::HashSet<(&'static str, String)>,
     /// The commands, in load order (api.md 9d).
     commands: Vec<commands::CommandSpec>,
 }
@@ -398,6 +401,7 @@ impl<'a> Registrar<'a> {
             tabs: Vec::new(),
             tags: data::tags::Graph::default(),
             data_keys: std::collections::HashSet::new(),
+            permission_names: std::collections::HashSet::new(),
             commands: Vec::new(),
         }
     }
@@ -512,6 +516,19 @@ impl<'a> Registrar<'a> {
     /// (`loot_event`). It can't change the world, and should be short.
     pub fn on_loot(&mut self, handler: impl Fn(&mut loot_event::LootEvent<'_, '_>) + Send + Sync + 'static) {
         self.events.loot.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+
+    /// Declares a permission of the mod's own, `<mod id>.<name>` (api.md 9d): no for players until a group or rule
+    /// allows it (ops have it), or yes until one denies it with `.everyone()`. Ask it in hooks:
+    /// `ev.allowed(&permission)`. `name`: lowercase letters, digits, `_` and `-`, dots between parts.
+    pub fn permission(&mut self, name: &str) -> permissions::Permission {
+        if !self.permission_names.insert((self.owner, name.to_owned())) {
+            self.error(format!("permission `{name}` is declared twice"));
+        }
+        permissions::declare(self.owner, name).unwrap_or_else(|e| {
+            self.error(e);
+            permissions::never()
+        })
     }
 
     /// A value kept per player across restarts (api.md 9c), as `serde_json`: `get`, `set`, `update`, `remove` by

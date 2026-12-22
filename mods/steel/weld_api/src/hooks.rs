@@ -322,6 +322,16 @@ impl UseContext<'_> {
     pub fn player_name(&self) -> String {
         self.player.gameprofile.name().to_owned()
     }
+    /// The player's id (a UUID).
+    #[must_use]
+    pub fn player_id(&self) -> String {
+        self.player.gameprofile.id().to_string()
+    }
+    /// Whether the player has a permission (`Registrar::permission`), in the world they're in.
+    #[must_use]
+    pub fn allowed(&self, permission: &super::permissions::Permission) -> bool {
+        permission.allows_player(self.player)
+    }
 
     /// The hand used (the hook runs once per hand, main hand first).
     #[must_use]

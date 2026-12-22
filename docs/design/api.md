@@ -1369,6 +1369,21 @@ disappears from the tree.
   switched-off mod, suggestions, two mods' `/home`, collisions, a bad spec and a build error), 2 timing ones in
   `hooks.rs`, and `hello_wasm`'s `/hello` through its instance.
 
+### As built: 9d-2, permissions elsewhere
+
+- **`reg.permission(name)`** returns a `Permission` (a small `Copy` value) in both forms; `.everyone()` sets its
+  default. `allowed(&perm)` is on every hook context that has a player, commands and suggestions included, and
+  **`perm.allows(player_id)`** asks about any other player (an attacker, one of `players()`), offline ones too.
+- **Asked by id in packages**: WIT 0.1.16 has one `player-allowed(player-id, name)` instead of a method per
+  context, and `allowed` on `command-event` only (the initiator's rights). Both answer `none` when nothing sets it
+  and the guest applies the default, so `declare-permission` takes only the name. `use-context` and `menu-context`
+  gained `player-id`, in both forms.
+- A player not in a world (leaving, or offline) is answered from the server's groups and rules, outside any world.
+- Declared permissions are added to the dispatcher's list, so `/perms` suggests them.
+- **Tests**: the default, ops, a deny, a `.*` grant, a deny in this world and in another, `/execute as`, the
+  console; each in a command, by an event's player and by id; bad and repeated names; `hello_wasm`'s
+  `/hello loud` as a package.
+
 ### Open questions
 
 1. ✅ Answered (Sjims, 2026-12-21): ops only. A command's default: **ops only** unless the mod says `.everyone()` (SteelMC's own default, and vanilla's for

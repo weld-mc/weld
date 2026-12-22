@@ -420,6 +420,8 @@ enum Op {
     ClientMessage(String, u32),
     /// A saved data key (0.1.15).
     Data(super::saved::Scope, String),
+    /// One of the mod's own permissions (0.1.16).
+    Permission(String),
     /// A command (0.1.16).
     Command(CommandWire),
 }
@@ -1258,6 +1260,9 @@ impl weld::api::registrar::Host for State {
         };
         self.ops.push(Op::Data(scope, key));
     }
+    fn declare_permission(&mut self, name: String) {
+        self.ops.push(Op::Permission(name));
+    }
     fn on_client_message(&mut self, channel: String, hook: u32) {
         self.ops.push(Op::ClientMessage(channel, hook));
     }
@@ -1648,6 +1653,7 @@ pub struct UseCall {
     world: Arc<crate::world::World>,
     owner: &'static str,
     player_name: String,
+    player_id: String,
     hand: super::hooks::Hand,
     held: steel_registry::item_stack::ItemStack,
     pos: super::hooks::Pos,
@@ -1705,6 +1711,7 @@ pub struct MenuCall {
     block: Option<steel_registry::blocks::BlockRef>,
     def: Arc<super::menus::MenuDef>,
     player_name: String,
+    player_id: String,
     pos: Option<super::hooks::Pos>,
     slots: Vec<steel_registry::item_stack::ItemStack>,
     data: Vec<i32>,
@@ -1886,6 +1893,9 @@ impl weld::api::hooks::Host for State {
     }
     fn player_data(&mut self, player_id: String, key: String) -> Option<Vec<u8>> {
         super::saved::wasm_player(self.owner, &player_id, &key)
+    }
+    fn player_allowed(&mut self, player_id: String, name: String) -> Option<bool> {
+        super::permissions::wasm_player(self.owner, &player_id, &name)
     }
     fn set_player_data(&mut self, player_id: String, key: String, value: Option<Vec<u8>>) {
         super::saved::wasm_set_player(self.owner, &player_id, &key, value);
@@ -2076,6 +2086,9 @@ impl weld::api::hooks::HostBlockState for State {
 }
 
 impl weld::api::hooks::HostUseContext for State {
+    fn player_id(&mut self, r: Resource<UseCall>) -> String {
+        self.lent(&r).map(|c| c.player_id.clone()).unwrap_or_default()
+    }
     fn player_name(&mut self, r: Resource<UseCall>) -> String {
         self.lent(&r).map(|c| c.player_name.clone()).unwrap_or_default()
     }
@@ -2220,6 +2233,7 @@ pub(crate) fn call_used(live: Option<&mut Live>, n: u32, ctx: &super::hooks::Use
         world: Arc::clone(ctx.world),
         owner: ctx.owner,
         player_name: ctx.player_name(),
+        player_id: ctx.player_id(),
         hand: ctx.hand,
         held: ctx.held.stack.clone(),
         pos: ctx.pos,
@@ -2255,6 +2269,7 @@ pub(crate) fn call_menu(live: Option<&mut Live>, n: u32, button: Option<&str>, c
         block: ctx.from_block(),
         def: Arc::clone(def),
         player_name: ctx.player_name(),
+        player_id: ctx.player_id(),
         pos: ctx.pos(),
         slots,
         data,
@@ -2299,6 +2314,9 @@ impl State {
 }
 
 impl weld::api::hooks::HostMenuContext for State {
+    fn player_id(&mut self, r: Resource<MenuCall>) -> String {
+        self.lent(&r).map(|c| c.player_id.clone()).unwrap_or_default()
+    }
     fn player_name(&mut self, r: Resource<MenuCall>) -> String {
         self.lent(&r).map(|c| c.player_name.clone()).unwrap_or_default()
     }
@@ -2989,6 +3007,7 @@ pub(crate) fn call_entity_hurt(live: Option<&mut Live>, n: u32, ev: &super::even
 pub struct CommandCall {
     owner: &'static str,
     player: Option<(String, String)>,
+    source: crate::command::execution::CommandSource,
     world: Arc<crate::world::World>,
     server: Arc<crate::server::Server>,
     pos: super::hooks::Pos,
@@ -3001,6 +3020,7 @@ pub(crate) fn call_command(live: Option<&mut Live>, n: u32, ev: &super::commands
     let call = CommandCall {
         owner: ev.owner,
         player: ev.player_id().zip(ev.player_name()),
+        source: ev.source.clone(),
         world: Arc::clone(ev.source.world()),
         server: Arc::clone(ev.source.server()),
         pos: ev.source_pos(),
@@ -3026,6 +3046,10 @@ fn got<T>(r: Result<Option<T>, super::commands::CommandError>) -> Result<Option<
 const GONE: &str = "the command's context is gone";
 
 impl weld::api::hooks::HostCommandEvent for State {
+    fn allowed(&mut self, r: Resource<CommandCall>, name: String) -> Option<bool> {
+        let owner = self.owner;
+        self.lent(&r).map_or(Some(false), |c| super::permissions::wasm_source(owner, &c.source, &name))
+    }
     fn player_id(&mut self, r: Resource<CommandCall>) -> Option<String> {
         self.lent(&r).and_then(|c| c.player.as_ref().map(|p| p.0.clone()))
     }
@@ -3429,6 +3453,9 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             Op::Data(scope, key) => {
                 reg.declare_data(&key, scope);
             }
+            Op::Permission(name) => {
+                reg.permission(&name);
+            }
             Op::Each(tag, n) => {
                 let owner = reg.owner;
                 reg.note_order();
@@ -3826,7 +3853,14 @@ mod tests {
         assert!(said[2].starts_with("0 64 0 is minecraft:"), "{said:?}");
         let mut offered = t.suggestions(&t.player(&ann), "hello ");
         offered.sort();
-        assert_eq!(offered, ["Ann", "block", "world"]);
+        assert_eq!(offered, ["Ann", "block", "loud", "world"]);
+        // its own permission (9d-2), through the command and by the player's id: unset is no, ops and the console yes
+        super::super::saved::test_world(&t.fixture.world);
+        let op = t.join_op();
+        for source in [t.player(&ann), t.player(&op), t.console()] {
+            t.run(&source, "hello loud").unwrap();
+        }
+        assert_eq!(notes(), ["red: You may not shout (by id: false).", "HELLO! (by id: true)", "HELLO! (by id: true)"]);
         assert!(t.run(&t.console(), "hello block 0 64").is_err(), "a bad position is SteelMC's own reply");
     }
 

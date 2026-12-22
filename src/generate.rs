@@ -403,6 +403,11 @@ pub mod weld_mod {
         };
     }
 
+    /// A mod's own permissions (api.md 9d-2): `reg.permission("vein_mine")`, then `ev.allowed(&vein)`.
+    pub mod permissions {
+        pub use super::super::weld_api::permissions::Permission;
+    }
+
     /// The names a mod uses.
     pub mod prelude {
         pub use super::commands::{Arg, CommandError, CommandEvent, SuggestContext, argument, literal};
@@ -413,6 +418,7 @@ pub mod weld_mod {
         pub use super::hud::{Anchor, ModHud};
         pub use super::keys::{KeyContext, ModKey};
         pub use super::menus::{Fill, MenuContext, ModMenu};
+        pub use super::permissions::Permission;
         pub use super::saved::{BlockData, ChunkData, PlayerData, ServerData, WorldData};
         pub use super::state::ModState;
         pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};

@@ -205,8 +205,10 @@ pub fn register(reg: &mut Registrar) {
     // whole ruby vein. Each block is broken as the player, at their next tick: the pickaxe wears per block and
     // the drops, fortune and protection mods all apply. `by_mod` skips the breaks it queued itself.
     reg.item("ruby_pickaxe").copy_of("minecraft:iron_pickaxe").register();
-    reg.on_block_broken(|ev| {
-        if ev.by_mod() || !ev.state().is("example_gems:ruby_ore") || !ev.tool().is("example_gems:ruby_pickaxe") {
+    // Step 9d-2: a server can take vein mining away (deny `example_gems.vein_mine`); the block itself still breaks.
+    let vein_mine = reg.permission("vein_mine").everyone();
+    reg.on_block_broken(move |ev| {
+        if ev.by_mod() || !ev.state().is("example_gems:ruby_ore") || !ev.tool().is("example_gems:ruby_pickaxe") || !ev.allowed(&vein_mine) {
             return;
         }
         for pos in vein(&ev.world(), ev.pos()) {

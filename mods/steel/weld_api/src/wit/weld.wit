@@ -115,9 +115,15 @@ interface hooks {
     /// Sets (`some`) or removes (`none`) a player's value, applied with the hook's changes.
     set-player-data: func(player-id: string, key: string, value: option<list<u8>>);
 
+    /// Whether a player, by id, has one of the mod's permissions (`declare-permission`'s name; 0.1.16), in the world
+    /// they're in; none when nothing sets it (the mod's default holds). An undeclared one is refused.
+    player-allowed: func(player-id: string, name: string) -> option<bool>;
+
     /// What `on-used` gets: a player right-clicked one of the mod's blocks (once per hand).
     resource use-context {
         player-name: func() -> string;
+        /// The player's id, a UUID (0.1.16).
+        player-id: func() -> string;
         hand: func() -> hand;
         held: func() -> held-item;
         pos: func() -> pos;
@@ -182,6 +188,8 @@ interface hooks {
     /// when the hook returns, with its world changes; a name the screen doesn't have fails the hook.
     resource menu-context {
         player-name: func() -> string;
+        /// The player's id, a UUID (0.1.16).
+        player-id: func() -> string;
         tell-player: func(message: string);
         /// Where its block is, for `reach-from-block` screens.
         pos: func() -> option<pos>;
@@ -489,6 +497,8 @@ interface hooks {
         /// A world by its dimension ("minecraft:overworld").
         %world: func(dimension: string) -> option<%world>;
         online-players: func() -> list<online-player>;
+        /// As `player-allowed`, for whoever started the command (not `/execute as`'s target); the console may do all.
+        allowed: func(name: string) -> option<bool>;
         tell: func(player-id: string, message: string);
         reply: func(text: string);
         /// Replies, and tells the other ops (vanilla's "[Name: ...]").
@@ -717,6 +727,9 @@ interface registrar {
     /// Declares a chunk or block data key (a separate enum: a new case would change `data-scope` for older mods).
     enum place-scope { chunk, block }
     declare-place-data: func(scope: place-scope, key: string);
+    /// Declares a permission, `<mod id>.<name>` (0.1.16): lowercase letters, digits, `_` and `-`, dots between
+    /// parts, once per mod; not under `command`, which the mod's commands use.
+    declare-permission: func(name: string);
     /// Changing other blocks' drops (0.1.5): `change-drops` on a block the mod doesn't own, where the nodes
     /// at `current` (empty `pick`s) stand for `Loot::current()` (a new `loot-node` case would change the
     /// variant's type for every older package); `blocks-each`

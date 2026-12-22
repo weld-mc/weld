@@ -814,6 +814,14 @@ pub(crate) fn mod_commands_built(result: &mut Result<RegisteredCommandDispatcher
         return;
     }
     let specs = commands();
+    // The mods' own permissions (`permissions`), so `/perms` suggests them as it does the commands'.
+    if let Ok(built) = result {
+        #[cfg(test)]
+        let known = |id: &str| specs.iter().any(|s| s.owner.id() == id); // SteelMC's own tests see only the built-ins'
+        #[cfg(not(test))]
+        let known = |_: &str| true;
+        built.permissions.extend(super::permissions::keys(known));
+    }
     if specs.is_empty() {
         return;
     }
@@ -1293,6 +1301,12 @@ impl CommandEvent<'_> {
     pub fn player_name(&self) -> Option<String> {
         self.source.player().map(|p| Who(p).name())
     }
+    /// Whether whoever started the command has a permission (`Registrar::permission`): under `/execute as`, the
+    /// one who typed it, not the target. The console may do everything.
+    #[must_use]
+    pub fn allowed(&self, permission: &super::permissions::Permission) -> bool {
+        permission.allows_source(self.source)
+    }
     /// The world it runs in (the player's, or as `/execute in` set it).
     #[must_use]
     pub const fn source_world(&self) -> World<'_> {
@@ -1475,6 +1489,11 @@ impl SuggestContext {
     pub fn player_name(&self) -> String {
         self.player_name.clone()
     }
+    /// Whether the asking player has a permission (`Registrar::permission`).
+    #[must_use]
+    pub fn allowed(&self, permission: &super::permissions::Permission) -> bool {
+        permission.allows(&self.player_id)
+    }
     /// The whole command typed so far, without the `/` (`gems reset St`): the earlier arguments are in it.
     #[must_use]
     pub fn input(&self) -> String {
@@ -1543,7 +1562,7 @@ pub(crate) mod tests {
 
     pub(crate) struct Test {
         server: Arc<Server>,
-        fixture: TestWorld,
+        pub(crate) fixture: TestWorld,
         _runtime: tokio::runtime::Runtime,
     }
 
@@ -1596,7 +1615,16 @@ pub(crate) mod tests {
             let player = TestPlayerBuilder::new(Arc::clone(&world), name, next_entity_id()).uuid(Uuid::from_u128(id)).server(&self.server).build();
             assert!(self.server.online_players.insert(Arc::clone(&player)));
             assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
+            // as an admission does: the player's own copy of their permissions, which hooks outside commands read
+            let state = self.server.player_permission_state(player.gameprofile.id()).unwrap_or_default();
+            let effective = self.server.command_permission_snapshot(player.gameprofile.id());
+            player.set_permission_state(state.groups().to_vec(), state.overrides().clone(), Default::default(), effective, Default::default());
             player
+        }
+
+        /// The op, for tests outside this module.
+        pub(crate) fn join_op(&self) -> Arc<Player> {
+            self.join(OP, "Op")
         }
 
         pub(crate) fn console(&self) -> CommandSource {
@@ -1709,6 +1737,71 @@ pub(crate) mod tests {
         assert!(t.run(&t.player(&child), "gems reset Nobody").is_ok());
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         assert!(!ModRef::of("cmd_paths").is_off());
+    }
+
+    /// api.md 9d-2: a mod's own permission, in a command, by a hook's player and by id.
+    #[test]
+    fn a_mods_own_permission_has_its_default_and_the_worlds_rules() {
+        use super::super::events::BrokenEvent;
+        use crate::permission::PermissionRuleContext;
+
+        let held = Arc::new(std::sync::Mutex::new(None));
+        let keep = Arc::clone(&held);
+        let (commands, errors) = specs("perm_own", |reg| {
+            let open = reg.permission("vein_mine").everyone();
+            let closed = reg.permission("admin.reload");
+            *keep.lock().unwrap() = Some((open, closed));
+            reg.command("can").everyone().executes(move |cmd| {
+                cmd.reply(&format!("{} {}", cmd.allowed(&open), cmd.allowed(&closed)));
+                Ok(1)
+            }).register();
+        });
+        assert!(errors.is_empty(), "{errors:?}");
+        let (open, closed) = held.lock().unwrap().unwrap();
+        const DENIED: u128 = 3;
+        const GIVEN: u128 = 4;
+        const NOT_HERE: u128 = 5;
+        const ELSEWHERE: u128 = 6;
+        let t = Test::new("perm_own", commands, &[
+            Who { id: DENIED, groups: &[], allow: &[], deny: &["perm_own.vein_mine"] },
+            Who { id: GIVEN, groups: &[], allow: &["perm_own.admin.*"], deny: &[] },
+        ]).unwrap();
+        let world = &t.fixture.world;
+        // a deny that holds in this world only, and one for another world
+        for (id, key) in [(NOT_HERE, world.key.clone()), (ELSEWHERE, steel_utils::Identifier::new("other", "place"))] {
+            let mut set = PermissionSet::new();
+            set.deny_in(PermissionKey::parse("perm_own.vein_mine").unwrap(), PermissionRuleContext::World(key));
+            t.server.player_permission_states.write().set(Uuid::from_u128(id), PermissionSubjectState::new(Vec::new(), set));
+        }
+        super::super::saved::test_world(world);
+        let want = [(PLAIN, true, false), (OP, true, true), (DENIED, false, false), (GIVEN, true, true), (NOT_HERE, false, false), (ELSEWHERE, true, false)];
+        for (id, vein, reload) in want {
+            let player = t.join(id, "Asker");
+            t.run(&t.player(&player), "can").unwrap();
+            assert_eq!(notes(), [format!("{vein} {reload}")], "player {id}, in a command");
+            let ev = BrokenEvent { player: &player, world, owner: "perm_own", pos: steel_utils::BlockPos::new(0, 64, 0), state: steel_utils::BlockStateId(0) };
+            assert_eq!((ev.allowed(&open), ev.allowed(&closed)), (vein, reload), "player {id}, in an event");
+            assert_eq!((open.allows(&ev.player_id()), closed.allows(&ev.player_id())), (vein, reload), "player {id}, by id");
+        }
+        t.run(&t.console(), "can").unwrap();
+        assert_eq!(notes(), ["true true"], "the console may do everything");
+        // `/execute as` lends no rights: the op typed it, so the op's hold, not the target's
+        let op = t.server.get_players().into_iter().find(|p| p.gameprofile.id() == Uuid::from_u128(OP)).unwrap();
+        t.run(&t.player(&op), "execute as 00000000-0000-0000-0000-000000000003 run can").unwrap();
+        assert_eq!(notes(), ["true true"]);
+        assert!(!open.allows("not a uuid"));
+        assert!(t.server.permission_rule_suggestions().contains(&"perm_own.vein_mine".to_owned()), "/perms suggests it");
+    }
+
+    #[test]
+    fn a_bad_permission_name_is_a_registration_error() {
+        let (_, errors) = specs("perm_bad", |reg| {
+            for name in ["Vein", "", "a..b", "a.*", "command.gems", "twice", "twice"] {
+                let _ = reg.permission(name);
+            }
+        });
+        assert_eq!(errors.len(), 6, "{errors:?}");
+        assert!(errors[4].contains("own permissions") && errors[5].contains("declared twice"), "{errors:?}");
     }
 
     #[test]

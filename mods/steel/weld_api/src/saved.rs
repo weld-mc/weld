@@ -99,7 +99,7 @@ fn server_file() -> WincodeSavedDataName {
     WincodeSavedDataName::try_new(SERVER_FILE, MAGIC, VERSION).expect("a valid name")
 }
 
-fn warn_once(key: &str, message: impl FnOnce() -> String) {
+pub(crate) fn warn_once(key: &str, message: impl FnOnce() -> String) {
     if lock(&WARNED).get_or_insert_with(HashSet::new).insert(key.to_owned()) {
         log::warn!("{}", message());
     }
@@ -261,7 +261,7 @@ pub(crate) fn test_world(world: &Arc<SteelWorld>) {
 }
 
 /// An online player, by id.
-fn find_player(id: &Uuid) -> Option<Arc<Player>> {
+pub(crate) fn find_player(id: &Uuid) -> Option<Arc<Player>> {
     #[cfg(test)]
     if let Some(p) = TEST_WORLDS.with_borrow(|ws| ws.iter().find_map(|w| w.players.get_by_uuid(id))) {
         return Some(p);

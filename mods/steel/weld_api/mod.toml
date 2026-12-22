@@ -804,3 +804,7 @@ target = "Server::online_players"
 file = "steel-core/src/server/mod.rs"
 visibility = "crate"
 target = "Server::command_dispatcher"
+[[widen]]
+file = "steel-core/src/server/mod.rs"
+visibility = "crate"
+target = "Server::player_permission_states"

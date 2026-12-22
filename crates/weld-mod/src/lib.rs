@@ -67,6 +67,11 @@ pub mod events {
             pub fn player_id(&self) -> String {
                 self.0.player_id()
             }
+            /// Whether the player has a permission (`Registrar::permission`), in the world they're in.
+            #[must_use]
+            pub fn allowed(&self, permission: &crate::permissions::Permission) -> bool {
+                permission.allows(&self.player_id())
+            }
             /// Where it happens.
             #[must_use]
             pub fn pos(&self) -> Pos {
@@ -616,6 +621,11 @@ pub mod events_ii {
         pub fn player_id(&self) -> String {
             self.0.player_id()
         }
+        /// Whether the player has a permission (`Registrar::permission`), in the world they're in.
+        #[must_use]
+        pub fn allowed(&self, permission: &crate::permissions::Permission) -> bool {
+            permission.allows(&self.player_id())
+        }
         /// Where the player is.
         #[must_use]
         pub fn pos(&self) -> Pos {
@@ -698,6 +708,11 @@ pub mod events_ii {
         pub fn player_id(&self) -> String {
             self.0.player_id()
         }
+        /// Whether the player has a permission (`Registrar::permission`), in the world they're in.
+        #[must_use]
+        pub fn allowed(&self, permission: &crate::permissions::Permission) -> bool {
+            permission.allows(&self.player_id())
+        }
         /// Where the player is.
         #[must_use]
         pub fn pos(&self) -> Pos {
@@ -730,6 +745,11 @@ pub mod events_ii {
         #[must_use]
         pub fn player_id(&self) -> String {
             self.0.player_id()
+        }
+        /// Whether the player has a permission (`Registrar::permission`), in the world they're in.
+        #[must_use]
+        pub fn allowed(&self, permission: &crate::permissions::Permission) -> bool {
+            permission.allows(&self.player_id())
         }
         /// Where the player is.
         #[must_use]
@@ -1058,6 +1078,16 @@ pub mod menus {
         pub fn player_name(&self) -> String {
             self.0.player_name()
         }
+        /// The player's id (a UUID).
+        #[must_use]
+        pub fn player_id(&self) -> String {
+            self.0.player_id()
+        }
+        /// Whether the player has a permission (`Registrar::permission`), in the world they're in.
+        #[must_use]
+        pub fn allowed(&self, permission: &crate::permissions::Permission) -> bool {
+            permission.allows(&self.player_id())
+        }
         /// Sends the player a line in chat (when the hook returns).
         pub fn tell_player(&self, message: &str) {
             self.0.tell_player(message);
@@ -1318,6 +1348,11 @@ pub mod keys {
         pub fn player_id(&self) -> String {
             self.0.player_id()
         }
+        /// Whether the player has a permission (`Registrar::permission`), in the world they're in.
+        #[must_use]
+        pub fn allowed(&self, permission: &crate::permissions::Permission) -> bool {
+            permission.allows(&self.player_id())
+        }
         /// Where the player is.
         #[must_use]
         pub fn pos(&self) -> Pos {
@@ -1396,6 +1431,11 @@ pub mod messages {
         pub fn player_id(&self) -> String {
             self.0.player_id()
         }
+        /// Whether the player has a permission (`Registrar::permission`), in the world they're in.
+        #[must_use]
+        pub fn allowed(&self, permission: &crate::permissions::Permission) -> bool {
+            permission.allows(&self.player_id())
+        }
         /// Where the player is.
         #[must_use]
         pub fn pos(&self) -> Pos {
@@ -1420,6 +1460,40 @@ pub mod messages {
     pub fn __call_client_message(n: u32, data: &[u8], ctx: &host_hooks::MessageContext) {
         let ran = HOOKS.with_borrow(|v| v.get(n as usize).map(|h| h(&MessageContext(ctx), data)));
         ran.unwrap_or_else(|| panic!("the server asked for message hook {n}, which this mod never registered"));
+    }
+}
+
+/// A mod's own permissions (api.md 9d-2): `let vein = reg.permission("vein_mine").everyone();`, then
+/// `ev.allowed(&vein)` in a hook.
+pub mod permissions {
+    use super::bindings::weld::api::hooks as host;
+
+    /// A permission a mod declared (`Registrar::permission`); ask it with a hook's `allowed`, or `allows` by id.
+    #[derive(Debug, Clone, Copy)]
+    pub struct Permission {
+        pub(crate) name: &'static str,
+        everyone: bool,
+    }
+
+    impl Permission {
+        pub(crate) const fn new(name: &'static str) -> Self {
+            Self { name, everyone: false }
+        }
+        /// Allowed for everyone unless a group or rule denies it (else: ops, and groups given it).
+        #[must_use]
+        pub const fn everyone(mut self) -> Self {
+            self.everyone = true;
+            self
+        }
+        /// Whether a player, by id, has it: for a player who isn't the hook's own (an attacker,
+        /// `online_players`). Offline ones are answered from their groups and rules.
+        #[must_use]
+        pub fn allows(&self, player_id: &str) -> bool {
+            self.answer(host::player_allowed(player_id, self.name))
+        }
+        pub(crate) fn answer(self, set: Option<bool>) -> bool {
+            set.unwrap_or(self.everyone)
+        }
     }
 }
 
@@ -1978,6 +2052,12 @@ pub mod commands {
         pub fn player_name(&self) -> Option<String> {
             self.0.player_name()
         }
+        /// Whether whoever started the command has a permission (`Registrar::permission`): under `/execute as`,
+        /// the one who typed it, not the target. The console may do everything.
+        #[must_use]
+        pub fn allowed(&self, permission: &crate::permissions::Permission) -> bool {
+            permission.answer(self.0.allowed(permission.name))
+        }
         /// The world it runs in.
         #[must_use]
         pub fn source_world(&self) -> World {
@@ -2090,6 +2170,11 @@ pub mod commands {
         pub fn player_id(&self) -> String {
             self.0.player_id()
         }
+        /// Whether the player has a permission (`Registrar::permission`), in the world they're in.
+        #[must_use]
+        pub fn allowed(&self, permission: &crate::permissions::Permission) -> bool {
+            permission.allows(&self.player_id())
+        }
         /// The asking player's name.
         #[must_use]
         pub fn player_name(&self) -> String {
@@ -2130,6 +2215,7 @@ pub mod prelude {
     pub use super::menus::{Fill, MenuContext, ModMenu};
     pub use super::hooks::{Drops, Pos, State, Used};
     pub use super::loot::{Loot, Tier, Tool};
+    pub use super::permissions::Permission;
     pub use super::saved::{BlockData, ChunkData, PlayerData, ServerData, WorldData};
     pub use super::state::ModState;
     pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, OtherBlock, Registrar};
@@ -2321,6 +2407,16 @@ pub mod hooks {
         #[must_use]
         pub fn player_name(&self) -> String {
             self.0.player_name()
+        }
+        /// The player's id (a UUID).
+        #[must_use]
+        pub fn player_id(&self) -> String {
+            self.0.player_id()
+        }
+        /// Whether the player has a permission (`Registrar::permission`), in the world they're in.
+        #[must_use]
+        pub fn allowed(&self, permission: &crate::permissions::Permission) -> bool {
+            permission.allows(&self.player_id())
         }
         /// The hand used (the hook runs once per hand, main hand first).
         #[must_use]
@@ -2708,6 +2804,14 @@ impl Registrar {
     /// A player is back in the world after dying (`ev.after_death()`) or leaving the End.
     pub fn on_player_respawned(&mut self, handler: impl Fn(&events_ii::RespawnEvent<'_>) + Send + Sync + 'static) {
         host::on_player_respawned(events_ii::add_player(true, Box::new(handler)));
+    }
+
+    /// Declares a permission of the mod's own, `<mod id>.<name>` (api.md 9d): no for players until a group or rule
+    /// allows it (ops have it), or yes until one denies it with `.everyone()`. Ask it in hooks:
+    /// `ev.allowed(&permission)`. `name`: lowercase letters, digits, `_` and `-`, dots between parts.
+    pub fn permission(&mut self, name: &str) -> permissions::Permission {
+        host::declare_permission(name);
+        permissions::Permission::new(Box::leak(name.to_owned().into_boxed_str()))
     }
 
     /// A value kept per player across restarts (api.md 9c), as JSON: `get`, `set`, `update`, `remove` by the

@@ -218,8 +218,18 @@ pub fn register(reg: &mut Registrar) {
     });
 
     // Step 9d: `/hello [name]` (the name may be left out; completions from code) and `/hello block <pos>`.
+    // `/hello loud` needs `hello_wasm.loud` (9d-2), asked of the command and of the player by id.
+    let loud = reg.permission("loud");
     reg.command("hello")
         .everyone()
+        .then(literal("loud").executes(move |cmd| {
+            let by_id = cmd.player_id().is_none_or(|id| loud.allows(&id));
+            if !cmd.allowed(&loud) {
+                return Err(cmd.fail(&format!("You may not shout (by id: {by_id}).")));
+            }
+            cmd.reply(&format!("HELLO! (by id: {by_id})"));
+            Ok(1)
+        }))
         .then(
             argument("name", Arg::word())
                 .optional()
