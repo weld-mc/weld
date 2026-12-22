@@ -13,15 +13,19 @@
 //! strings, so Weld Client reads them with a plain `FriendlyByteBuf`.
 
 use std::io::{self, Cursor, Read as _, Write as _};
-use std::sync::OnceLock;
+#[cfg(not(test))]
+use std::sync::LazyLock;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
-use serde::Deserialize;
 use steel_utils::codec::VarInt;
 use steel_utils::serial::{ReadFrom as _, WriteTo as _};
 
+use super::Registrar;
 use super::bundle::Bundle;
-use super::weld;
+use super::hooks::OnFailure;
+use super::question::MissingMods;
+use super::setting::{Setting, not_registering};
 
 /// The handshake's own version: both sides must speak the same one.
 pub const PROTOCOL: i32 = 1;
@@ -35,47 +39,175 @@ pub const CHUNK: usize = 512 * 1024;
 /// Vanilla's serverbound payload limit: a longer reply is refused.
 pub const MAX_REPLY: usize = 32_767;
 
-/// The settings, from `config/weld/weld_api.toml` (see the mod's `config.toml`).
-#[derive(Deserialize, Debug)]
+/// Weld's own settings, from `config/weld/weld_api.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub require_companion: bool,
     pub install_message: String,
     pub install_link: String,
     /// What happens when a mod fails while the server runs (see `hooks`).
-    #[serde(default)]
-    pub on_mod_failure: super::hooks::OnFailure,
+    pub on_mod_failure: OnFailure,
     /// Each mod's time in its hooks per tick, in milliseconds: over it, a warning (see `hooks`).
-    #[serde(default = "default_tick_budget_ms")]
     pub tick_budget_ms: u64,
     /// Over this in one tick: a failure.
-    #[serde(default = "default_tick_limit_ms")]
     pub tick_limit_ms: u64,
     /// Over the budget this many ticks in a row: a failure.
-    #[serde(default = "default_over_budget_ticks")]
     pub over_budget_ticks: u32,
     /// What the start does when the world has content this server no longer has (see `question`).
-    #[serde(default)]
-    pub missing_mods: super::question::MissingMods,
+    pub missing_mods: MissingMods,
     /// Whether a removed mod's saved data goes too, without asking (see `question`).
-    #[serde(default)]
     pub remove_mod_data: bool,
 }
 
-const fn default_tick_budget_ms() -> u64 {
-    20
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            require_companion: true,
+            install_message: "This server needs Weld Client, a mod for Minecraft (Fabric) that shows its blocks and items. \
+                              Install it from {link}"
+                .to_owned(),
+            install_link: "https://github.com/weld-mc/weld-client".to_owned(),
+            on_mod_failure: OnFailure::default(),
+            tick_budget_ms: 20,
+            tick_limit_ms: 1000,
+            over_budget_ticks: 100,
+            missing_mods: MissingMods::default(),
+            remove_mod_data: false,
+        }
+    }
 }
 
-const fn default_tick_limit_ms() -> u64 {
-    1000
+/// The settings in use, ready to read on every hook call. The defaults until registration declared them (a world tool
+/// that builds no registry).
+#[cfg(not(test))]
+static NOW: LazyLock<RwLock<Arc<Settings>>> = LazyLock::new(RwLock::default);
+// SteelMC's tests share a process: a test that changes the settings changes them for itself.
+#[cfg(test)]
+thread_local! {
+    static NOW: RwLock<Arc<Settings>> = RwLock::default();
 }
 
-const fn default_over_budget_ticks() -> u32 {
-    100
+/// Weld's own settings as they are now: read them again rather than keeping them, since an admin can change them.
+#[must_use]
+pub fn settings() -> Arc<Settings> {
+    let read = |now: &RwLock<Arc<Settings>>| Arc::clone(&now.read().unwrap_or_else(PoisonError::into_inner));
+    #[cfg(not(test))]
+    return read(&NOW);
+    #[cfg(test)]
+    NOW.with(read)
 }
 
-pub fn settings() -> &'static Settings {
-    static SETTINGS: OnceLock<Settings> = OnceLock::new();
-    SETTINGS.get_or_init(weld::config)
+/// Weld's own settings as declared, like any mod's.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Own {
+    require_companion: Setting<bool>,
+    install_message: Setting<String>,
+    install_link: Setting<String>,
+    on_mod_failure: Setting<OnFailure>,
+    tick_budget_ms: Setting<u64>,
+    tick_limit_ms: Setting<u64>,
+    over_budget_ticks: Setting<u32>,
+    missing_mods: Setting<MissingMods>,
+    remove_mod_data: Setting<bool>,
+}
+
+impl Own {
+    /// Puts the values in use, all at once.
+    pub(crate) fn publish(&self) {
+        // Weld's own reads: they don't make a setting one that waits for a restart
+        let new = Arc::new(not_registering(|| Settings {
+            require_companion: self.require_companion.get(),
+            install_message: self.install_message.get(),
+            install_link: self.install_link.get(),
+            on_mod_failure: self.on_mod_failure.get(),
+            tick_budget_ms: self.tick_budget_ms.get(),
+            tick_limit_ms: self.tick_limit_ms.get(),
+            over_budget_ticks: self.over_budget_ticks.get(),
+            missing_mods: self.missing_mods.get(),
+            remove_mod_data: self.remove_mod_data.get(),
+        }));
+        let write = |now: &RwLock<Arc<Settings>>| *now.write().unwrap_or_else(PoisonError::into_inner) = new;
+        #[cfg(not(test))]
+        write(&NOW);
+        #[cfg(test)]
+        NOW.with(write);
+    }
+}
+
+/// Declares and reads Weld's own settings: first in the registration, since the time limits count while packages
+/// register.
+pub(crate) fn declare(reg: &mut Registrar<'_>) {
+    reg.owner = super::weld::ID;
+    let d = Settings::default();
+    let own = Own {
+        require_companion: reg
+            .setting("require_companion", d.require_companion)
+            .help("Refuse players without Weld Client, the client mod that shows this server's blocks and items (they'd see\nunknown ones otherwise).")
+            .register(),
+        install_message: reg
+            .setting("install_message", d.install_message)
+            .help("What a player without Weld Client is told. {link} becomes the link below.")
+            .register(),
+        install_link: reg.setting("install_link", d.install_link).help("Where players get Weld Client.").register(),
+        on_mod_failure: reg
+            .setting("on_mod_failure", d.on_mod_failure)
+            .names(&["stop", "disable"])
+            .help(
+                "When a WebAssembly mod fails while the server runs (a crash in its code, or it runs too long):\n\
+                 \"stop\": everyone online is told, the world is saved and the server shuts down cleanly (a server with a\n\
+                 \u{20}       mod missing halfway confuses players). The next start runs the mod again.\n\
+                 \"disable\": only that mod is switched off until the server restarts; ops are told in chat.\n\
+                 (A crash in a woven mod, compiled into the server, stops the server at once, without saving.)",
+            )
+            .register(),
+        tick_budget_ms: reg
+            .setting("tick_budget_ms", d.tick_budget_ms)
+            .range(1, 60_000)
+            .help(
+                "A mod's hooks over this many ms in one tick (a tick is 50 ms): a warning in the log, at most once a minute\n\
+                 per mod. The clock also counts pauses of a busy machine, so one slow tick is only a warning.",
+            )
+            .register(),
+        tick_limit_ms: reg
+            .setting("tick_limit_ms", d.tick_limit_ms)
+            .range(50, 600_000)
+            .help(
+                "Over this many ms in one tick: a failure (the mod is stuck), handled as on_mod_failure says. A woven mod's\n\
+                 hook can't be stopped midway: it finishes first.",
+            )
+            .register(),
+        over_budget_ticks: reg
+            .setting("over_budget_ticks", d.over_budget_ticks)
+            .range(1, 1_000_000)
+            .help("Over tick_budget_ms this many ticks in a row: a failure (100 ticks is 5 seconds).")
+            .register(),
+        missing_mods: reg
+            .setting("missing_mods", d.missing_mods)
+            .names(&["ask", "remove", "stop"])
+            .help(
+                "When the world has blocks or items this server doesn't have any more (a mod was removed, or no longer makes\n\
+                 something), at the start:\n\
+                 \"ask\": scan the world, say where it is, and ask on the console (yes removes it, no stops).\n\
+                 \"remove\": scan and remove it without asking (for a server with no one at the console).\n\
+                 \"stop\": stop the start; the world isn't touched.\n\
+                 Removing makes its blocks air and its items disappear, only in the files that hold them, after backing those\n\
+                 files up to the `backups` folder next to the save. A lost block property can't be removed: that always stops.",
+            )
+            .needs_restart()
+            .register(),
+        remove_mod_data: reg
+            .setting("remove_mod_data", d.remove_mod_data)
+            .help(
+                "A removed mod's saved data (what it kept per player, world, chunk or block) is kept, so re-adding the mod\n\
+                 finds it again. The question above offers \"all\" to delete it too; true deletes it with every removal, also\n\
+                 with \"remove\" (after a backup to the `backups` folder). Data a mod left without any blocks or items is\n\
+                 deleted by `weld steel world forget <saves folder> <mod>`.",
+            )
+            .needs_restart()
+            .register(),
+    };
+    own.publish();
+    reg.settings.of(super::weld::ID).own = Some(own);
 }
 
 /// The message a player without Weld Client sees.
@@ -255,7 +387,7 @@ mod tests {
 
     #[test]
     fn the_install_message_names_the_link() {
-        let s = Settings { missing_mods: super::super::question::MissingMods::Ask, remove_mod_data: false, require_companion: true, install_message: "Get it at {link}".into(), install_link: "https://x".into(), on_mod_failure: super::super::hooks::OnFailure::Stop, tick_budget_ms: 20, tick_limit_ms: 1000, over_budget_ticks: 100 };
+        let s = Settings { install_message: "Get it at {link}".into(), install_link: "https://x".into(), ..Settings::default() };
         assert_eq!(install_message(&s), "Get it at https://x");
     }
 }

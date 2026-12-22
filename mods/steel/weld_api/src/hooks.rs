@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use steel_protocol::packets::game::CSystemChat;
 use steel_registry::blocks::BlockRef;
@@ -1216,7 +1216,7 @@ impl ModRef {
 }
 
 /// What happens when a mod fails while the server runs (`on_mod_failure` in `config/weld/weld_api.toml`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OnFailure {
     /// Tell everyone, save and stop the server cleanly.

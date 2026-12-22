@@ -22,7 +22,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use rustc_hash::FxHashMap;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use steel_utils::Identifier;
 use tokio_util::sync::CancellationToken;
 
@@ -36,7 +36,7 @@ use crate::config::{ResolvedWorldsConfig, WorldStorageConfig};
 
 /// What the start does when the world has content this server no longer has (`missing_mods` in
 /// `config/weld/weld_api.toml`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MissingMods {
     /// Scan, then ask on the console and wait for an answer.

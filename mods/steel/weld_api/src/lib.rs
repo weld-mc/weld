@@ -1364,6 +1364,7 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 /// publishes what was registered.
 fn register_all(registry: &mut Registry) {
     let mut reg = Registrar::new(registry);
+    companion::declare(&mut reg);
     let instead = package::package_instead(&mut reg);
     let replaced = instead.as_ref().map(|p| p.id().to_owned());
     for &(id, register) in super::REGISTER {

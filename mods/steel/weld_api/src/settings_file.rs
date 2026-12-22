@@ -15,6 +15,7 @@ use serde_json::Value;
 use toml_edit::{Document, DocumentMut, Item, Key, Table, TableLike};
 
 use super::Registrar;
+use super::companion::Own;
 use super::settings_live::LIVE;
 use super::events_ii::{ServerEvent, ServerHandler};
 use super::hooks::Hook;
@@ -93,6 +94,8 @@ pub struct ModSettings {
     pub(crate) path: Option<PathBuf>,
     pub(crate) file: File,
     pub(crate) declared: Vec<Declared>,
+    /// Weld's own settings: its hooks read them all at once, and no mod is asked about them.
+    pub(crate) own: Option<Own>,
     errors: Vec<String>,
 }
 
@@ -134,7 +137,7 @@ impl Settings {
     pub(crate) fn of(&mut self, owner: &'static str) -> &mut ModSettings {
         let at = self.mods.iter().position(|m| m.owner == owner).unwrap_or_else(|| {
             let path = self.dir.as_ref().map(|d| d.join(format!("{owner}.toml")));
-            self.mods.push(ModSettings { owner, path, file: File::Unread, declared: Vec::new(), errors: Vec::new() });
+            self.mods.push(ModSettings { owner, path, file: File::Unread, declared: Vec::new(), own: None, errors: Vec::new() });
             self.mods.len() - 1
         });
         &mut self.mods[at]
@@ -370,7 +373,7 @@ fn check_name(name: &str) -> Result<(), String> {
 impl ModSettings {
     /// Moved out, for a package to add to while its `register` runs.
     pub(crate) fn taken(&mut self) -> Self {
-        let empty = Self { owner: self.owner, path: None, file: File::Unread, declared: Vec::new(), errors: Vec::new() };
+        let empty = Self { owner: self.owner, path: None, file: File::Unread, declared: Vec::new(), own: None, errors: Vec::new() };
         std::mem::replace(self, empty)
     }
 
@@ -561,7 +564,7 @@ impl ModSettings {
 
     /// A copy for work on its file off the main loop.
     pub(crate) fn snapshot(&self) -> Self {
-        Self { owner: self.owner, path: self.path.clone(), file: File::Unread, declared: self.declared.clone(), errors: Vec::new() }
+        Self { owner: self.owner, path: self.path.clone(), file: File::Unread, declared: self.declared.clone(), own: self.own, errors: Vec::new() }
     }
 
     /// Changes setting `n` in the file, read fresh, and only that: the admin's other lines stay. A file that's gone is
@@ -843,6 +846,12 @@ impl<T: SettingValue> SettingBuilder<'_, '_, T> {
         T: Number,
     {
         self.spec.range = Some(T::bounds(min, max));
+        self
+    }
+
+    /// The names of an enum's values, for Weld's own settings: shown, and completed in the command.
+    pub(crate) fn names(mut self, names: &[&str]) -> Self {
+        self.spec.one_of = names.iter().map(|&n| n.to_owned()).collect();
         self
     }
 

@@ -175,7 +175,7 @@ async fn on_pong(c: &JavaTcpClient, state: State, id: Option<i32>) -> Connection
     match state {
         State::Waiting { ping } if id == Some(ping) => {
             log::info!("Client {} has no Weld Client", c.id);
-            kick(c, companion::install_message(companion::settings())).await
+            kick(c, companion::install_message(&companion::settings())).await
         }
         State::Replied { ping } | State::Done { ping } if id == Some(ping) => ConnectionAction::none(),
         _ => kick(c, "Unexpected pong".into()).await,

@@ -16,6 +16,7 @@ use toml_edit::Document;
 use crate::command::execution::{CommandSource, SteelCommandContext};
 use crate::server::Server;
 
+use super::companion::Own;
 use super::events_ii::{ServerEvent, ServerHandler};
 use super::hooks::{CommandRun, Hook, Limits, ModRef};
 use super::lock;
@@ -401,26 +402,44 @@ fn changed(d: &mut Declared, read: String, hooks: &mut Vec<(String, Hook<ServerH
     Some(line)
 }
 
-fn keeps(m: &ModSettings) -> Vec<Option<Arc<dyn Keep>>> {
-    m.declared.iter().map(|d| d.keep.clone()).collect()
+/// What holds a mod's values, to ask without a lock.
+struct Keeps {
+    /// A package's are `None`: it keeps its own.
+    all: Vec<Option<Arc<dyn Keep>>>,
+    own: Option<Own>,
+}
+
+fn keeps(m: &ModSettings) -> Keeps {
+    Keeps { all: m.declared.iter().map(|d| d.keep.clone()).collect(), own: m.own }
+}
+
+/// Checks a woven mod's new values, and if none is refused, takes over those marked `true`.
+fn check_and_take(values: &[(Arc<dyn Keep>, String, bool)]) -> Vec<Result<String, String>> {
+    let read: Vec<_> = values.iter().map(|(keep, json, _)| keep.check(json)).collect();
+    if read.iter().all(Result::is_ok) {
+        for (keep, json, _) in values.iter().filter(|(_, _, take)| *take) {
+            let _ = keep.set(json); // it just passed the same check
+        }
+    }
+    read
 }
 
 /// One call into the mod: it checks every value, and if it refuses none, takes over those marked `true`.
-fn ask(owner: &'static str, keeps: &[Option<Arc<dyn Keep>>], values: &[(usize, &Value, bool)]) -> Answer {
+fn ask(owner: &'static str, keeps: &Keeps, values: &[(usize, &Value, bool)]) -> Answer {
     let owner = ModRef::of(owner);
-    let woven: Option<Vec<_>> = values.iter().map(|(n, v, take)| Some((keeps.get(*n)?.clone()?, v.to_string(), *take))).collect();
+    let woven: Option<Vec<_>> = values.iter().map(|(n, v, take)| Some((keeps.all.get(*n)?.clone()?, v.to_string(), *take))).collect();
+    // Weld's own aren't a mod's: they can always be changed, also to raise a time limit that's too low
+    if let (Some(own), Some(woven)) = (keeps.own, &woven) {
+        let read = check_and_take(woven);
+        own.publish();
+        return Answer::Read(read);
+    }
     let run = owner.enter_command("new settings", Limits::from_settings(), |live| {
         let Some(woven) = woven else {
             let values = values.iter().map(|(n, v, take)| (u32::try_from(*n).unwrap_or(u32::MAX), v.to_string(), *take)).collect();
             return super::package::call_apply_settings(live, values);
         };
-        let read: Vec<_> = woven.iter().map(|(keep, json, _)| keep.check(json)).collect();
-        if read.iter().all(Result::is_ok) {
-            for (keep, json, _) in woven.iter().filter(|(_, _, take)| *take) {
-                let _ = keep.set(json); // it just passed the same check
-            }
-        }
-        Ok(read)
+        Ok(check_and_take(&woven))
     });
     match run {
         CommandRun::Ran(read, _) => Answer::Read(read),
@@ -700,6 +719,67 @@ pub(crate) mod tests {
         assert!(m.text().contains("slow = 9"));
         assert_eq!(m.handles.get(), 8);
         assert!(m.reload().wrong[0].contains("switched off"));
+    }
+
+    /// Bug E16: Weld's own settings mean what they did (a file from before, all nine changed), already count while mods
+    /// register, and change live; the two for the start wait.
+    #[test]
+    fn welds_own_settings_change_live() {
+        use super::super::companion::{Settings, declare, settings};
+        use super::super::hooks::OnFailure;
+        use super::super::question::MissingMods;
+        let before = "# Weld Client\nrequire_companion = false\n\n# told\ninstall_message = \"Get {link}\"\ninstall_link = \"https://x\"\n\
+                      on_mod_failure = \"disable\"\ntick_budget_ms = 30\ntick_limit_ms = 2000\nover_budget_ticks = 50\n\
+                      missing_mods = \"remove\"\nremove_mod_data = true\n";
+        let want = Settings {
+            require_companion: false,
+            install_message: "Get {link}".into(),
+            install_link: "https://x".into(),
+            on_mod_failure: OnFailure::Disable,
+            tick_budget_ms: 30,
+            tick_limit_ms: 2000,
+            over_budget_ticks: 50,
+            missing_mods: MissingMods::Remove,
+            remove_mod_data: true,
+        };
+        let m = server("weld_api", before, |reg| {
+            declare(reg);
+            assert_eq!(*settings(), want, "while mods register");
+        });
+        assert_eq!(m.text(), before, "nothing to add");
+        assert_eq!(*settings(), want);
+
+        assert_eq!(m.set("install_message", "Hi, get {link}").done, ["weld_api: `install_message` is now \"Hi, get {link}\" (was \"Get {link}\")"]);
+        assert_eq!(settings().install_message, "Hi, get {link}");
+        assert!(m.live.set("weld_api", "tick_limit_ms", Some(1.into())).unwrap_err().contains("50 to 600000"));
+        assert!(m.set("tick_limit_ms", 3000).wrong.is_empty());
+        assert_eq!(Limits::from_settings().limit, Duration::from_secs(3));
+        assert!(m.live.set("weld_api", "on_mod_failure", Some("ignore".into())).unwrap_err().contains("one of \"stop\", \"disable\""));
+        assert_eq!(m.set("missing_mods", "ask").done, ["weld_api: `missing_mods` will be \"ask\" from the next start (now \"remove\")"]);
+        assert_eq!(settings().missing_mods, MissingMods::Remove);
+
+        m.write("require_companion = true\non_mod_failure = \"stop\"\n");
+        assert!(m.reload().wrong.is_empty());
+        let now = Settings { missing_mods: MissingMods::Remove, remove_mod_data: true, ..Settings::default() };
+        assert_eq!(*settings(), now, "all others back to their defaults, the start's two wait");
+    }
+
+    /// Bug E1 for Weld's own file: a typo is a mistake with its line, and the other values stay the file's.
+    #[test]
+    fn a_typo_in_welds_own_file_is_only_that() {
+        use super::super::companion::{declare, settings};
+        use super::super::question::MissingMods;
+        crate::bootstrap::init_globals();
+        let dir = std::env::temp_dir().join(format!("weld-own-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("weld_api.toml"), "missing_mods = \"remove\"\non_mod_failure = \"ignore\"\n").unwrap();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        reg.settings = Settings::in_dir(Some(dir));
+        declare(&mut reg);
+        let mistakes = reg.settings.mistakes();
+        assert!(mistakes.len() == 1 && mistakes[0].contains("weld_api.toml, line 2: `on_mod_failure` is \"ignore\", but must be one of"), "{mistakes:?}");
+        assert_eq!(settings().missing_mods, MissingMods::Remove);
     }
 
     /// `/weld config` and `/reload` as they're typed, for ops only (bug E20: absent without settings).

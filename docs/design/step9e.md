@@ -394,6 +394,17 @@ registering: a start setting), `polish_sparkle` (synced).
   when settings are added.
 - A `/reload` shows its mistakes and unknown keys in chat as well as in the log.
 
+### As built: 9e-3, `weld_api`'s own settings
+
+- `companion::declare` runs first in `register_all`; `weld_api`'s `config.toml` is gone. `companion::settings()` gives
+  an `Arc<Settings>`; after a change all nine are swapped at once.
+- Weld's own settings don't go through `ModRef`: they can't be "switched off", and a `tick_limit_ms` that's too low can
+  always be raised again.
+- New limits, so a typo can't stop the server: `tick_limit_ms` 50 to 600,000, `tick_budget_ms` 1 to 60,000,
+  `over_budget_ticks` 1 to 1,000,000. A file with a value outside them stops the start with its line, where it was taken
+  before.
+- `/weld` is now on every server with mods, since `weld_api` always has settings.
+
 ### Changes to other documents when built
 
 `api.md` §6's 9e row links here; its decision log gets C3, B1, W2 and the reserved channel; the comment at
