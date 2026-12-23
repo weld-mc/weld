@@ -70,6 +70,9 @@ pub fn register(reg: &mut Registrar) {
         })
         .register();
     let ring = reg.sound("ring").subtitle("Glow rings").range(12.0).register();
+    let shine = reg.attribute("shine").default(1.0).range(0.0, 5.0).on_players().on("minecraft:pig", 3.0).name("Shine").register();
+    reg.migrate_rename("old_shine", shine);
+    reg.change_attribute("minecraft:max_health").range(1.0, 2048.0).on("minecraft:pig", 12.0).register();
     let _ = reg.particle("glint").glows().rises().tint(0x123456).register();
     let block = reg
         .block("glow_block")
@@ -363,6 +366,17 @@ pub fn register(reg: &mut Registrar) {
                     Ok(1)
                 }),
         )
+        // `/hello shine <who>` (0.1.19): entities read and changed through the interface.
+        .then(literal("shine").then(argument("who", Arg::entity()).executes(move |cmd| {
+            let who = cmd.entity("who")?;
+            let before = who.attribute(shine).unwrap_or(-1.0);
+            who.change(shine, "more", Change::Add, 1.0);
+            who.give_effect("minecraft:speed", 100, 2);
+            who.hurt("minecraft:magic", 1.0);
+            let speed = who.effect("minecraft:speed").map_or(0, |e| e.level);
+            cmd.reply(&format!("shine {before}, speed {speed}"));
+            Ok(1)
+        })))
         .then(literal("block").then(argument("at", Arg::pos()).executes(|cmd| {
             let at = cmd.pos("at")?;
             let block = cmd.source_world().block_at(at).block();

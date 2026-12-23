@@ -233,6 +233,8 @@ pub struct MarkMod {
     pub blocks: Vec<String>,
     #[serde(default)]
     pub items: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub entries: super::content::Entries,
     /// Blocks that stay but stopped keeping things (not in `names`: they're registered, which isn't "installed again").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unkept: Vec<String>,
@@ -252,9 +254,10 @@ pub struct Mark {
 }
 
 impl Mark {
-    /// Every name the removal takes out.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.mods.iter().flat_map(|m| m.blocks.iter().chain(&m.items).map(String::as_str))
+    /// Every name the removal takes out: a block or item as it is, anything else after its kind
+    /// ("enchantment gems:swift"), since a sound may share a block's name.
+    pub fn names(&self) -> impl Iterator<Item = String> {
+        self.mods.iter().flat_map(|m| m.blocks.iter().chain(&m.items).cloned().chain(super::content::each(&m.entries).map(|(kind, n)| format!("{kind} {n}"))))
     }
 
     fn read(save_root: &Path) -> Result<Option<Self>, String> {
@@ -368,6 +371,7 @@ pub fn apply(save_root: &Path, converted: &[Converted], removed: &Removed, pendi
                 missing: m.missing,
                 blocks: m.blocks.iter().cloned().collect(),
                 items: m.items.iter().cloned().collect(),
+                entries: m.entries.clone(),
                 unkept: m.unkept.iter().cloned().collect(),
             })
             .collect(),
@@ -508,7 +512,7 @@ pub fn resume(
             Ok(Resume::Restored)
         }
         Phase::Swap => {
-            let back: Vec<String> = mark.names().filter(|n| registered(n)).map(str::to_owned).collect();
+            let back: Vec<String> = mark.names().filter(|n| registered(n)).collect();
             match (back.is_empty(), keep) {
                 (false, None) => Ok(Resume::NeedsAnswer { names: back }),
                 (false, Some(true)) => {
@@ -664,7 +668,7 @@ mod tests {
             let mut mark = Mark {
                 phase: Phase::Backup,
                 backup: backup.to_string_lossy().into_owned(),
-                mods: vec![MarkMod { id: "gems".into(), missing: true, blocks: Vec::new(), items: vec!["gems:ruby".into()], unkept: Vec::new() }],
+                mods: vec![MarkMod { id: "gems".into(), missing: true, blocks: Vec::new(), items: vec!["gems:ruby".into()], entries: Default::default(), unkept: Vec::new() }],
                 pending: Vec::new(),
                 pairs: self
                     .converted
@@ -847,7 +851,7 @@ mod tests {
     fn pending_folders_keep_the_names_listed() {
         let f = Fixture::new("pending");
         let mut list = f.list();
-        let mods = vec![MarkMod { id: "gems".into(), missing: true, blocks: Vec::new(), items: vec!["gems:ruby".into()], unkept: Vec::new() }];
+        let mods = vec![MarkMod { id: "gems".into(), missing: true, blocks: Vec::new(), items: vec!["gems:ruby".into()], entries: Default::default(), unkept: Vec::new() }];
         list.drop_removed(&mods, &["minecraft/worlds/overworld/region/r.5.5.srg".into()]);
         assert_eq!(list.mods["gems"].pending, ["minecraft/worlds/overworld/region/r.5.5.srg"]);
         assert!(list.mods["gems"].items.contains_key("gems:ruby"));

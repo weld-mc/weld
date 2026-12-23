@@ -135,7 +135,7 @@ pub(crate) fn declared(owner: &str, key: &str, scope: Scope) -> Option<String> {
 
 // ---- Reading and changing ----
 
-fn stored(slot: &Slot, key: &str) -> Option<Vec<u8>> {
+pub(crate) fn stored(slot: &Slot, key: &str) -> Option<Vec<u8>> {
     match slot {
         Slot::Player(domain, id) => lock(&PLAYERS).as_ref()?.get(&(domain.clone(), *id))?.get(key).cloned(),
         Slot::World(name) => lock(&WORLDS).as_ref()?.get(name)?.entries.get(key).cloned(),
@@ -268,6 +268,15 @@ pub(crate) fn find_player(id: &Uuid) -> Option<Arc<Player>> {
     }
     let server = super::hooks::server()?;
     server.worlds.values().find_map(|w| w.players.get_by_uuid(id))
+}
+
+/// What `f` finds first in the server's worlds.
+pub(crate) fn find_world<T>(f: impl Fn(&Arc<SteelWorld>) -> Option<T>) -> Option<T> {
+    #[cfg(test)]
+    if let Some(found) = TEST_WORLDS.with_borrow(|ws| ws.iter().find_map(&f)) {
+        return Some(found);
+    }
+    super::hooks::server()?.worlds.values().find_map(f)
 }
 
 /// The player's slot and world, if they're online.
@@ -1055,13 +1064,14 @@ fn file_entries(bytes: &[u8], kind: FileOf) -> io::Result<Vec<(String, Scope, us
     Ok(decode_file(bytes)?.into_iter().map(|(k, v)| (k, scope, v.len())).collect())
 }
 
-/// A file's bytes without the entries `drop` names: `None` when nothing goes, `Some(None)` when nothing is left.
-fn file_without(bytes: &[u8], kind: FileOf, drop: &dyn Fn(&str) -> bool) -> io::Result<Option<(usize, Option<Vec<u8>>)>> {
+/// A file's bytes without the entries of `mods`: `None` when nothing goes, `Some(None)` when nothing is left.
+fn file_without(bytes: &[u8], kind: FileOf, mods: &std::collections::BTreeSet<String>) -> io::Result<Option<(usize, Option<Vec<u8>>)>> {
     let mut gone = 0;
     let mut keep = |entries: &mut Entries| {
         let before = entries.len();
-        entries.retain(|k, _| !drop(k));
+        entries.retain(|k, _| !mods.contains(owner_of(k)));
         gone += before - entries.len();
+        gone += super::attributes::forget_changes(entries, mods);
     };
     if kind == FileOf::Region {
         let mut chunks = decode_region(bytes)?;
@@ -1142,11 +1152,10 @@ pub(crate) struct Forgot {
 /// `backups/weld-forgot-<time>` folder first, then each is replaced through a temporary file (or deleted once
 /// empty). Interrupted, it's simply run again: what's left is found and deleted.
 pub(crate) fn forget(root: &Path, worlds: &[PathBuf], mods: &std::collections::BTreeSet<String>) -> Result<Forgot, String> {
-    let drop = |key: &str| mods.contains(owner_of(key));
     let mut out = Forgot::default();
     let mut changes = Vec::new();
     for (file, kind) in data_files(root, worlds) {
-        match std::fs::read(&file).and_then(|b| file_without(&b, kind, &drop)) {
+        match std::fs::read(&file).and_then(|b| file_without(&b, kind, mods)) {
             Ok(Some((gone, bytes))) => {
                 out.entries += gone;
                 changes.push((file, bytes));

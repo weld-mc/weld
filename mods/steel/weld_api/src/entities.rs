@@ -1,0 +1,297 @@
+//! What a mod does to an entity (design, step9g.md, "Using them"): `EntityView::hurt`, `heal`, `give_effect`, `change`, ..
+//!
+//! Everything is queued with the hook's world changes and done after it, in their order, by the entity's id: one that's
+//! gone by then is left out. Hurting or healing can call other mods' hooks, each entered on its own; a chain that never
+//! ends (two mods that answer damage with damage) stops at the queue's limit (bug G7).
+
+use std::sync::Arc;
+
+use steel_registry::attribute::AttributeRef;
+use steel_registry::damage_type::DamageTypeRef;
+use steel_registry::mob_effect::MobEffectRef;
+use steel_registry::{REGISTRY, RegistryExt as _};
+use steel_utils::Identifier;
+use uuid::Uuid;
+
+use crate::entity::damage::DamageSource;
+use crate::entity::{MobEffectInstance, SharedEntity};
+use crate::world::World;
+
+use super::attributes::Change;
+use super::events_ii::EntityView;
+use super::sounds::did_you_mean;
+use super::writes;
+
+/// One change to an entity, names looked up.
+pub(crate) enum Do {
+    Effect { effect: MobEffectRef, ticks: i32, level: u32 },
+    EndEffect(MobEffectRef),
+    Heal(f32),
+    Hurt { kind: DamageTypeRef, amount: f32, by: Option<Uuid> },
+    Attribute { attribute: AttributeRef, name: String, to: Option<(Change, f64)>, lasting: bool },
+}
+
+/// The same with names, as the interface has it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Ask {
+    Effect { effect: String, ticks: i32, level: u32 },
+    EndEffect(String),
+    Heal(f32),
+    Hurt { kind: String, amount: f32, by: Option<String> },
+    Attribute { attribute: String, name: String, to: Option<(Change, f64)>, lasting: bool },
+}
+
+macro_rules! find {
+    ($registry:ident, $name:expr, $what:literal) => {{
+        let name: &str = $name;
+        let all = &REGISTRY.$registry;
+        name.parse::<Identifier>()
+            .ok()
+            .and_then(|id| all.by_key(&id))
+            .ok_or_else(|| format!("\"{name}\" is not {}{}", $what, did_you_mean(name, all.iter().map(|(_, e)| &e.key))))
+    }};
+}
+
+impl Ask {
+    fn look_up(self) -> Result<Do, String> {
+        let number = |v: f32| if v.is_finite() && v >= 0.0 { Ok(v) } else { Err(format!("{v} isn't an amount")) };
+        Ok(match self {
+            Self::Effect { effect, ticks, level } => Do::Effect { effect: find!(mob_effects, &effect, "an effect")?, ticks, level },
+            Self::EndEffect(effect) => Do::EndEffect(find!(mob_effects, &effect, "an effect")?),
+            Self::Heal(amount) => Do::Heal(number(amount)?),
+            Self::Hurt { kind, amount, by } => {
+                let by = by.map(|id| id.parse().map_err(|_| format!("\"{id}\" isn't an entity's id"))).transpose()?;
+                Do::Hurt { kind: find!(damage_types, &kind, "a kind of damage")?, amount: number(amount)?, by }
+            }
+            Self::Attribute { attribute, name, to, lasting } => {
+                if to.is_some_and(|(_, amount)| !amount.is_finite()) {
+                    return Err(format!("the change \"{name}\" isn't by a number"));
+                }
+                Do::Attribute { attribute: find!(attributes, &attribute, "an attribute")?, name, to, lasting }
+            }
+        })
+    }
+}
+
+/// Queues it for the entity; a wrong name is an error in the log.
+pub(crate) fn ask(entity: &dyn crate::entity::Entity, what: Ask) {
+    if !writes::is_open() {
+        let shown = format!("{what:?}");
+        super::saved::warn_once("entity change outside a hook that may", || {
+            format!("[Weld API] a hook that can't change the world asked for {shown}: nothing happens (in `on_entity_damage`, use `on_entity_damaged`)")
+        });
+        return;
+    }
+    let Some(world) = entity.level() else { return };
+    match what.look_up() {
+        Ok(what) => writes::queue(&world, writes::Change::Entity { id: entity.uuid(), what: Box::new(what) }),
+        Err(why) => log::error!("[Weld API] an entity isn't changed: {why}"),
+    }
+}
+
+/// An entity of `world`, by id.
+pub(crate) fn find_in(world: &World, id: &Uuid) -> Option<SharedEntity> {
+    if let Some(player) = world.players.get_by_uuid(id) {
+        return Some(player as SharedEntity);
+    }
+    world.get_entity_by_uuid(id)
+}
+
+/// A player, by id, or an entity of any world of the server.
+pub(crate) fn find(id: &str) -> Option<SharedEntity> {
+    let id: Uuid = id.parse().ok()?;
+    if let Some(player) = super::saved::find_player(&id) {
+        return Some(player as SharedEntity);
+    }
+    super::saved::find_world(|w| w.get_entity_by_uuid(&id))
+}
+
+/// Does a queued change.
+pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
+    let Some(entity) = find_in(world, id) else { return };
+    let Some(living) = entity.as_living_entity() else { return };
+    match what {
+        Do::Effect { effect, ticks, level } => {
+            // Levels count from 1, as players see them; below 0 ticks is for good.
+            let amplifier = i32::try_from(level.clamp(1, 256) - 1).unwrap_or(0);
+            living.add_mob_effect(MobEffectInstance::with_duration(effect, ticks.max(-1), amplifier));
+        }
+        Do::EndEffect(effect) => {
+            living.remove_mob_effect(effect);
+        }
+        Do::Heal(amount) => living.heal(amount),
+        Do::Hurt { kind, amount, by } => {
+            let source = match by.and_then(|id| find_in(world, &id)) {
+                Some(by) => DamageSource::direct(kind, by),
+                None => DamageSource::environment(kind),
+            };
+            entity.hurt(world, &source, amount);
+        }
+        Do::Attribute { attribute, name, to, lasting } => super::attributes::change(living, owner, attribute, &name, to, lasting),
+    }
+}
+
+/// An effect an entity has: its level (from 1) and the ticks left (below 0: for good).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectLeft {
+    pub level: u32,
+    pub ticks: i32,
+}
+
+impl EntityView<'_> {
+    fn ask(&self, what: Ask) {
+        ask(self.entity(), what);
+    }
+
+    /// The value of an attribute, the mod's own (`Registrar::attribute`) or a name such as `"minecraft:max_health"`, with
+    /// everything that changes it. `None` for an entity that doesn't have it.
+    #[must_use]
+    pub fn attribute(&self, attribute: impl AsRef<str>) -> Option<f64> {
+        let found = attribute.as_ref().parse::<Identifier>().ok().and_then(|id| REGISTRY.attributes.by_key(&id))?;
+        self.entity().as_living_entity()?.attributes().lock().get_value(found)
+    }
+    /// An effect it has now, `"minecraft:speed"`.
+    #[must_use]
+    pub fn effect(&self, effect: impl AsRef<str>) -> Option<EffectLeft> {
+        let found = effect.as_ref().parse::<Identifier>().ok().and_then(|id| REGISTRY.mob_effects.by_key(&id))?;
+        let has = self.entity().as_living_entity()?.mob_effect(found)?;
+        Some(EffectLeft { level: has.amplifier().max(0).cast_unsigned() + 1, ticks: has.duration() })
+    }
+    /// Gives it an effect for `ticks` (20 a second; -1 for good) at `level`, 1 and up, when the hook returns.
+    pub fn give_effect(&self, effect: impl AsRef<str>, ticks: i32, level: u32) {
+        self.ask(Ask::Effect { effect: effect.as_ref().to_owned(), ticks, level });
+    }
+    /// Ends an effect, when the hook returns.
+    pub fn end_effect(&self, effect: impl AsRef<str>) {
+        self.ask(Ask::EndEffect(effect.as_ref().to_owned()));
+    }
+    /// Heals it, when the hook returns: 2.0 is one heart. The dead stay dead.
+    pub fn heal(&self, amount: f32) {
+        self.ask(Ask::Heal(amount));
+    }
+    /// Hurts it, when the hook returns, with armor and other mods' say as any damage: `hurt("minecraft:magic", 4.0)`.
+    pub fn hurt(&self, damage_type: &str, amount: f32) {
+        self.ask(Ask::Hurt { kind: damage_type.to_owned(), amount, by: None });
+    }
+    /// Hurts it in the name of another entity, by its id: `hurt_by(&ctx.player_id(), "minecraft:player_attack", 4.0)`.
+    pub fn hurt_by(&self, by: &str, damage_type: &str, amount: f32) {
+        self.ask(Ask::Hurt { kind: damage_type.to_owned(), amount, by: Some(by.to_owned()) });
+    }
+    /// Changes an attribute, when the hook returns, under a name of the mod's own: the same name again replaces it.
+    /// `change("minecraft:max_health", "hearts", Change::Add, 4.0)` is two more hearts. It stays, over restarts and
+    /// death, until `unchange`, or until the mod goes.
+    pub fn change(&self, attribute: impl AsRef<str>, name: &str, how: Change, amount: f64) {
+        self.ask(Ask::Attribute { attribute: attribute.as_ref().to_owned(), name: name.to_owned(), to: Some((how, amount)), lasting: true });
+    }
+    /// The same, but only until the entity is loaded again (a player: until they leave or die).
+    pub fn change_until_reload(&self, attribute: impl AsRef<str>, name: &str, how: Change, amount: f64) {
+        self.ask(Ask::Attribute { attribute: attribute.as_ref().to_owned(), name: name.to_owned(), to: Some((how, amount)), lasting: false });
+    }
+    /// Takes the mod's own change of this name off, when the hook returns.
+    pub fn unchange(&self, attribute: impl AsRef<str>, name: &str) {
+        self.ask(Ask::Attribute { attribute: attribute.as_ref().to_owned(), name: name.to_owned(), to: None, lasting: true });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use glam::DVec3;
+    use steel_registry::{vanilla_attributes, vanilla_damage_types, vanilla_entities};
+    use steel_utils::ChunkPos;
+
+    use super::*;
+    use crate::entity::entities::PigEntity;
+    use crate::entity::{Entity as _, LivingEntity as _, next_entity_id};
+    use crate::mods::weld_api::events::{Events, set_test_events};
+    use crate::mods::weld_api::hooks::{Hook, ModRef};
+    use crate::test_support::{TestWorld, fresh_test_world, insert_ready_full_chunk};
+
+    fn pig(name: &'static str) -> (TestWorld, Arc<PigEntity>) {
+        crate::bootstrap::init_globals();
+        let fixture = fresh_test_world(name);
+        let pos = DVec3::new(0.5, 64.0, 0.5);
+        insert_ready_full_chunk(&fixture.world, ChunkPos::from_entity_pos(pos));
+        let pig = Arc::new(PigEntity::new(&vanilla_entities::PIG, next_entity_id(), pos, Arc::downgrade(&fixture.world)));
+        fixture.world.try_add_entity(Arc::<PigEntity>::clone(&pig)).expect("the pig joins the loaded chunk");
+        (fixture, pig)
+    }
+
+    /// A hook's changes to `pig`, applied after it.
+    fn hook(pig: &PigEntity, f: impl FnOnce(&EntityView<'_>)) {
+        writes::open(100);
+        f(&EntityView::of(pig));
+        writes::close().expect("few changes").apply(ModRef::of("example_gems"));
+    }
+
+    #[test]
+    fn a_mod_reads_and_changes_an_entity() {
+        let (fixture, pig) = pig("entities_change");
+        hook(&pig, |e| {
+            e.give_effect("minecraft:speed", 100, 2);
+            e.hurt("minecraft:magic", 4.0);
+            e.change("minecraft:max_health", "big", Change::MultiplyBase, 1.0);
+            assert_eq!((e.effect("minecraft:speed"), e.health()), (None, Some(10.0)), "after the hook, not at once");
+        });
+        let found = EntityView::shared(find_in(&fixture.world, &pig.uuid()).expect("found by id"));
+        assert_eq!(found.effect("minecraft:speed"), Some(EffectLeft { level: 2, ticks: 100 }));
+        assert_eq!((found.health(), found.attribute("minecraft:max_health")), (Some(6.0), Some(20.0)));
+        assert!(pig.attributes().lock().has_modifier(vanilla_attributes::MAX_HEALTH, &"weld:example_gems/big".parse().unwrap()));
+        assert_eq!((found.attribute("minecraft:nothing"), found.effect("nonsense!")), (None, None));
+        hook(&pig, |e| {
+            e.heal(100.0);
+            e.end_effect("minecraft:speed");
+        });
+        assert_eq!((found.health(), found.effect("minecraft:speed")), (Some(20.0), None));
+        hook(&pig, |e| e.unchange("minecraft:max_health", "big"));
+        assert_eq!(found.health(), Some(10.0), "no more than the maximum");
+        // Wrong names and numbers do nothing; an entity that's gone is left out.
+        hook(&pig, |e| {
+            e.hurt("minecraft:magick", 4.0);
+            e.hurt("minecraft:magic", f32::NAN);
+            e.heal(-3.0);
+            e.give_effect("minecraft:sped", 1, 1);
+        });
+        assert_eq!(found.health(), Some(10.0));
+        let id = pig.uuid();
+        hook(&pig, |e| {
+            e.hurt("minecraft:magic", 4.0);
+            pig.set_removed(crate::entity::RemovalReason::Discarded);
+        });
+        assert!(find_in(&fixture.world, &id).is_none());
+    }
+
+    #[test]
+    fn mistakes_say_what_is_wrong() {
+        crate::bootstrap::init_globals();
+        let why = |a: Ask| a.look_up().err().unwrap();
+        assert_eq!(why(Ask::EndEffect("minecraft:sped".into())), "\"minecraft:sped\" is not an effect; did you mean \"minecraft:speed\"?");
+        assert!(why(Ask::Hurt { kind: "minecraft:magic".into(), amount: 1.0, by: Some("me".into()) }).contains("isn't an entity's id"));
+        let to = Some((Change::Add, f64::INFINITY));
+        assert!(why(Ask::Attribute { attribute: "minecraft:luck".into(), name: "a".into(), to, lasting: true }).contains("isn't by a number"));
+    }
+
+    /// Bug G7: damage answered with more damage, forever, stops.
+    #[test]
+    fn damage_answered_with_damage_stops() {
+        let (fixture, pig) = pig("entities_g7");
+        let hits = Arc::new(Mutex::new(0));
+        let mut events = Events::default();
+        for name in ["example_gems", "damage_test"] {
+            let hits = Arc::clone(&hits);
+            events.entity_damaged.push((
+                ModRef::of(name),
+                Hook::Native(Arc::new(move |ev| {
+                    *hits.lock().unwrap() += 1;
+                    ev.entity().heal(1000.0);
+                    ev.entity().hurt("minecraft:magic", ev.amount() + 0.01); // more than the last, so it lands
+                })),
+            ));
+        }
+        let _events = set_test_events(events);
+        pig.hurt_server(&fixture.world, &DamageSource::environment(&vanilla_damage_types::MAGIC), 0.01);
+        let hits = *hits.lock().unwrap();
+        assert!((2..=2 * (writes::MAX_NESTING + 1)).contains(&hits), "{hits} hits");
+    }
+}

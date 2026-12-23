@@ -901,6 +901,11 @@ pub struct MenuContext<'a> {
 }
 
 impl MenuContext<'_> {
+    /// The player as an entity, to read and change: `ctx.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
+    #[must_use]
+    pub fn player(&self) -> super::events_ii::EntityView<'_> {
+        super::events_ii::EntityView::player(self.player)
+    }
     /// Plays a sound only this player hears: the mod's own (`Registrar::sound`) or a name.
     pub fn play_sound(&self, sound: impl AsRef<str>) {
         super::sounds::play_to(self.player, self.def.owner.id(), sound.as_ref());
@@ -1040,7 +1045,7 @@ impl MenuContext<'_> {
         self.def
     }
 
-    pub(crate) const fn player(&self) -> &Player {
+    pub(crate) const fn player_ref(&self) -> &Player {
         self.player
     }
 

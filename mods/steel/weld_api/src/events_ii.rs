@@ -46,15 +46,60 @@ use crate::world::World as SteelWorld;
 use super::events::{Asked, Verdict, Who, after, events};
 use super::hooks::{Face, Hand, Held, Hook, Limits, ModRef, Pos, State, World};
 
-/// An entity an event is about, read when asked (a view for the handler's call, not a handle to keep).
-#[derive(Clone, Copy)]
+/// An entity, read when asked (a view for the handler's call, not a handle to keep: keep its `uuid()`, and find it again
+/// with `ctx.world().entity(id)`). What a mod does to one is in `entities`.
+#[derive(Clone)]
 pub struct EntityView<'a> {
-    pub(crate) entity: &'a dyn Entity,
+    pub(crate) seen: Seen<'a>,
     /// What it held (main hand, off hand) when the view was made.
     pub(crate) hands: [ItemRef; 2],
 }
 
+/// The entity itself, lent by an event or found by id.
+#[derive(Clone)]
+pub(crate) enum Seen<'a> {
+    Lent(&'a dyn Entity),
+    Found(crate::entity::SharedEntity),
+}
+
+impl EntityView<'static> {
+    /// One found by its id, from inside a hook.
+    pub(crate) fn shared(entity: crate::entity::SharedEntity) -> Self {
+        let hands = hands_inside(entity.as_ref());
+        Self { seen: Seen::Found(entity), hands }
+    }
+}
+
+/// What an entity holds, read while a mod runs: a player's inventory may be locked by a thread that waits for that mod,
+/// so this one doesn't wait for it (nothing is held, then).
+fn hands_inside(entity: &dyn Entity) -> [ItemRef; 2] {
+    let Some(player) = entity.as_player() else { return EntityView::of(entity).hands };
+    let inventory = (0..20).find_map(|n| {
+        if n > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        player.inventory.try_lock()
+    });
+    let nothing: ItemRef = &steel_registry::vanilla_items::AIR;
+    inventory.map_or([nothing; 2], |inv| {
+        [InteractionHand::MainHand, InteractionHand::OffHand].map(|hand| {
+            let stack = inv.get_item_in_hand(hand);
+            if stack.is_empty() { nothing } else { stack.item }
+        })
+    })
+}
+
 impl<'a> EntityView<'a> {
+    /// The player a hook is about (`ctx.player()`).
+    pub(crate) fn player(player: &'a Player) -> Self {
+        Self { seen: Seen::Lent(player), hands: hands_inside(player) }
+    }
+    pub(crate) fn entity(&self) -> &dyn Entity {
+        match &self.seen {
+            Seen::Lent(e) => *e,
+            Seen::Found(e) => e.as_ref(),
+        }
+    }
     /// Reads its hands, which locks a player's inventory: made before a mod is entered (`events::Asked`).
     pub(crate) fn of(entity: &'a dyn Entity) -> Self {
         use steel_registry::equipment::EquipmentSlot;
@@ -69,7 +114,7 @@ impl<'a> EntityView<'a> {
             }
             item
         };
-        Self { entity, hands: [held(EquipmentSlot::MainHand), held(EquipmentSlot::OffHand)] }
+        Self { seen: Seen::Lent(entity), hands: [held(EquipmentSlot::MainHand), held(EquipmentSlot::OffHand)] }
     }
 }
 
@@ -77,22 +122,22 @@ impl EntityView<'_> {
     /// Its type, `"minecraft:zombie"`; `"minecraft:player"` for players.
     #[must_use]
     pub fn kind(&self) -> String {
-        self.entity.entity_type().key.to_string()
+        self.entity().entity_type().key.to_string()
     }
     /// Its id (a UUID); a player's is their profile id.
     #[must_use]
     pub fn uuid(&self) -> String {
-        self.entity.uuid().to_string()
+        self.entity().uuid().to_string()
     }
     /// Where it stands (the block its feet are in).
     #[must_use]
     pub fn pos(&self) -> Pos {
-        self.entity.block_position().into()
+        self.entity().block_position().into()
     }
     /// Its health, for a living entity.
     #[must_use]
     pub fn health(&self) -> Option<f32> {
-        self.entity.as_living_entity().map(LivingEntity::get_health)
+        self.entity().as_living_entity().map(LivingEntity::get_health)
     }
     /// What it holds in its main hand, `"minecraft:diamond_sword"`; `"minecraft:air"` for nothing (or an entity
     /// without hands).
@@ -108,12 +153,12 @@ impl EntityView<'_> {
     /// Whether it's a player.
     #[must_use]
     pub fn is_player(&self) -> bool {
-        self.entity.as_player().is_some()
+        self.entity().as_player().is_some()
     }
     /// The player's name, for a player.
     #[must_use]
     pub fn player_name(&self) -> Option<String> {
-        self.entity.as_player().map(|p| Who(p).name())
+        self.entity().as_player().map(|p| Who(p).name())
     }
 }
 
@@ -149,8 +194,8 @@ pub struct DamageEvent<'a> {
 impl DamageEvent<'_> {
     /// The entity being hurt.
     #[must_use]
-    pub const fn entity(&self) -> EntityView<'_> {
-        self.entity
+    pub fn entity(&self) -> EntityView<'_> {
+        self.entity.clone()
     }
     /// The damage type, `"minecraft:fall"`, `"minecraft:player_attack"`.
     #[must_use]
@@ -168,17 +213,17 @@ impl DamageEvent<'_> {
     }
     /// The entity that caused it (the shooter, the attacker), if any.
     #[must_use]
-    pub const fn attacker(&self) -> Option<EntityView<'_>> {
-        self.attacker
+    pub fn attacker(&self) -> Option<EntityView<'_>> {
+        self.attacker.clone()
     }
     /// The entity that hit (the arrow), if any; the attacker for a melee hit.
     #[must_use]
-    pub const fn direct(&self) -> Option<EntityView<'_>> {
-        self.direct
+    pub fn direct(&self) -> Option<EntityView<'_>> {
+        self.direct.clone()
     }
     /// Sends a player in the entity's world (by id: the entity's or the attacker's `uuid()`) a chat message.
     pub fn tell(&self, player_id: &str, message: &str) {
-        tell_in(self.entity.entity.level().as_deref(), player_id, message);
+        tell_in(self.entity.entity().level().as_deref(), player_id, message);
     }
 }
 
@@ -201,8 +246,8 @@ pub type DeathEvent<'a> = HurtEvent<'a>;
 impl HurtEvent<'_> {
     /// The entity hurt, or that died.
     #[must_use]
-    pub const fn entity(&self) -> EntityView<'_> {
-        self.entity
+    pub fn entity(&self) -> EntityView<'_> {
+        self.entity.clone()
     }
     /// The damage type.
     #[must_use]
@@ -216,13 +261,13 @@ impl HurtEvent<'_> {
     }
     /// The entity that caused it (for a death, the killer), if any.
     #[must_use]
-    pub const fn attacker(&self) -> Option<EntityView<'_>> {
-        self.attacker
+    pub fn attacker(&self) -> Option<EntityView<'_>> {
+        self.attacker.clone()
     }
     /// The entity that hit (the arrow), if any.
     #[must_use]
-    pub const fn direct(&self) -> Option<EntityView<'_>> {
-        self.direct
+    pub fn direct(&self) -> Option<EntityView<'_>> {
+        self.direct.clone()
     }
     /// The entity's world, to change it (applied when the handler returns).
     #[must_use]
@@ -329,6 +374,11 @@ pub type BlockUseEvent<'a> = UseEvent<'a>;
 pub type EntityUseEvent<'a> = UseEvent<'a>;
 
 impl UseEvent<'_> {
+    /// The player as an entity, to read and change: `ev.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
+    #[must_use]
+    pub fn player(&self) -> super::events_ii::EntityView<'_> {
+        super::events_ii::EntityView::player(self.player)
+    }
     /// The player's name.
     #[must_use]
     pub fn player_name(&self) -> String {
@@ -379,8 +429,8 @@ impl UseEvent<'_> {
     }
     /// The entity clicked, for an entity use.
     #[must_use]
-    pub const fn entity(&self) -> Option<EntityView<'_>> {
-        self.entity
+    pub fn entity(&self) -> Option<EntityView<'_>> {
+        self.entity.clone()
     }
     /// Sends the player a chat message (at once, also when the use is cancelled).
     pub fn tell_player(&self, message: &str) {
@@ -461,6 +511,11 @@ pub type PlayerTickEvent<'a> = PlayerEvent<'a>;
 pub type RespawnEvent<'a> = PlayerEvent<'a>;
 
 impl PlayerEvent<'_> {
+    /// The player as an entity, to read and change: `ev.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
+    #[must_use]
+    pub fn player(&self) -> super::events_ii::EntityView<'_> {
+        super::events_ii::EntityView::player(self.player)
+    }
     /// The player's name.
     #[must_use]
     pub fn player_name(&self) -> String {
@@ -599,7 +654,7 @@ impl super::events::Events {
                 hand,
                 held: held.clone(),
                 block,
-                entity,
+                entity: entity.clone(),
                 asked: Asked::default(),
             };
             let done = match hook {

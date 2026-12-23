@@ -19,6 +19,7 @@ use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
+use steel_registry::weld_names::{self, Of};
 use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
 
 use crate::chunk_saver::{
@@ -41,6 +42,8 @@ const HOLDER_SET_COMPONENTS: [&str; 5] =
 pub struct Names {
     pub blocks: HashSet<String>,
     pub items: HashSet<String>,
+    /// Everything else an item can name (step9g.md).
+    pub entries: HashSet<(Of, String)>,
     /// Blocks that stay but stopped keeping things: their block entities go.
     pub unkept: HashSet<String>,
 }
@@ -51,12 +54,16 @@ pub(crate) const ITEMS_IN: &str = " (items in it)";
 impl Names {
     #[must_use]
     pub fn of(removed: &Removed) -> Self {
-        Self { blocks: removed.blocks().map(str::to_owned).collect(), items: removed.items().map(str::to_owned).collect(), unkept: removed.unkept().map(str::to_owned).collect() }
+        Self { blocks: removed.blocks().map(str::to_owned).collect(), items: removed.items().map(str::to_owned).collect(), unkept: removed.unkept().map(str::to_owned).collect(), entries: removed.entries().filter_map(|(kind, n)| Some((Of::by_word(kind)?, n.to_owned()))).collect() }
     }
 
     /// Whether a name is a removed block or item.
     pub(crate) fn any_name(&self, name: &str) -> bool {
         self.blocks.contains(name) || self.items.contains(name)
+    }
+
+    pub(crate) fn entry(&self, of: Of, name: &str) -> bool {
+        !self.entries.is_empty() && self.entries.contains(&(of, name.to_owned()))
     }
 }
 
@@ -188,7 +195,7 @@ fn scan_region(file: &Path, names: &Names) -> io::Result<RegionScan> {
                 *out.found.entry(k).or_default() += n;
             }
         }
-        out.other_unknown.extend(super::load::unknown_names(&chunk).into_iter().filter(|n| !names.any_name(bare_name(n))));
+        out.other_unknown.extend(super::load::unknown_names(&chunk).into_iter().filter(|n| !names.any_name(bare_name(n)) && !names.entries.iter().any(|(_, e)| e == bare_name(n))));
     }
     Ok(out)
 }
@@ -216,6 +223,7 @@ pub fn scan_chunk(chunk: &PersistentChunk<'_>, names: &Names, found: &mut BTreeM
     for be in &chunk.block_entities {
         if let Some(nbt) = read_nbt(&be.nbt_data) {
             walk_compound(&nbt, names, found);
+            bare_component(be.entity_type.as_ref(), &nbt, names, found);
             if let Some((block, items @ 1..)) = stopped_keeping(be, &nbt, names) {
                 *found.entry(format!("{block}{ITEMS_IN}")).or_default() += items;
             }
@@ -240,10 +248,44 @@ pub(crate) fn stopped_keeping(be: &PersistentBlockEntity, nbt: &NbtCompound, nam
 pub(crate) fn scan_entity(entity: &PersistentEntity, names: &Names, found: &mut BTreeMap<String, usize>) {
     if let Some(nbt) = read_nbt(&entity.nbt_data) {
         walk_compound(&nbt, names, found);
+        bare_component(Some(&entity.entity_type), &nbt, names, found);
     }
     for passenger in &entity.passengers {
         scan_entity(passenger, names, found);
     }
+}
+
+/// What a block entity or entity saves as a component's value, but not under `components`: the field, and which
+/// component's rules it follows.
+pub(crate) fn bare_field(kind: Option<&steel_utils::Identifier>) -> Option<(&'static str, &'static str)> {
+    let kind = kind.filter(|k| k.namespace == "minecraft")?;
+    match &*kind.path {
+        "banner" => Some(("patterns", "minecraft:banner_patterns")),
+        "area_effect_cloud" => Some(("potion_contents", "minecraft:potion_contents")),
+        _ => None,
+    }
+}
+
+fn bare_component(kind: Option<&steel_utils::Identifier>, nbt: &NbtCompound, names: &Names, found: &mut BTreeMap<String, usize>) {
+    if let Some((field, component)) = bare_field(kind)
+        && let Some(value) = nbt.get(field)
+    {
+        names_in_component(component, value, names, found);
+    }
+}
+
+/// Counts the removed names in one component. (The walk can edit, so it gets a copy; only components that can name
+/// something come here.)
+fn names_in_component(key: &str, value: &NbtTag, names: &Names, found: &mut BTreeMap<String, usize>) {
+    if names.entries.is_empty() {
+        return;
+    }
+    weld_names::component(key, &mut value.clone(), &mut |of, name| {
+        if names.entry(of, name) {
+            *found.entry(name.to_owned()).or_default() += 1;
+        }
+        false
+    });
 }
 
 /// An NBT blob as SteelMC writes it (`NbtCompound::write`); empty or unreadable is `None`.
@@ -290,6 +332,11 @@ pub(crate) fn walk_compound(c: &NbtCompound, names: &Names, found: &mut BTreeMap
             for set in HOLDER_SET_COMPONENTS {
                 if let Some(v) = components.get(set) {
                     holder_set_names(v, names, found);
+                }
+            }
+            for key in weld_names::COMPONENTS {
+                if let Some(v) = components.get(key) {
+                    names_in_component(key, v, names, found);
                 }
             }
         }
@@ -430,6 +477,7 @@ fn scan_command_data(worlds: &Path, names: &Names, out: &mut Scan) -> io::Result
                 .blocks
                 .iter()
                 .chain(&names.items)
+                .chain(names.entries.iter().map(|(_, n)| n))
                 .filter(|n| contains(&bytes, n.as_bytes()) || contains(&bytes, n.replacen(':', ".", 1).as_bytes()))
                 .cloned()
                 .collect();
@@ -812,8 +860,7 @@ pub(crate) mod tests {
                 missing: true,
                 blocks: ["example_gems:ruby_ore".to_owned()].into(),
                 items: ["example_gems:ruby".to_owned()].into(),
-                unkept: std::collections::BTreeSet::new(),
-                pending: Vec::new(),
+                ..super::super::content::RemovedMod::default()
             },
         );
         let found = scan(&save, &default_region_dirs(&save).unwrap(), &Names::of(&removed)).unwrap();

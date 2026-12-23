@@ -19,6 +19,7 @@ use std::io;
 use std::sync::OnceLock;
 
 use steel_registry::REGISTRY;
+use steel_registry::weld_names::Of;
 use steel_utils::{BlockStateId, Identifier};
 
 use crate::chunk_saver::PersistentChunk;
@@ -30,6 +31,32 @@ pub struct Migrations {
     pub renames: Vec<(Identifier, Identifier)>,
     /// A block, a property it gained, and the value old saves get.
     pub defaults: Vec<(Identifier, String, String)>,
+    /// Old name → new name of anything else (an attribute, a sound, ..): the registry knows both.
+    pub entries: Vec<(Of, Identifier, Identifier)>,
+}
+
+/// What `migrate_rename` takes: a handle from registering a block, an attribute or a sound.
+pub trait Renamed {
+    #[doc(hidden)]
+    fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str);
+}
+
+impl Renamed for super::ModBlock {
+    fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str) {
+        reg.rename_block(old_name, self);
+    }
+}
+
+impl Renamed for super::attributes::ModAttribute {
+    fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str) {
+        reg.rename_entry(Of::Attribute, old_name, self.name());
+    }
+}
+
+impl Renamed for super::sounds::Sound {
+    fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str) {
+        reg.rename_entry(Of::Sound, old_name, self.name());
+    }
 }
 
 impl Migrations {
@@ -42,6 +69,12 @@ impl Migrations {
     #[must_use]
     pub fn renamed<'a>(&'a self, name: &'a Identifier) -> &'a Identifier {
         self.renames.iter().find(|(old, _)| old == name).map_or(name, |(_, new)| new)
+    }
+
+    /// Whether `old`, an entry of that registry, only changed its name.
+    #[must_use]
+    pub fn entry_renamed(&self, of: Of, old: &str) -> bool {
+        self.entries.iter().any(|(o, k, _)| *o == of && k.to_string() == old)
     }
 
     /// A saved block name and properties, as they are now: the name after any rename, and any property
@@ -104,6 +137,7 @@ mod tests {
         let m = Migrations {
             renames: vec![(id("gems:old_lamp"), id("gems:ruby_lamp"))],
             defaults: vec![(id("gems:ruby_lamp"), "lit".into(), "false".into())],
+            ..Migrations::default()
         };
         let old = id("gems:old_lamp");
         let (name, props) = m.apply(&old, &[]).expect("both apply");

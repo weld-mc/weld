@@ -8,9 +8,9 @@
 
 use steel_registry::blocks::{BlockLightProperties, BlockRef, BlockRegistry};
 use steel_registry::data_components::vanilla_components::{
-    CONSUMABLE, DAMAGE, DAMAGE_RESISTANT, FOOD, MAX_DAMAGE, MAX_STACK_SIZE,
+    ATTRIBUTE_MODIFIERS, CONSUMABLE, DAMAGE, DAMAGE_RESISTANT, FOOD, MAX_DAMAGE, MAX_STACK_SIZE,
 };
-use steel_registry::data_components::components::FoodProperties;
+use steel_registry::data_components::components::{FoodProperties, ItemAttributeModifierEntry, ItemAttributeModifiers};
 use steel_registry::data_components::{DataComponentMap, DataComponentRegistry};
 use steel_registry::items::{Item, ItemRef};
 use steel_registry::RegistryExt;
@@ -25,6 +25,7 @@ pub const ALLOWED_COMPONENTS: &[&str] = &[
     "minecraft:food",
     "minecraft:consumable",
     "minecraft:damage_resistant",
+    "minecraft:attribute_modifiers",
 ];
 
 /// The largest stack vanilla allows.
@@ -37,13 +38,15 @@ pub struct ItemSettings {
     pub durability: Option<i32>,
     pub food: Option<(i32, f32)>,
     pub fire_resistant: bool,
+    /// Attribute, how, amount, where (`ItemBuilder::modifier`).
+    pub modifiers: Vec<(String, super::attributes::Change, f64, super::attributes::WornIn)>,
 }
 
 impl ItemSettings {
     /// Sets them on `item` (which already has `copy_of`'s components), and returns the components changed,
     /// sorted. `vanilla` finds the vanilla items whose components these copy (bread's `consumable`, the
     /// netherite ingot's `damage_resistant`). An error is the whole sentence after the item's name.
-    pub fn apply(&self, item: &mut Item, vanilla: impl Fn(&str) -> Option<ItemRef>) -> Result<Vec<Identifier>, String> {
+    pub fn apply(&self, item: &mut Item, modifiers: Vec<ItemAttributeModifierEntry>, vanilla: impl Fn(&str) -> Option<ItemRef>) -> Result<Vec<Identifier>, String> {
         let mut changed = std::collections::BTreeSet::new();
         let c = &mut item.components;
         if let Some(d) = self.durability {
@@ -82,6 +85,12 @@ impl ItemSettings {
             let ingot = vanilla("minecraft:netherite_ingot").ok_or("fire_resistant: vanilla's netherite ingot is missing")?;
             c.set(DAMAGE_RESISTANT, ingot.components.get(DAMAGE_RESISTANT));
             changed.insert(DAMAGE_RESISTANT.key().clone());
+        }
+        if !modifiers.is_empty() {
+            let mut all = c.get(ATTRIBUTE_MODIFIERS).map(|m| m.modifiers.clone()).unwrap_or_default();
+            all.extend(modifiers);
+            c.set(ATTRIBUTE_MODIFIERS, Some(ItemAttributeModifiers { modifiers: all }));
+            changed.insert(ATTRIBUTE_MODIFIERS.key().clone());
         }
         check_stackable(c)?;
         let changed: Vec<Identifier> = changed.into_iter().collect();
@@ -177,7 +186,7 @@ impl Light {
 /// blocks with `on_used`, which the client lets take the click, 9 for blocks pistons can't move (9f-1), 10 for slot groups
 /// and blocks whose item holds what's in them (9f-4), 11 for blocks that show items (9f-6), 12 for sounds and blocks' own (9g-1), 13 for particles (9g-2).
 #[must_use]
-pub fn bundle_format(uses_settings: bool, uses_tabs: bool, uses_menus: bool, uses_hud_or_keys: bool, uses_code: bool, uses_used: bool, uses_immovable: bool, uses_groups_or_holding: bool, uses_shown: bool, uses_sounds: bool, uses_particles: bool) -> u32 {
+pub fn bundle_format(uses_settings: bool, uses_tabs: bool, uses_menus: bool, uses_hud_or_keys: bool, uses_code: bool, uses_used: bool, uses_immovable: bool, uses_groups_or_holding: bool, uses_shown: bool, uses_sounds: bool, uses_particles: bool, uses_attributes: bool) -> u32 {
     const FLOOR: u32 = 2; // 26.3's: the format Weld Client 0.1.x's line started at
     let mut format = FLOOR;
     if uses_settings {
@@ -212,6 +221,9 @@ pub fn bundle_format(uses_settings: bool, uses_tabs: bool, uses_menus: bool, use
     }
     if uses_particles {
         format = format.max(13);
+    }
+    if uses_attributes {
+        format = format.max(14);
     }
     format
 }

@@ -376,6 +376,11 @@ pub mod weld_mod {
         pub use super::super::weld_api::sounds::{BlockSounds, Sound, SoundBuilder, SoundKind, WorldSound};
     }
 
+    /// Attributes: their builders and handle, how a change works and where an item is worn (`Registrar::attribute`).
+    pub mod attributes {
+        pub use super::super::weld_api::attributes::{AttributeBuilder, AttributeChange, Change, ModAttribute, WornIn};
+    }
+
     /// Particles: their builder and handle, vanilla's, and some about to be shown (`Registrar::particle`).
     pub mod particles {
         pub use super::super::weld_api::particles::{ModParticle, Particle, ParticleBuilder, WorldParticles};
@@ -411,6 +416,7 @@ pub mod weld_mod {
             BlockUseEvent, ChatEvent, DamageEvent, DamagedEvent, DeathEvent, EntityUseEvent, EntityView, HurtEvent, ItemUseEvent, OnlinePlayer,
             PlayerEvent, PlayerTickEvent, RespawnEvent, ServerEvent, UseEvent, UseVerdict,
         };
+        pub use super::super::weld_api::entities::EffectLeft;
     }
 
     /// Commands (api.md 9d): `reg.command("gems").executes(..).then(literal("reset")..).register()`.
@@ -434,7 +440,8 @@ pub mod weld_mod {
     pub mod prelude {
         pub use super::commands::{Arg, CommandError, CommandEvent, SuggestContext, argument, literal};
         pub use super::events::Verdict;
-        pub use super::events_ii::UseVerdict;
+        pub use super::attributes::{Change, ModAttribute, WornIn};
+        pub use super::events_ii::{EntityView, UseVerdict};
         pub use super::hooks::{Drops, Pos, State, Used};
         pub use super::loot::{Loot, Tier, Tool};
         pub use super::hud::{Anchor, ModHud};

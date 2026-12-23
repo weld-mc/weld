@@ -14,6 +14,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+use steel_registry::weld_names::Of;
 use steel_utils::Identifier;
 
 use super::Registered;
@@ -21,6 +22,14 @@ use super::migrate::Migrations;
 
 /// The file's name, at the save root.
 pub const FILE: &str = "weld-content.toml";
+
+/// Names from registries other than blocks and items: what kind they are (`Of::word`, "enchantment") → the names.
+pub type Entries = BTreeMap<String, BTreeSet<String>>;
+
+/// Every name in it, with its kind.
+pub fn each(entries: &Entries) -> impl Iterator<Item = (&str, &str)> {
+    entries.iter().flat_map(|(kind, names)| names.iter().map(move |n| (kind.as_str(), n.as_str())))
+}
 
 /// What a save may contain from mods.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +47,9 @@ pub struct ModContent {
     pub blocks: BTreeMap<String, BlockContent>,
     #[serde(default)]
     pub items: BTreeMap<String, ItemContent>,
+    /// What else items can name: enchantments, attributes, sounds and the like (step9g.md).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub entries: Entries,
     /// Folders still holding this mod's removed content that couldn't be converted (a damaged region; removal.md
     /// §1). Its names stay listed until a removal converts them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -75,6 +87,7 @@ pub struct RemovedMod {
     pub missing: bool,
     pub blocks: BTreeSet<String>,
     pub items: BTreeSet<String>,
+    pub entries: Entries,
     /// Blocks that are still there but keep nothing any more: what was in them goes.
     pub unkept: BTreeSet<String>,
     /// The content list's pending folders for this mod (removal.md §1).
@@ -97,6 +110,11 @@ impl Removed {
         self.mods.values().flat_map(|m| m.items.iter().map(String::as_str))
     }
 
+    /// Every other removed name, with its kind.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.mods.values().flat_map(|m| each(&m.entries))
+    }
+
     /// Every block that stopped keeping things.
     pub fn unkept(&self) -> impl Iterator<Item = &str> {
         self.mods.values().flat_map(|m| m.unkept.iter().map(String::as_str))
@@ -109,8 +127,12 @@ impl Removed {
         for (id, m) in &self.mods {
             if m.missing {
                 let version = if m.version.is_empty() { String::new() } else { format!(" {}", m.version) };
+                let others = match each(&m.entries).count() {
+                    0 => String::new(),
+                    n => format!(", {n} other(s)"),
+                };
                 out.push(format!(
-                    "mod `{id}`{version} was removed, but this world was played with it ({} block(s), {} item(s))",
+                    "mod `{id}`{version} was removed, but this world was played with it ({} block(s), {} item(s){others})",
                     m.blocks.len(),
                     m.items.len()
                 ));
@@ -118,6 +140,7 @@ impl Removed {
             }
             out.extend(m.blocks.iter().map(|k| format!("block `{k}` (mod `{id}`) was removed")));
             out.extend(m.items.iter().map(|k| format!("item `{k}` (mod `{id}`) was removed")));
+            out.extend(each(&m.entries).map(|(kind, k)| format!("{kind} `{k}` (mod `{id}`) was removed")));
             out.extend(m.unkept.iter().map(|k| format!("block `{k}` (mod `{id}`) doesn't keep items any more: the block stays, what's in it goes")));
         }
         out
@@ -157,6 +180,9 @@ impl ContentList {
                 }
             }
         }
+        for (of, key) in &registered.entries {
+            mod_entry(&mut list, &key.namespace, versions).entries.entry(of.word().to_owned()).or_default().insert(key.to_string());
+        }
         list
     }
 
@@ -175,8 +201,11 @@ impl ContentList {
                 o.blocks.insert(k.clone(), BlockContent { keeps: v.keeps || kept, ..v.clone() });
             }
             o.items.extend(m.items.iter().map(|(k, v)| (k.clone(), v.clone())));
+            for (kind, names) in &m.entries {
+                o.entries.entry(kind.clone()).or_default().extend(names.iter().cloned());
+            }
             // a pending removal whose names are all registered again is over (removal.md §1)
-            if o.blocks.iter().all(|(k, b)| m.blocks.get(k).is_some_and(|now| now.keeps || !b.keeps)) && o.items.keys().all(|k| m.items.contains_key(k)) {
+            if o.blocks.iter().all(|(k, b)| m.blocks.get(k).is_some_and(|now| now.keeps || !b.keeps)) && o.items.keys().all(|k| m.items.contains_key(k)) && o.entries.iter().all(|(kind, names)| m.entries.get(kind).is_some_and(|now| names.is_subset(now))) {
                 o.pending.clear();
             }
         }
@@ -206,6 +235,12 @@ impl ContentList {
             for i in &m.items {
                 entry.items.remove(i);
             }
+            for (kind, names) in &m.entries {
+                if let Some(listed) = entry.entries.get_mut(kind) {
+                    listed.retain(|n| !names.contains(n));
+                }
+            }
+            entry.entries.retain(|_, names| !names.is_empty());
             for b in &m.unkept {
                 if let Some(block) = entry.blocks.get_mut(b) {
                     block.keeps = false;
@@ -240,6 +275,7 @@ impl ContentList {
                         missing: true,
                         blocks: saved.blocks.keys().cloned().collect(),
                         items: saved.items.keys().cloned().collect(),
+                        entries: saved.entries.clone(),
                         unkept: BTreeSet::new(),
                         pending: saved.pending.clone(),
                     },
@@ -281,7 +317,13 @@ impl ContentList {
                 }
             }
             gone.items.extend(saved.items.keys().filter(|k| !current.items.contains_key(*k)).cloned());
-            if !gone.blocks.is_empty() || !gone.items.is_empty() || !gone.unkept.is_empty() {
+            for (kind, name) in each(&saved.entries) {
+                let renamed = Of::by_word(kind).is_some_and(|of| migrations.entry_renamed(of, name));
+                if !renamed && !current.entries.get(kind).is_some_and(|now| now.contains(name)) {
+                    gone.entries.entry(kind.to_owned()).or_default().insert(name.to_owned());
+                }
+            }
+            if !gone.entries.is_empty() || !gone.blocks.is_empty() || !gone.items.is_empty() || !gone.unkept.is_empty() {
                 removed.mods.insert(id.clone(), gone);
             }
         }
@@ -434,6 +476,7 @@ mod tests {
             missing: false,
             blocks: Vec::new(),
             items: Vec::new(),
+            entries: Default::default(),
             unkept: vec!["gems:ruby_ore".into()],
         }];
         let folder = ["minecraft/worlds/old".to_owned()];

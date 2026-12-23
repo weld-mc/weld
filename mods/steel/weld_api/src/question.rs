@@ -213,9 +213,9 @@ fn work_dirs(root: &Path, worlds: &Worlds) -> Vec<PathBuf> {
 // ---------------------------------------------------------------------------------------------------------
 // The start.
 
-/// Every block and item a content list names.
+/// Every name in a content list, as a removal's mark has them (`Mark::names`).
 fn names_in(list: &ContentList) -> BTreeSet<String> {
-    list.mods.values().flat_map(|m| m.blocks.keys().chain(m.items.keys()).cloned()).collect()
+    list.mods.values().flat_map(|m| m.blocks.keys().chain(m.items.keys()).cloned().chain(content::each(&m.entries).map(|(kind, n)| format!("{kind} {n}")))).collect()
 }
 
 /// The start's removal path (see the module's doc). `answer` asks the admin (the console in the server); `now`
@@ -390,7 +390,7 @@ fn remove(
     }
     let backups = swap::backups_dir(root);
     question.push_str(&format!(
-        "\nRemove it from this world? Its blocks become air (with what's inside them), its items disappear.\n\
+        "\nRemove it from this world? Its blocks become air (with what's inside them), its items disappear, and other items lose what they had from it.\n\
          Only the affected files are changed; they're backed up first to {}.",
         backups.display()
     ));
@@ -499,6 +499,7 @@ fn mods_of(removed: &Removed) -> Vec<swap::MarkMod> {
             missing: m.missing,
             blocks: m.blocks.iter().cloned().collect(),
             items: m.items.iter().cloned().collect(),
+            entries: m.entries.clone(),
             unkept: m.unkept.iter().cloned().collect(),
         })
         .collect()

@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 use steel_protocol::packets::game::{CSound, SoundSource};
 use steel_registry::sound_event::{SoundEvent, SoundEventHolder, SoundEventRef};
 use steel_registry::sound_types::SoundType;
+use steel_registry::weld_names::Of;
 use steel_registry::{REGISTRY, RegistryExt as _};
 use steel_utils::{BlockPos, Identifier};
 
@@ -99,6 +100,7 @@ impl<'r, 'a> SoundBuilder<'r, 'a> {
             return sound;
         }
         reg.registry.sound_events.register(Box::leak(Box::new(SoundEvent { key: id.clone(), sound_id: id.clone(), fixed_range: range })));
+        reg.out.entries.push((Of::Sound, id.clone()));
         reg.out.sounds.push(ModSound { id, subtitle, range });
         sound
     }
@@ -272,14 +274,14 @@ fn subtitle_key(id: &Identifier) -> String {
     format!("subtitles.{}.{}", id.namespace, id.path.replace('/', "."))
 }
 
-fn json_file(files: &BTreeMap<String, Vec<u8>>, path: &str) -> Option<Map<String, Value>> {
+pub(crate) fn json_file(files: &BTreeMap<String, Vec<u8>>, path: &str) -> Option<Map<String, Value>> {
     match files.get(path) {
         None => Some(Map::new()),
         Some(bytes) => serde_json::from_slice(bytes).ok(),
     }
 }
 
-fn write(files: &mut BTreeMap<String, Vec<u8>>, path: String, json: Map<String, Value>) {
+pub(crate) fn write(files: &mut BTreeMap<String, Vec<u8>>, path: String, json: Map<String, Value>) {
     if let Ok(mut text) = serde_json::to_vec_pretty(&Value::Object(json)) {
         text.push(b'\n');
         files.insert(path, text);
@@ -495,7 +497,8 @@ mod tests {
         assert!(hum.id() >= r.vanilla_sound_events);
         assert_eq!(REGISTRY.sound_events.len(), r.vanilla_sound_events + r.sounds.len());
         assert!(matches!(holder(hum), SoundEventHolder::Registry(_)));
-        let told = warnings(r, &crate::mods::weld_api::bundle::assets(r));
+        let mut told = warnings(r, &crate::mods::weld_api::bundle::assets(r));
+        told.retain(|t| !t.contains("weld_test")); // the tests' own sound has no file
         assert_eq!(told, [""; 0]);
     }
 }

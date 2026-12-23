@@ -268,6 +268,12 @@ impl World<'_> {
         super::writes::queue(self.world, super::writes::Change::Block { pos: pos.into(), state: state.state });
     }
 
+    /// An entity of this world (a player too), by its id (`EntityView::uuid`), to read or change; `None` when it's gone.
+    #[must_use]
+    pub fn entity(&self, id: &str) -> Option<super::events_ii::EntityView<'static>> {
+        super::entities::find_in(self.world, &id.parse().ok()?).map(super::events_ii::EntityView::shared)
+    }
+
     /// Asks for a scheduled tick of this hook's block at `pos` in `delay_ticks` ticks: its `on_scheduled_tick`
     /// (and its base's tick) runs then, if the block is still there. In an event: of the block at `pos` now.
     pub fn schedule_tick(&self, pos: Pos, delay_ticks: i32) {
@@ -359,6 +365,11 @@ pub struct UseContext<'a> {
 }
 
 impl UseContext<'_> {
+    /// The player as an entity, to read and change: `ctx.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
+    #[must_use]
+    pub fn player(&self) -> super::events_ii::EntityView<'_> {
+        super::events_ii::EntityView::player(self.player)
+    }
     /// The items and numbers the block keeps (`.keeps`, `.slot`, `.number`); none for a block that keeps nothing.
     #[must_use]
     pub const fn kept(&self) -> Option<&super::kept::Kept> {

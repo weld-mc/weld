@@ -56,6 +56,42 @@ pub fn note_item_compound<R>(compound: &mut &NbtCompound<'_, '_>) -> Option<R> {
     None
 }
 
+/// Notes every name in one component's value that no registry has.
+fn note_names(key: &str, value: &NbtTag<'_, '_>) {
+    let mut value = value.to_owned();
+    crate::weld_names::component(key, &mut value, &mut |of, name| {
+        if name.parse::<Identifier>().is_ok_and(|id| !of.known(&id)) {
+            decode_scope::note(|| format!("{} {name}", of.word()));
+        }
+        false
+    });
+}
+
+/// Hook (`head` on `DataComponentPatch::from_nbt_tag` and `DataComponentMap::from_nbt_tag`): one name in a component
+/// that isn't known loses the whole item (or everything a block entity had stored), so while a chunk is decoded they
+/// are noted too.
+pub fn note_component_names<R>(tag: &mut NbtTag<'_, '_>) -> Option<R> {
+    if decode_scope::is_open()
+        && let Some(components) = tag.compound()
+    {
+        for key in crate::weld_names::COMPONENTS {
+            if let Some(value) = components.get(key) {
+                note_names(key, &value);
+            }
+        }
+    }
+    None
+}
+
+/// Hook (`head` on `BannerPatternLayers::from_nbt_tag`): the same for a placed banner, whose layers aren't in a
+/// component.
+pub fn note_banner_names<R>(tag: &mut NbtTag<'_, '_>) -> Option<R> {
+    if decode_scope::is_open() {
+        note_names("minecraft:banner_patterns", tag);
+    }
+    None
+}
+
 /// Light overrides of modded block states (design, client.md 8a: `light` and `light_when`), from the
 /// first overridden state on. Set once, when registration ends; vanilla states never reach the table.
 static LIGHT: OnceLock<(u16, Box<[Option<crate::blocks::BlockLightProperties>]>)> = OnceLock::new();

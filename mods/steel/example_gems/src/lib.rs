@@ -267,6 +267,25 @@ pub fn register(reg: &mut Registrar) {
         }
     });
 
+    // Step 9g-3's attributes: gem luck, one more ruby per ore for each point, which the Ruby Charm gives from the off hand,
+    // with two hearts. And health may go past vanilla's 1024, which `/gems hearts` shows.
+    let luck = reg.attribute("gem_luck").range(0.0, 10.0).on_players().register();
+    reg.change_attribute("minecraft:max_health").range(1.0, 4096.0).register();
+    reg.item("ruby_charm")
+        .copy_of("minecraft:emerald")
+        .model("minecraft:item/heart_of_the_sea")
+        .stack_size(1)
+        .modifier(luck, Change::Add, 2.0, WornIn::OffHand)
+        .modifier("minecraft:max_health", Change::Add, 4.0, WornIn::OffHand)
+        .register();
+    reg.on_block_broken(move |ev| {
+        let more = ev.player().attribute(luck).unwrap_or(0.0) as i32;
+        let tool = ev.tool();
+        if more > 0 && ev.state().is("example_gems:ruby_ore") && tool.in_tag("minecraft:pickaxes") && tool.enchantment("minecraft:silk_touch") == 0 {
+            ev.world().drop_items(ev.pos(), [("example_gems:ruby", more)]);
+        }
+    });
+
     // Step 9c's saved data: each player's mined ruby ore, and everyone's, kept across restarts and told on
     // joining.
     let mined = reg.player_data::<u32>("rubies_mined");
@@ -302,6 +321,25 @@ pub fn register(reg: &mut Registrar) {
             mined.remove(&who.id);
             cmd.reply_admins(&format!("Reset {}'s ruby count.", who.name));
             Ok(1)
+        })))
+        .then(literal("luck").executes(move |cmd| {
+            let Some(me) = cmd.source_player() else { return Err(cmd.fail("Only players have gem luck.")) };
+            let luck = me.attribute(luck).unwrap_or(0.0);
+            cmd.reply(&format!("Your gem luck is {luck}: each ruby ore drops that many more rubies."));
+            Ok(luck as i32)
+        }))
+        // Hearts of your own, over restarts and death; 0 takes them off again.
+        .then(literal("hearts").needs_permission().then(argument("more", Arg::int(0, 1500)).executes(|cmd| {
+            let more = cmd.int("more")?;
+            let Some(me) = cmd.source_player() else { return Err(cmd.fail("Only players have hearts.")) };
+            if more == 0 {
+                me.unchange("minecraft:max_health", "hearts");
+            } else {
+                me.change("minecraft:max_health", "hearts", Change::Add, f64::from(more) * 2.0);
+                me.heal(more as f32 * 2.0);
+            }
+            cmd.reply(&format!("You have {more} more hearts."));
+            Ok(more)
         })))
         .register();
 }

@@ -361,3 +361,23 @@ formats 12 to
    normally the day SteelMC gets the menu. Recommended: **yes**; building the smithing table ourselves isn't.
 4. **Potions: a call in 9g without brewing?** Mods can give, sell or loot them; brewing waits for SteelMC.
    Recommended: **yes**.
+
+### As built: 9g-3, attributes, entities a mod can act on, and names on items
+
+- `ctx.player()` is on every event and hook with a player; a command's is `source_player()`, since `player("who")` is
+  the argument. `world.entity(id)` finds one again later. A lent entity is the same type as a found one.
+- A change to an entity from inside a hook waits until the hook is done, as writes to the world do, so two handlers that
+  hurt back can't go round for ever (G7).
+- `change(..)` lasts: a player's are kept in Weld's own saved data (`weld:attribute_changes`), another entity's in
+  SteelMC's. `change_until_reload(..)` doesn't last.
+- **Names on items** are one table (`insert/steel_registry_names.rs`) that the load path, the scan and the conversion all
+  walk. It differs from the plan in three places. A **sound** goes as a field where SteelMC has a default for it
+  (`consumable`, `equippable`, `blocks_attacks`, the weapons), so the rest of the component stays; `break_sound` and a
+  spelled-out `instrument` go whole. An `attribute_modifiers` list left empty **stays**, as "none", or the item's own
+  would come back. A condition in `can_break` or `can_place_on` that asks for a removed name goes, since it can't hold.
+- The load path notes names where SteelMC reads components and banner layers (`DataComponentPatch`, `DataComponentMap`,
+  `BannerPatternLayers`), so what a block entity stores for its item is covered too.
+- `reg.migrate_rename("old", handle)` takes a block, an attribute or a sound. The other kinds get it with their step.
+- A mod's saved attribute changes go with its other data, when the removal is told to delete that.
+- **Limit:** a `#tag` on an item that only a removed mod made isn't looked at.
+- The test that walks SteelMC's components has the ones that name nothing in a list: a new component in SteelMC fails it.

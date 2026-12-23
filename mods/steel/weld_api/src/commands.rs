@@ -1319,6 +1319,11 @@ impl CommandEvent<'_> {
     pub fn player_id(&self) -> Option<String> {
         self.source.player().map(|p| Who(p).id())
     }
+    /// That player as an entity, to read and change (`EntityView::heal`, `change`, ..).
+    #[must_use]
+    pub fn source_player(&self) -> Option<EntityView<'_>> {
+        self.source.player().map(|p| EntityView::player(p))
+    }
     /// That player's name.
     #[must_use]
     pub fn player_name(&self) -> Option<String> {
@@ -1461,7 +1466,7 @@ impl CommandArgs {
     pub fn opt_entities(&self, name: &str) -> Result<Option<Vec<EntityView<'_>>>, CommandError> {
         match self.value(name, "entities")? {
             None => Ok(None),
-            Some(Value::Entities(v)) => Ok(Some(v.iter().map(|(e, hands)| EntityView { entity: e.as_ref() as &dyn Entity, hands: *hands }).collect())),
+            Some(Value::Entities(v)) => Ok(Some(v.iter().map(|(e, hands)| EntityView { seen: super::events_ii::Seen::Lent(e.as_ref()), hands: *hands }).collect())),
             Some(other) => Err(self.wrong(name, "entities", other.shape())),
         }
     }

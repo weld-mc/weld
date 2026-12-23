@@ -24,6 +24,7 @@ use std::sync::Weak;
 
 use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
 use steel_registry::item_stack::ItemStack;
+use steel_registry::weld_names::{self, Done};
 use steel_registry::{REGISTRY, RegistryExt as _};
 use steel_utils::{ChunkPos, Identifier};
 
@@ -285,6 +286,9 @@ impl<'n> Cleaner<'n> {
             }
             match value {
                 NbtTag::Compound(inner) => {
+                    if key == "components" {
+                        changed |= self.names_in(inner);
+                    }
                     let (verdict, ch) = self.compound(inner, in_list);
                     changed |= ch;
                     if verdict == Verdict::Remove {
@@ -332,6 +336,32 @@ impl<'n> Cleaner<'n> {
             }
             _ => false,
         }
+    }
+
+    /// Removed enchantments, attributes, sounds and the like go out of a kept item's components (step9g.md).
+    fn names_in(&mut self, components: &mut NbtCompound) -> bool {
+        let names = self.names;
+        !names.entries.is_empty() && weld_names::components(components, &mut |of, name| self.gone(names, of, name))
+    }
+
+    fn gone(&mut self, names: &Names, of: weld_names::Of, name: &str) -> bool {
+        let gone = names.entry(of, name);
+        if gone {
+            self.note(name);
+        }
+        gone
+    }
+
+    /// The same for what a banner or an effect cloud saves outside `components`.
+    fn bare_component(&mut self, kind: Option<&Identifier>, nbt: &mut NbtCompound) -> bool {
+        let names = self.names;
+        let Some((field, component)) = removal::bare_field(kind) else { return false };
+        let Some(value) = nbt.get_mut(field) else { return false };
+        let done = weld_names::component(component, value, &mut |of, name| self.gone(names, of, name));
+        if done == Done::Drop {
+            nbt.remove(field);
+        }
+        done != Done::Same
     }
 
     /// Holder sets in a kept stack's components lose removed entries; a rule left with none goes.
@@ -451,6 +481,12 @@ impl<'n> Cleaner<'n> {
     }
 }
 
+/// A stack on its own, for the tests of what its components lose.
+#[cfg(test)]
+pub(crate) fn clean_for_tests(stack: &mut NbtCompound, names: &Names) {
+    let _ = Cleaner::new(names).compound(stack, false);
+}
+
 #[derive(PartialEq, Eq)]
 enum Holder {
     Same,
@@ -502,6 +538,7 @@ fn clean_entity(e: &mut PersistentEntity, cleaner: &mut Cleaner<'_>, plan: &mut 
         let had_item = ["Item", "item"].iter().any(|k| nbt.get(k).is_some());
         let (_, ch) = cleaner.compound(&mut nbt, false);
         changed |= ch;
+        changed |= cleaner.bare_component(Some(&e.entity_type), &mut nbt);
         let kind = e.entity_type.to_string();
         if had_item
             && (kind == "minecraft:item" || kind == "minecraft:item_display")
@@ -665,6 +702,7 @@ fn clean_block_entity(be: &mut PersistentBlockEntity, cleaner: &mut Cleaner<'_>)
         changed = true;
     }
     changed |= cleaner.compound(&mut nbt, false).1;
+    changed |= cleaner.bare_component(be.entity_type.as_ref(), &mut nbt);
     if changed {
         be.nbt_data = write_nbt(&nbt);
     }

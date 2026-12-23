@@ -1,7 +1,7 @@
 # For Sjims: what to test after the holiday
 
 In order; each is a few minutes on the test server. Weld is on the branch `holiday`; nothing is merged or released.
-Weld Client: `weld-client/build/libs/weld-client-0.1.11.jar` (branch `holiday` there too).
+Weld Client: `weld-client/build/libs/weld-client-0.1.12.jar` (branch `holiday` there too).
 
 | # | Step | Try | Should happen |
 |---|---|---|---|
@@ -22,6 +22,9 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.11.jar` (branch `holiday` t
 | 15 | 9g-1 | Walk on Ruby Blocks, then break and place one | Each step chimes (two sounds in turn, at random); breaking and placing sound like amethyst |
 | 16 | 9g-2 | Watch the polisher while it works | Small red sparkles rise from its top and fade, bright also at night |
 | 17 | 9g-2 | Set Particles to Minimal in the video settings | Fewer or no sparkles; nothing else changes |
+| 18 | 9g-3 | Hold a Ruby Charm in the off hand, and look at its tooltip; type `/gems luck`; put it away | Two more hearts and luck 2 with it, both gone without it; the tooltip names both |
+| 19 | 9g-3 | `/gems hearts 1500`, rejoin, die, then `/gems hearts 0` | Very many hearts that stay after rejoining and after dying; back to ten at the end |
+| 20 | 9g-3 | Mine ruby ore with and without the charm | More rubies with it |
 
 ## Decided by Claude meanwhile (easy to change)
 
@@ -33,4 +36,6 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.11.jar` (branch `holiday` t
 - A loot file can't copy the items of a block that drops them beside it anyway (that would double them); only its name.
 - Items are shown where they rest on a point the mod gives; with `require_companion = false` nothing is shown (it would
   disconnect players without Weld Client).
+- When a mod goes, an item that used its sound in `consumable`, `equippable` and the like goes back to vanilla's sound for
+  that; the rest of the item's setting stays.
 - A block's own `move_items` doesn't wake it, so `sleep_for(20)` really is "once a second".

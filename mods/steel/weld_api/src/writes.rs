@@ -47,6 +47,8 @@ pub(crate) enum Change {
     Sound { pos: BlockPos, sound: SoundEventRef, source: SoundSource, volume: f32, pitch: f32 },
     /// Particles everyone near sees (`particles`).
     Particles(Box<super::particles::Burst>),
+    /// Something done to an entity (`entities`), by its id.
+    Entity { id: uuid::Uuid, what: Box<super::entities::Do> },
     /// A saved data change (api.md 9c): `Some` sets, `None` removes.
     Data { slot: super::saved::Slot, key: &'static str, value: Option<Vec<u8>> },
 }
@@ -179,6 +181,7 @@ impl Writes {
                 Change::Number { from, to, name, n } => super::kept::moving::amount(&w.world, from, to, &name, n),
                 Change::Sound { pos, sound, source, volume, pitch } => super::sounds::play(&w.world, pos, sound, source, volume, pitch),
                 Change::Particles(burst) => super::particles::send(&w.world, *burst),
+                Change::Entity { id, what } => super::entities::apply(&w.world, owner.id(), &id, *what),
                 Change::Data { slot, key, value } => super::saved::apply(Some(&w.world), slot, key, value),
             }
             APPLYING_FOR.set(outer);
@@ -210,8 +213,8 @@ fn stopped(innermost: &'static str) {
     chain.dedup();
     log::warn!(
         "[Weld API] a chain of world changes from mod(s) {} went too deep (each change causing the next, through \
-         `placed` hooks), so its remaining changes were dropped, as vanilla stops runaway block updates. Often a \
-         `placed` hook that keeps changing its own block. This warning repeats at most once a minute.",
+         `placed` or damage hooks), so its remaining changes were dropped, as vanilla stops runaway block updates. Often a \
+         `placed` hook that keeps changing its own block, or a damage hook that hurts again. This warning repeats at most once a minute.",
         chain.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ")
     );
 }

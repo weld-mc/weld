@@ -118,6 +118,11 @@ pub mod events {
     /// What `on_block_broken` handlers get: a block a player broke (its loot comes right after).
     pub struct BrokenEvent<'a>(&'a host::BrokenEvent);
     impl BrokenEvent<'_> {
+        /// The player as an entity, to read and change: `ev.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
+        #[must_use]
+        pub fn player(&self) -> crate::events_ii::EntityView {
+            crate::events_ii::EntityView::player(self.player_id())
+        }
         /// Whether a mod queued this break (`break_block_as_player`): a vein miner ignores its own.
         #[must_use]
         pub fn by_mod(&self) -> bool {
@@ -173,6 +178,11 @@ pub mod events {
     /// What `on_block_placed` handlers get: a block a player placed.
     pub struct PlacedEvent<'a>(&'a host::PlacedEvent);
     impl PlacedEvent<'_> {
+        /// The player as an entity, to read and change: `ev.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
+        #[must_use]
+        pub fn player(&self) -> crate::events_ii::EntityView {
+            crate::events_ii::EntityView::player(self.player_id())
+        }
         /// Breaks a block as the player at their next tick, with their tool, drops, events and protection;
         /// checked again then (the same block, the same item in hand). At most 64 wait per player.
         pub fn break_block_as_player(&self, at: Pos) {
@@ -218,6 +228,11 @@ pub mod events {
     /// What `on_player_joined` handlers get: a player who is now fully in the world.
     pub struct JoinedEvent<'a>(&'a host::JoinedEvent);
     impl JoinedEvent<'_> {
+        /// The player as an entity, to read and change: `ev.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
+        #[must_use]
+        pub fn player(&self) -> crate::events_ii::EntityView {
+            crate::events_ii::EntityView::player(self.player_id())
+        }
         /// Breaks a block as the player at their next tick, with their tool, drops, events and protection;
         /// checked again then (the same block, the same item in hand). At most 64 wait per player.
         pub fn break_block_as_player(&self, at: Pos) {
@@ -434,11 +449,19 @@ pub mod events {
 pub mod events_ii {
     use std::cell::RefCell;
 
+    use super::attributes::Change;
     use super::events::Verdict;
     use super::hooks::{Face, Hand, Held, Pos, State, World, pos};
     use super::host_hooks as host;
 
-    /// An entity an event is about (a copy).
+    /// An effect an entity has: its level (from 1) and the ticks left (below 0: for good).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct EffectLeft {
+        pub level: u32,
+        pub ticks: i32,
+    }
+
+    /// An entity (a copy of what it was; what's asked of it goes to the entity itself).
     #[derive(Debug, Clone)]
     pub struct EntityView(pub(crate) host::EntityInfo);
 
@@ -482,6 +505,71 @@ pub mod events_ii {
         #[must_use]
         pub fn player_name(&self) -> Option<String> {
             self.0.player_name.clone()
+        }
+        /// The player with this id (`ctx.player()`).
+        pub(crate) fn player(id: String) -> Self {
+            let gone = |id| host::EntityInfo {
+                kind: "minecraft:player".to_owned(),
+                uuid: id,
+                pos: super::hooks::host_pos(Pos { x: 0, y: 0, z: 0 }),
+                health: None,
+                player_name: Some(String::new()),
+                main_hand: "minecraft:air".to_owned(),
+                off_hand: "minecraft:air".to_owned(),
+            };
+            Self(host::find_entity(&id).unwrap_or_else(|| gone(id)))
+        }
+        fn ask(&self, what: &host::EntityChange) {
+            host::change_entity(&self.0.uuid, what);
+        }
+        /// The value of an attribute, the mod's own (`Registrar::attribute`) or a name such as `"minecraft:max_health"`, with
+        /// everything that changes it. `None` for an entity that doesn't have it.
+        #[must_use]
+        pub fn attribute(&self, attribute: impl AsRef<str>) -> Option<f64> {
+            host::entity_attribute(&self.0.uuid, attribute.as_ref())
+        }
+        /// An effect it has now, `"minecraft:speed"`.
+        #[must_use]
+        pub fn effect(&self, effect: impl AsRef<str>) -> Option<EffectLeft> {
+            host::entity_effect(&self.0.uuid, effect.as_ref()).map(|(level, ticks)| EffectLeft { level, ticks })
+        }
+        /// Gives it an effect for `ticks` (20 a second; -1 for good) at `level`, 1 and up, when the hook returns.
+        pub fn give_effect(&self, effect: impl AsRef<str>, ticks: i32, level: u32) {
+            self.ask(&host::EntityChange::GiveEffect((effect.as_ref().to_owned(), ticks, level)));
+        }
+        /// Ends an effect, when the hook returns.
+        pub fn end_effect(&self, effect: impl AsRef<str>) {
+            self.ask(&host::EntityChange::EndEffect(effect.as_ref().to_owned()));
+        }
+        /// Heals it, when the hook returns: 2.0 is one heart. The dead stay dead.
+        pub fn heal(&self, amount: f32) {
+            self.ask(&host::EntityChange::Heal(amount));
+        }
+        /// Hurts it, when the hook returns, with armor and other mods' say as any damage: `hurt("minecraft:magic", 4.0)`.
+        pub fn hurt(&self, damage_type: &str, amount: f32) {
+            self.ask(&host::EntityChange::Hurt((damage_type.to_owned(), amount, None)));
+        }
+        /// Hurts it in the name of another entity, by its id: `hurt_by(&ctx.player_id(), "minecraft:player_attack", 4.0)`.
+        pub fn hurt_by(&self, by: &str, damage_type: &str, amount: f32) {
+            self.ask(&host::EntityChange::Hurt((damage_type.to_owned(), amount, Some(by.to_owned()))));
+        }
+        /// Changes an attribute, when the hook returns, under a name of the mod's own: the same name again replaces it.
+        /// `change("minecraft:max_health", "hearts", Change::Add, 4.0)` is two more hearts. It stays, over restarts and
+        /// death, until `unchange`, or until the mod goes.
+        pub fn change(&self, attribute: impl AsRef<str>, name: &str, how: Change, amount: f64) {
+            self.changed(attribute.as_ref(), name, how, amount, true);
+        }
+        /// The same, but only until the entity is loaded again (a player: until they leave or die).
+        pub fn change_until_reload(&self, attribute: impl AsRef<str>, name: &str, how: Change, amount: f64) {
+            self.changed(attribute.as_ref(), name, how, amount, false);
+        }
+        fn changed(&self, attribute: &str, name: &str, how: Change, amount: f64, lasting: bool) {
+            let how = crate::attributes::how(how);
+            self.ask(&host::EntityChange::Change((attribute.to_owned(), name.to_owned(), how, amount, lasting)));
+        }
+        /// Takes the mod's own change of this name off, when the hook returns.
+        pub fn unchange(&self, attribute: impl AsRef<str>, name: &str) {
+            self.ask(&host::EntityChange::Unchange((attribute.as_ref().to_owned(), name.to_owned())));
         }
     }
 
@@ -629,6 +717,11 @@ pub mod events_ii {
     /// What `on_entity_use` handlers get.
     pub type EntityUseEvent<'a> = UseEvent<'a>;
     impl UseEvent<'_> {
+        /// The player as an entity, to read and change: `ev.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
+        #[must_use]
+        pub fn player(&self) -> crate::events_ii::EntityView {
+            crate::events_ii::EntityView::player(self.player_id())
+        }
         /// The player's name.
         #[must_use]
         pub fn player_name(&self) -> String {
@@ -754,6 +847,11 @@ pub mod events_ii {
     /// What `on_player_respawned` handlers get.
     pub type RespawnEvent<'a> = PlayerEvent<'a>;
     impl PlayerEvent<'_> {
+        /// The player as an entity, to read and change: `ev.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
+        #[must_use]
+        pub fn player(&self) -> crate::events_ii::EntityView {
+            crate::events_ii::EntityView::player(self.player_id())
+        }
         /// The player's name.
         #[must_use]
         pub fn player_name(&self) -> String {
@@ -1087,6 +1185,11 @@ pub mod menus {
     pub struct MenuContext<'a>(&'a host_hooks::MenuContext);
 
     impl MenuContext<'_> {
+        /// The player as an entity, to read and change: `ctx.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
+        #[must_use]
+        pub fn player(&self) -> crate::events_ii::EntityView {
+            crate::events_ii::EntityView::player(self.player_id())
+        }
         /// Plays a sound only this player hears: the mod's own (`Registrar::sound`) or a name.
         pub fn play_sound(&self, sound: impl AsRef<str>) {
             super::host_hooks::play_sound_to(&self.player_id(), sound.as_ref());
@@ -1385,6 +1488,11 @@ pub mod keys {
     pub struct KeyContext<'a>(&'a host_hooks::KeyContext);
 
     impl KeyContext<'_> {
+        /// The player as an entity, to read and change: `ctx.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
+        #[must_use]
+        pub fn player(&self) -> crate::events_ii::EntityView {
+            crate::events_ii::EntityView::player(self.player_id())
+        }
         /// Plays a sound only this player hears: the mod's own (`Registrar::sound`) or a name.
         pub fn play_sound(&self, sound: impl AsRef<str>) {
             super::host_hooks::play_sound_to(&self.player_id(), sound.as_ref());
@@ -1472,6 +1580,11 @@ pub mod messages {
     pub struct MessageContext<'a>(&'a host_hooks::MessageContext);
 
     impl MessageContext<'_> {
+        /// The player as an entity, to read and change: `ctx.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
+        #[must_use]
+        pub fn player(&self) -> crate::events_ii::EntityView {
+            crate::events_ii::EntityView::player(self.player_id())
+        }
         /// Plays a sound only this player hears: the mod's own (`Registrar::sound`) or a name.
         pub fn play_sound(&self, sound: impl AsRef<str>) {
             super::host_hooks::play_sound_to(&self.player_id(), sound.as_ref());
@@ -2118,6 +2231,11 @@ pub mod commands {
         pub fn player_id(&self) -> Option<String> {
             self.0.player_id()
         }
+        /// That player as an entity, to read and change (`EntityView::heal`, `change`, ..).
+        #[must_use]
+        pub fn source_player(&self) -> Option<EntityView> {
+            self.player_id().map(EntityView::player)
+        }
         /// That player's name.
         #[must_use]
         pub fn player_name(&self) -> Option<String> {
@@ -2277,9 +2395,10 @@ pub mod commands {
 }
 
 pub mod prelude {
+    pub use super::attributes::{Change, ModAttribute, WornIn};
     pub use super::commands::{Arg, CommandError, CommandEvent, SuggestContext, argument, literal};
     pub use super::events::Verdict;
-    pub use super::events_ii::UseVerdict;
+    pub use super::events_ii::{EntityView, UseVerdict};
     pub use super::hud::{Anchor, ModHud};
     pub use super::particles::{ModParticle, Particle};
     pub use super::sounds::{BlockSounds, Sound, SoundKind};
@@ -2293,6 +2412,80 @@ pub mod prelude {
     pub use super::saved::{BlockData, ChunkData, PlayerData, ServerData, WorldData};
     pub use super::state::ModState;
     pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, OtherBlock, Registrar};
+}
+
+/// Attributes (step9g.md): `let luck = reg.attribute("gem_luck").range(0.0, 10.0).on_players().register();`, then
+/// `ctx.player().attribute(luck)`, and `ctx.player().change(luck, "charm", Change::Add, 1.0)` to change it.
+pub mod attributes {
+    use super::{host, host_hooks};
+
+    /// The same file as woven mods'.
+    #[path = "../../../../mods/steel/weld_api/src/attribute.rs"]
+    mod words;
+    pub use words::{AttributeSpec, Change, ModAttribute, WornIn};
+
+    /// An attribute being added (`Registrar::attribute`).
+    #[must_use = "finish the attribute with .register()"]
+    pub struct AttributeBuilder {
+        pub(crate) name: String,
+        pub(crate) spec: AttributeSpec,
+    }
+    impl AttributeBuilder {
+        words::attribute_words!();
+        /// Adds the attribute, `<mod id>:<name>`.
+        pub fn register(self) -> ModAttribute {
+            let s = self.spec;
+            let full = host::attribute(&self.name, s.default, s.range, s.on_players, s.on_all, &s.on, s.name.as_deref());
+            ModAttribute(Box::leak(full.into_boxed_str()))
+        }
+    }
+
+    /// A change to one of vanilla's attributes (`Registrar::change_attribute`).
+    #[must_use = "finish the change with .register()"]
+    pub struct AttributeChange {
+        pub(crate) name: String,
+        pub(crate) spec: AttributeSpec,
+    }
+    impl AttributeChange {
+        /// The least and the most it can be: `"minecraft:max_health"` stops at 1024 in vanilla. With several mods, the widest of
+        /// what they ask for.
+        pub const fn range(mut self, min: f64, max: f64) -> Self {
+            self.spec.range = Some((min, max));
+            self
+        }
+        /// What this kind of living entity starts with, also one that doesn't have the attribute in vanilla.
+        pub fn on(mut self, entity: &str, value: f64) -> Self {
+            self.spec.on.push((entity.to_owned(), value));
+            self
+        }
+        /// Makes the change.
+        pub fn register(self) {
+            host::change_attribute(&self.name, self.spec.range, &self.spec.on);
+        }
+    }
+
+    pub(crate) const fn how(change: Change) -> host_hooks::ChangeHow {
+        match change {
+            Change::Add => host_hooks::ChangeHow::Add,
+            Change::MultiplyBase => host_hooks::ChangeHow::MultiplyBase,
+            Change::MultiplyTotal => host_hooks::ChangeHow::MultiplyTotal,
+        }
+    }
+    pub(crate) const fn worn_in(place: WornIn) -> host::WornIn {
+        match place {
+            WornIn::Any => host::WornIn::Any,
+            WornIn::MainHand => host::WornIn::MainHand,
+            WornIn::OffHand => host::WornIn::OffHand,
+            WornIn::Hand => host::WornIn::Hand,
+            WornIn::Feet => host::WornIn::Feet,
+            WornIn::Legs => host::WornIn::Legs,
+            WornIn::Chest => host::WornIn::Chest,
+            WornIn::Head => host::WornIn::Head,
+            WornIn::Armor => host::WornIn::Armor,
+            WornIn::Body => host::WornIn::Body,
+            WornIn::Saddle => host::WornIn::Saddle,
+        }
+    }
 }
 
 /// Particles (step9g.md): `let sparkle = reg.particle("ruby_sparkle").glows().rises().register();` for
@@ -2789,6 +2982,11 @@ pub mod hooks {
         pub fn move_items<'s>(&self, from: Pos, to: Pos, item: impl Into<Option<&'s str>>, n: i32) {
             self.0.move_items(host_pos(from), host_pos(to), item.into(), n);
         }
+        /// An entity (a player too), by its id (`EntityView::uuid`), to read or change; `None` when it's gone.
+        #[must_use]
+        pub fn entity(&self, id: &str) -> Option<super::events_ii::EntityView> {
+            super::host_hooks::find_entity(id).map(super::events_ii::EntityView)
+        }
         /// A sound at a block, for everyone near: `ctx.world().sound(ctx.pos(), hum).volume(0.5).play()`. The mod's own
         /// (`Registrar::sound`) or a name, "minecraft:block.anvil.land".
         pub fn sound(&self, at: Pos, sound: impl AsRef<str>) -> super::sounds::WorldSound<'_> {
@@ -2961,6 +3159,11 @@ pub mod hooks {
     pub struct UseContext<'a>(&'a host::UseContext);
 
     impl UseContext<'_> {
+        /// The player as an entity, to read and change: `ctx.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
+        #[must_use]
+        pub fn player(&self) -> crate::events_ii::EntityView {
+            crate::events_ii::EntityView::player(self.player_id())
+        }
         /// The items and numbers the block keeps (`.keeps`, `.slot`, `.number`); none for a block that keeps nothing.
         #[must_use]
         pub fn kept(&self) -> Option<Kept> {
@@ -3333,6 +3536,30 @@ pub struct ModBlock(u32);
 #[derive(Debug, Clone, Copy)]
 pub struct ModItem(u32);
 
+/// What `Registrar::migrate_rename` takes: a handle from registering a block, an attribute or a sound.
+pub trait Renamed {
+    #[doc(hidden)]
+    fn rename(self, old_name: &str);
+}
+
+impl Renamed for ModBlock {
+    fn rename(self, old_name: &str) {
+        host::migrate_rename(old_name, self.0);
+    }
+}
+
+impl Renamed for attributes::ModAttribute {
+    fn rename(self, old_name: &str) {
+        host::migrate_entry("attribute", old_name, self.name());
+    }
+}
+
+impl Renamed for sounds::Sound {
+    fn rename(self, old_name: &str) {
+        host::migrate_entry("sound", old_name, self.name());
+    }
+}
+
 impl Registrar {
     #[doc(hidden)]
     pub fn __new() -> Self {
@@ -3506,6 +3733,18 @@ impl Registrar {
         sounds::SoundBuilder { name: name.to_owned(), subtitle: None, range: None }
     }
 
+    /// Starts an attribute, `<mod id>:<name>`, a number living entities have that mods and items can change (step9g.md):
+    /// `reg.attribute("gem_luck").range(0.0, 10.0).on_players().register()`. Read it with `ctx.player().attribute(it)`.
+    pub fn attribute(&mut self, name: &str) -> attributes::AttributeBuilder {
+        attributes::AttributeBuilder { name: name.to_owned(), spec: attributes::AttributeSpec::default() }
+    }
+
+    /// Changes one of vanilla's attributes: its range (`"minecraft:max_health"` stops at 1024 without this), or what a kind
+    /// of entity starts with: `reg.change_attribute("minecraft:max_health").on("minecraft:zombie", 40.0).register()`.
+    pub fn change_attribute(&mut self, name: &str) -> attributes::AttributeChange {
+        attributes::AttributeChange { name: name.to_owned(), spec: attributes::AttributeSpec::default() }
+    }
+
     /// Starts a particle, `<mod id>:<name>`, for the mod's `assets/<mod id>/textures/particle/<name>.png` (step9g.md); with
     /// `<name>_0.png`, `<name>_1.png`, .. they're shown one after another. Finish with `register()`, and show it with
     /// `ctx.world().particles(pos, it)`.
@@ -3555,9 +3794,9 @@ impl Registrar {
         host::migrate_property(block.0, property, default);
     }
 
-    /// Old saves call this block `<mod id>:<old_name>`: they load as `block`.
-    pub fn migrate_rename(&mut self, old_name: &str, block: ModBlock) {
-        host::migrate_rename(old_name, block.0);
+    /// Old saves call this `<mod id>:<old_name>`: they load it as `now`, a block, an attribute or a sound.
+    pub fn migrate_rename(&mut self, old_name: &str, now: impl Renamed) {
+        now.rename(old_name);
     }
 
     /// This mod's creative tab. Every mod with items gets one, named after the mod, with its first item on
@@ -3985,6 +4224,12 @@ impl ItemBuilder {
     /// Lava and fire don't destroy it when dropped, as netherite.
     pub fn fire_resistant(self) -> Self {
         self.inner.fire_resistant();
+        self
+    }
+    /// Changes an attribute of whoever wears or holds it: `.modifier("minecraft:max_health", Change::Add, 4.0, WornIn::Head)`.
+    /// The mod's own attribute, vanilla's, or another mod's by name. As often as needed, on top of `copy_of`'s own.
+    pub fn modifier(self, attribute: impl AsRef<str>, how: attributes::Change, amount: f64, worn_in: attributes::WornIn) -> Self {
+        self.inner.modifier(attribute.as_ref(), attributes::how(how), amount, attributes::worn_in(worn_in));
         self
     }
     /// Adds the item.

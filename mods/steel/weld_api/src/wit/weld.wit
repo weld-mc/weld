@@ -91,6 +91,31 @@ interface hooks {
     /// Plays a sound, by its full name, that only this player (by id) hears (0.1.19); nothing when they're offline.
     play-sound-to: func(player-id: string, sound: string);
 
+    /// How a change works on an attribute (0.1.19): added first, then shares of that, then shares of everything.
+    enum change-how { add, multiply-base, multiply-total }
+
+    /// What a mod does to an entity (0.1.19), when the hook returns.
+    variant entity-change {
+        /// Its name, ticks (-1 for good), level from 1.
+        give-effect(tuple<string, s32, u32>),
+        end-effect(string),
+        heal(f32),
+        /// The kind of damage, how much, and in whose name (an entity's id).
+        hurt(tuple<string, f32, option<string>>),
+        /// The attribute, the mod's name for the change, how, how much, and whether it lasts when loaded again.
+        change(tuple<string, string, change-how, f64, bool>),
+        /// The attribute and the name.
+        unchange(tuple<string, string>),
+    }
+
+    /// An entity, by id (0.1.19); none when it's gone.
+    find-entity: func(id: string) -> option<entity-info>;
+    /// An attribute's value now; none when the entity is gone or doesn't have it.
+    entity-attribute: func(id: string, attribute: string) -> option<f64>;
+    /// The level (from 1) and the ticks left (-1: for good) of an effect it has.
+    entity-effect: func(id: string, effect: string) -> option<tuple<u32, s32>>;
+    change-entity: func(id: string, what: entity-change);
+
     /// What some of vanilla's particles take with them (0.1.19): colours are 0xRRGGBB, dust has a size too, and one can
     /// fade from the first colour to the second; a block or item by its full name.
     variant particle-with {
@@ -654,6 +679,16 @@ interface hooks {
 /// Handles (`u32`) are this mod's own blocks and items, numbered as registered.
 interface registrar {
     use loot.{loot-node, tool, tier};
+    use hooks.{change-how};
+
+    /// Adds an attribute, `<mod id>:<name>` (0.1.19): its value where nothing changed it, its range, who has it, and its name
+    /// in tooltips. Returns its full name.
+    attribute: func(name: string, default: f64, range: option<tuple<f64, f64>>, on-players: bool, on-all: bool, on: list<tuple<string, f64>>, text: option<string>) -> string;
+    /// Changes one of vanilla's (0.1.19): its range, and what kinds of entities start with.
+    change-attribute: func(name: string, range: option<tuple<f64, f64>>, on: list<tuple<string, f64>>);
+
+    /// Where an item is worn or held for its `modifier` (0.1.19).
+    enum worn-in { any, main-hand, off-hand, hand, feet, legs, chest, head, armor, body, saddle }
 
     /// Adds a sound, `<mod id>:<name>` (0.1.19): the text for players who have subtitles on, and how far it's heard in
     /// blocks if that's fixed. Returns its full name.
@@ -763,6 +798,8 @@ interface registrar {
         durability: func(uses: u32);
         food: func(nutrition: u32, saturation: f32);
         fire-resistant: func();
+        /// Changes an attribute of whoever wears or holds it (0.1.19).
+        modifier: func(attribute: string, how: change-how, amount: f64, where: worn-in);
         register: func() -> u32;
     }
 
@@ -852,6 +889,8 @@ interface registrar {
     item-tag: func(tag: string, item: u32);
     migrate-property: func(block: u32, property: string, default: string);
     migrate-rename: func(old-name: string, block: u32);
+    /// The same for something else that has a name (0.1.19): `kind` is "attribute" or "sound", `name` its full name now.
+    migrate-entry: func(kind: string, old-name: string, name: string);
     /// The mod's creative tab (0.1.8): the item on it (one of the mod's names, or a full id) and its name.
     creative-tab-icon: func(item: string);
     creative-tab-name: func(name: string);

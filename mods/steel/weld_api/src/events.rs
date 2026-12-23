@@ -164,6 +164,11 @@ pub struct BrokenEvent<'a> {
 }
 
 impl BrokenEvent<'_> {
+    /// The player as an entity, to read and change: `ev.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
+    #[must_use]
+    pub fn player(&self) -> super::events_ii::EntityView<'_> {
+        super::events_ii::EntityView::player(self.player)
+    }
     /// Whether this break was queued by a mod (`break_block_as_player`): a vein miner ignores its own, so one
     /// break doesn't queue the whole world.
     #[must_use]
@@ -250,6 +255,11 @@ pub struct PlacedEvent<'a> {
 }
 
 impl PlacedEvent<'_> {
+    /// The player as an entity, to read and change: `ev.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
+    #[must_use]
+    pub fn player(&self) -> super::events_ii::EntityView<'_> {
+        super::events_ii::EntityView::player(self.player)
+    }
     /// Breaks a block as the player at their next tick: see `BrokenEvent::break_block_as_player`.
     pub fn break_block_as_player(&self, pos: Pos) {
         self.asked.break_block(self.player, pos.into());
@@ -320,6 +330,11 @@ pub struct JoinedEvent<'a> {
 }
 
 impl JoinedEvent<'_> {
+    /// The player as an entity, to read and change: `ev.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
+    #[must_use]
+    pub fn player(&self) -> super::events_ii::EntityView<'_> {
+        super::events_ii::EntityView::player(self.player)
+    }
     /// Breaks a block as the player at their next tick: see `BrokenEvent::break_block_as_player`.
     pub fn break_block_as_player(&self, pos: Pos) {
         self.asked.break_block(self.player, pos.into());

@@ -43,6 +43,7 @@ use steel_registry::blocks::{Block, BlockRef};
 use steel_registry::data_components::vanilla_components::{ITEM_MODEL, ITEM_NAME};
 use steel_registry::items::{Item, ItemRef};
 use steel_registry::sound_types::SoundType;
+use steel_registry::weld_names::Of;
 use steel_registry::{Registry, RegistryEntry, RegistryExt, TaggedRegistryExt};
 use steel_utils::Identifier;
 use text_components::TextComponent;
@@ -53,9 +54,11 @@ pub mod commands;
 pub(crate) use commands::{add_mod_commands, mod_commands_built};
 pub mod companion;
 pub mod adapter;
+pub mod attributes;
 pub mod content;
 pub mod changes;
 pub mod data;
+pub mod entities;
 pub mod events;
 pub mod events_ii;
 pub mod loot_event;
@@ -69,6 +72,8 @@ pub mod load;
 pub mod loot;
 pub mod menus;
 pub mod migrate;
+#[cfg(test)]
+mod names_tests;
 pub mod package;
 pub mod particles;
 pub mod permissions;
@@ -102,6 +107,7 @@ pub use kept::{block_entity_factory, dont_empty, hide_from_clients, flush_block_
 pub use changes::{changed_defaults, wrap_changed_behavior};
 pub use loot_event::loot_generated;
 pub use menus::{forget_player, mark_with_client, menu_removed};
+pub use attributes::{attributes_loaded, effects_restored, for_entity, respawn_restored};
 pub use keys::{tick_keys, weld_payload};
 pub use events::{block_break, block_broken, block_placed, player_joined_event, player_left_event, resend_kept_block_entities};
 pub use player_breaks::break_effect_viewer;
@@ -264,9 +270,14 @@ pub struct Registered {
     pub vanilla_sound_events: usize,
     /// The mods' sounds, in registration order (`Registrar::sound`).
     pub sounds: Vec<sounds::ModSound>,
+    /// Everything mods added to a registry items can name (`Of`), for the content list.
+    pub entries: Vec<(Of, Identifier)>,
     /// How many particle types vanilla has, and the mods', in registration order (`Registrar::particle`).
     pub vanilla_particle_types: usize,
     pub particles: Vec<particles::ParticleKind>,
+    /// How many attributes vanilla has, and what the mods add and change (`Registrar::attribute`).
+    pub vanilla_attributes: usize,
+    pub attributes: attributes::Attributes,
     /// The blocks that sound different from the block they copy.
     pub block_sounds: Vec<(Identifier, SoundType)>,
     /// The mod screens, in registration order (`Registrar::menu`).
@@ -343,6 +354,7 @@ impl Registered {
             self.kept.values().any(|k| !k.layout.shows.is_empty()),
             !self.sounds.is_empty() || !self.block_sounds.is_empty(),
             !self.particles.is_empty(),
+            !self.attributes.is_empty() || self.client.iter().any(|e| e.components.iter().any(|c| &*c.path == "attribute_modifiers")),
         )
     }
 
@@ -421,6 +433,7 @@ impl<'a> Registrar<'a> {
             vanilla_block_entity_types: registry.block_entity_types.len(),
             vanilla_sound_events: registry.sound_events.len(),
             vanilla_particle_types: registry.particle_types.len(),
+            vanilla_attributes: registry.attributes.len(),
             ..Registered::default()
         };
         Self {
@@ -796,8 +809,26 @@ impl<'a> Registrar<'a> {
         self.out.migrations.defaults.push((block.key.clone(), property.to_owned(), default.to_owned()));
     }
 
-    /// Old saves call this block `<mod id>:<old_name>`: they load as `block`.
-    pub fn migrate_rename(&mut self, old_name: &str, block: ModBlock) {
+    /// Old saves call this `<mod id>:<old_name>`: they load it as `now`, a block, an attribute or a sound.
+    pub fn migrate_rename(&mut self, old_name: &str, now: impl migrate::Renamed) {
+        now.rename(self, old_name);
+    }
+
+    /// The same for anything with a name in one of SteelMC's registries. `new` is a full name.
+    pub(crate) fn rename_entry(&mut self, of: Of, old_name: &str, new: &str) {
+        // An empty handle: its registration failed, and said so.
+        let Ok(new) = new.parse::<Identifier>() else { return };
+        let Some(old) = self.own_key(old_name) else { return };
+        if !self.out.entries.contains(&(of, new.clone())) {
+            self.error(format_args!("migrate_rename: this mod has no {} \"{new}\"", of.word()));
+        } else if of.second_name(self.registry, &old, &new) {
+            self.out.migrations.entries.push((of, old, new));
+        } else {
+            self.error(format_args!("migrate_rename: {} \"{old}\" is still registered, so it can't be an old name", of.word()));
+        }
+    }
+
+    pub(crate) fn rename_block(&mut self, old_name: &str, block: ModBlock) {
         let Some(i) = block.0 else { return };
         let Some(old) = self.own_key(old_name) else { return };
         if self.registry.blocks.by_key(&old).is_some() {
@@ -833,6 +864,18 @@ impl<'a> Registrar<'a> {
     /// `ctx.world().particles(pos, it)`.
     pub fn particle(&mut self, name: &str) -> particles::ParticleBuilder<'_, 'a> {
         particles::ParticleBuilder::new(self, name)
+    }
+
+    /// Starts an attribute, `<mod id>:<name>`, a number living entities have that mods and items can change (step9g.md):
+    /// `reg.attribute("gem_luck").range(0.0, 10.0).on_players().register()`. Read it with `ctx.player().attribute(it)`.
+    pub fn attribute(&mut self, name: &str) -> attributes::AttributeBuilder<'_, 'a> {
+        attributes::AttributeBuilder::new(self, name)
+    }
+
+    /// Changes one of vanilla's attributes: its range (`"minecraft:max_health"` stops at 1024 without this), or what a kind
+    /// of entity starts with: `reg.change_attribute("minecraft:max_health").on("minecraft:zombie", 40.0).register()`.
+    pub fn change_attribute(&mut self, name: &str) -> attributes::AttributeChange<'_, 'a> {
+        attributes::AttributeChange::new(self, name)
     }
 
     /// Starts a HUD element, `<mod id>:<name>` (client.md 8d): a bar, a line of text or an icon, placed on the
@@ -1382,6 +1425,13 @@ impl ItemBuilder<'_, '_> {
         self
     }
 
+    /// Changes an attribute of whoever wears or holds it: `.modifier("minecraft:max_health", Change::Add, 4.0, WornIn::Head)`.
+    /// The mod's own attribute, vanilla's, or another mod's by name. As often as needed, on top of `copy_of`'s own.
+    pub fn modifier(mut self, attribute: impl AsRef<str>, how: attributes::Change, amount: f64, worn_in: attributes::WornIn) -> Self {
+        self.settings.modifiers.push((attribute.as_ref().to_owned(), how, amount, worn_in));
+        self
+    }
+
     /// All the settings at once (a package's, collected through its interface).
     pub(crate) fn settings(mut self, settings: settings::ItemSettings) -> Self {
         self.settings = settings;
@@ -1423,7 +1473,9 @@ impl ItemBuilder<'_, '_> {
         Registrar::copy_components(&mut item, source, shown);
         let (items, vanilla_items) = (&reg.registry.items, reg.out.vanilla_items);
         let vanilla = |k: &str| k.parse::<Identifier>().ok().and_then(|k| items.by_key(&k)).filter(|i| i.id() < vanilla_items);
-        let components = match self.settings.apply(&mut item, vanilla) {
+        let modifiers: Result<Vec<_>, String> =
+            self.settings.modifiers.iter().enumerate().map(|(n, m)| attributes::item_modifier(reg, &key, n, m)).collect();
+        let components = match modifiers.and_then(|m| self.settings.apply(&mut item, m, vanilla)) {
             Ok(c) => c,
             Err(why) => {
                 reg.error(format_args!("item \"{key}\": {why}"));
@@ -1556,6 +1608,8 @@ fn register_all(registry: &mut Registry) {
     kept::tests::register_test_blocks(&mut reg);
     #[cfg(test)]
     changes::register_test_changes(&mut reg);
+    #[cfg(test)]
+    attributes::register_test_attributes(&mut reg);
     let woven: Vec<&str> = super::VERSIONS.iter().map(|(id, _)| *id).filter(|id| replaced.as_deref() != Some(*id)).collect();
     package::load_dir(&mut reg, std::path::Path::new(package::MODS_DIR), &woven, instead);
     collect_client_code(&mut reg, &woven);

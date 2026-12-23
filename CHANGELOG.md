@@ -5,8 +5,8 @@ here. Versions before 0.2.1 weren't tagged per step; their history is in git and
 
 ## Next (branch `holiday`): Phase 2 step 9g, sounds, particles, effects and more
 
-Design: `docs/design/step9g.md` (with its "As built" notes). Needs Weld Client 0.1.11 on servers with a mod's sounds (bundle
-formats 12 and 13).
+Design: `docs/design/step9g.md` (with its "As built" notes). Needs Weld Client 0.1.11 on servers with a mod's sounds or
+particles (bundle formats 12 and 13), 0.1.12 for attributes (14).
 - **Sounds**: put `hum.ogg` in the mod's `sounds` folder, then `reg.sound("hum").register()`. Weld writes the `sounds.json`,
   picks between `hum_1`, `hum_2`, .. and warns about a file that's missing, stereo or not Ogg Vorbis. Play one with
   `ctx.world().sound(pos, hum).volume(0.5).play()`, or for one player with `ctx.play_sound(hum)`.
@@ -14,8 +14,17 @@ formats 12 and 13).
 - **Particles**: put `ruby_sparkle.png` in `textures/particle`, then `reg.particle("ruby_sparkle").glows().rises().fades()
   .register()`, and `ctx.world().particles(pos, sparkle).at(0.5, 1.2, 0.5).count(5).spread(0.2).send()`. Vanilla's work by
   name, with colours, blocks and items through `Particle::dust`, `::block`, `::item` and `::colored`.
+- **Attributes**: `reg.attribute("gem_luck").range(0.0, 10.0).on_players().register()`, read with
+  `ctx.player().attribute(gem_luck)`. `reg.change_attribute("minecraft:max_health").range(1.0, 4096.0)` changes vanilla's
+  ranges and what a kind of entity starts with, and `.modifier(..)` on an item changes them for whoever wears it.
+- **Entities a mod can act on**: `ctx.player()` and `world.entity(id)` give one to read, `heal`, `hurt`, `give_effect` and
+  `change` (more hearts that last over a restart and a death).
+- **Names on items**: a chunk with an item that names a missing mod's attribute, sound, enchantment and so on stays on
+  disk, and taking the mod out removes just that name from the item. Before, SteelMC dropped the whole item.
+- `migrate_rename` takes attributes and sounds as well as blocks.
 - WebAssembly mods: WIT `weld:api@0.1.19`; `weld-mod` gains the same calls.
-- Example Gems: the polisher hums and sparkles, and walking on ruby blocks chimes.
+- Example Gems: the polisher hums and sparkles, walking on ruby blocks chimes, a **Ruby Charm** (new) in the off hand gives
+  luck and hearts, and `/gems luck` and `/gems hearts` show and set them.
 
 ## Next (branch `holiday`): Phase 2 step 9f, blocks that hold items and work
 

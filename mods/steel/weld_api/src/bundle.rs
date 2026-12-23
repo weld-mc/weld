@@ -117,6 +117,7 @@ pub fn build(registered: &Registered, patches: &Patches, assets: &[(&str, &[u8])
     }
     super::sounds::add_files(registered, &mut files);
     super::particles::add_files(registered, &mut files);
+    super::attributes::add_files(registered, &mut files);
     let bytes = zip_stored(&files);
     let sha256 = Sha256::digest(&bytes).into();
     Bundle { bytes, sha256, format: registered.bundle_format() }
@@ -233,6 +234,8 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
         });
         let _ = writeln!(out, "  \"particles\": [{}],", particles.collect::<Vec<_>>().join(", "));
     }
+    // Format 14: the mods' attributes, and vanilla's with another range.
+    out += &super::attributes::json(registered, registered.vanilla_attributes);
     // Format 6: the HUD templates and keys, each list in the order its payloads number them.
     if !registered.huds.is_empty() {
         let huds: Vec<serde_json::Value> = registered.huds.iter().map(|h| hud_json(&h.layout)).collect();

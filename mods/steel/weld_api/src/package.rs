@@ -406,6 +406,7 @@ enum Op {
     ItemTag(String, u32),
     MigrateProperty(u32, String, String),
     MigrateRename(String, u32),
+    MigrateEntry(String, String, String),
     /// The mod's creative tab (0.1.8): its icon, its name.
     TabIcon(String),
     TabName(String),
@@ -419,6 +420,9 @@ enum Op {
     Menu(MenuSpec),
     /// A sound (0.1.19): its name, subtitle and range.
     Sound(String, Option<String>, Option<f32>),
+    /// An attribute, and a change to one of vanilla's (0.1.19).
+    Attribute(String, super::attributes::AttributeSpec),
+    ChangeAttribute(String, super::attributes::AttributeSpec),
     /// A particle (0.1.19).
     Particle(String, super::particles::Look),
     /// A HUD element and a key (0.1.10).
@@ -905,6 +909,26 @@ impl weld::api::registrar::HostItemBuilder for State {
             s.settings.fire_resistant = true;
         }
     }
+    fn modifier(&mut self, r: Resource<ItemSpec>, attribute: String, how: weld::api::hooks::ChangeHow, amount: f64, worn: weld::api::registrar::WornIn) {
+        use super::attributes::WornIn as W;
+        use weld::api::registrar::WornIn as I;
+        let worn = match worn {
+            I::Any => W::Any,
+            I::MainHand => W::MainHand,
+            I::OffHand => W::OffHand,
+            I::Hand => W::Hand,
+            I::Feet => W::Feet,
+            I::Legs => W::Legs,
+            I::Chest => W::Chest,
+            I::Head => W::Head,
+            I::Armor => W::Armor,
+            I::Body => W::Body,
+            I::Saddle => W::Saddle,
+        };
+        if let Some(s) = self.item_spec(&r) {
+            s.settings.modifiers.push((attribute, hook_wire::change_how(how), amount, worn));
+        }
+    }
     fn register(&mut self, r: Resource<ItemSpec>) -> u32 {
         let spec = self.item_spec(&r).cloned().unwrap_or_default();
         self.ops.push(Op::Item(spec));
@@ -1324,6 +1348,23 @@ impl weld::api::registrar::HostSettingBuilder for State {
 }
 
 impl weld::api::registrar::Host for State {
+    fn attribute(
+        &mut self,
+        name: String,
+        default: f64,
+        range: Option<(f64, f64)>,
+        on_players: bool,
+        on_all: bool,
+        on: Vec<(String, f64)>,
+        text: Option<String>,
+    ) -> String {
+        let full = format!("{}:{name}", self.owner);
+        self.ops.push(Op::Attribute(name, super::attributes::AttributeSpec { default, range, on_players, on_all, on, name: text }));
+        full
+    }
+    fn change_attribute(&mut self, name: String, range: Option<(f64, f64)>, on: Vec<(String, f64)>) {
+        self.ops.push(Op::ChangeAttribute(name, super::attributes::AttributeSpec { range, on, ..Default::default() }));
+    }
     fn particle(&mut self, name: String, l: weld::api::registrar::ParticleLook) -> String {
         let full = format!("{}:{name}", self.owner);
         let look = super::particles::Look {
@@ -1368,6 +1409,9 @@ impl weld::api::registrar::Host for State {
     }
     fn migrate_rename(&mut self, old_name: String, block: u32) {
         self.ops.push(Op::MigrateRename(old_name, block));
+    }
+    fn migrate_entry(&mut self, kind: String, old_name: String, name: String) {
+        self.ops.push(Op::MigrateEntry(kind, old_name, name));
     }
     fn creative_tab_icon(&mut self, item: String) {
         self.ops.push(Op::TabIcon(item));
@@ -2057,6 +2101,16 @@ mod hook_wire {
         }
     }
 
+    pub(super) const fn change_how(h: super::weld::api::hooks::ChangeHow) -> super::super::attributes::Change {
+        use super::super::attributes::Change as C;
+        use super::weld::api::hooks::ChangeHow as W;
+        match h {
+            W::Add => C::Add,
+            W::MultiplyBase => C::MultiplyBase,
+            W::MultiplyTotal => C::MultiplyTotal,
+        }
+    }
+
     pub(super) const fn sound_kind(k: super::weld::api::hooks::SoundKind) -> super::super::sounds::SoundKind {
         use super::super::sounds::SoundKind as K;
         use super::weld::api::hooks::SoundKind as W;
@@ -2135,6 +2189,31 @@ impl weld::api::hooks::Host for State {
     }
     fn player_data(&mut self, player_id: String, key: String) -> Option<Vec<u8>> {
         super::saved::wasm_player(self.owner, &player_id, &key)
+    }
+    fn find_entity(&mut self, id: String) -> Option<weld::api::hooks::EntityInfo> {
+        super::entities::find(&id).map(|e| entity_info(super::events_ii::EntityView::shared(e)))
+    }
+    fn entity_attribute(&mut self, id: String, attribute: String) -> Option<f64> {
+        super::events_ii::EntityView::shared(super::entities::find(&id)?).attribute(attribute)
+    }
+    fn entity_effect(&mut self, id: String, effect: String) -> Option<(u32, i32)> {
+        super::events_ii::EntityView::shared(super::entities::find(&id)?).effect(effect).map(|e| (e.level, e.ticks))
+    }
+    fn change_entity(&mut self, id: String, what: weld::api::hooks::EntityChange) {
+        use super::entities::Ask;
+        use weld::api::hooks::EntityChange as W;
+        let Some(entity) = super::entities::find(&id) else { return };
+        let what = match what {
+            W::GiveEffect((effect, ticks, level)) => Ask::Effect { effect, ticks, level },
+            W::EndEffect(effect) => Ask::EndEffect(effect),
+            W::Heal(amount) => Ask::Heal(amount),
+            W::Hurt((kind, amount, by)) => Ask::Hurt { kind, amount, by },
+            W::Change((attribute, name, how, amount, lasting)) => {
+                Ask::Attribute { attribute, name, to: Some((hook_wire::change_how(how), amount)), lasting }
+            }
+            W::Unchange((attribute, name)) => Ask::Attribute { attribute, name, to: None, lasting: true },
+        };
+        super::entities::ask(entity.as_ref(), what);
     }
     fn play_sound_to(&mut self, player_id: String, sound: String) {
         if let Some(player) = player_id.parse().ok().and_then(|id| super::saved::find_player(&id)) {
@@ -2735,7 +2814,7 @@ pub(crate) fn call_menu(live: Option<&mut Live>, n: u32, button: Option<&str>, c
         kept: ctx.kept().copy(),
         messages: Vec::new(),
         hud: Vec::new(),
-        client: ClientLink::of(ctx.player(), def.owner.id()),
+        client: ClientLink::of(ctx.player_ref(), def.owner.id()),
     };
     let ((), call): ((), MenuCall) = match button {
         Some(b) => call_hook(live, "call-menu-button", call, |c| (n, b.to_owned(), c))?,
@@ -2748,7 +2827,7 @@ pub(crate) fn call_menu(live: Option<&mut Live>, n: u32, button: Option<&str>, c
     for (h, change) in call.hud {
         ctx.hud().apply(h, change);
     }
-    call.client.deliver(ctx.player(), def.owner.id());
+    call.client.deliver(ctx.player_ref(), def.owner.id());
     Ok(())
 }
 
@@ -3849,6 +3928,10 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 let b = block(reg, &blocks, h);
                 reg.migrate_rename(&old, b);
             }
+            Op::MigrateEntry(kind, old, name) => match steel_registry::weld_names::Of::by_word(&kind) {
+                Some(of) => reg.rename_entry(of, &old, &name),
+                None => reg.error(format_args!("migrate_rename: this server can't rename a \"{kind}\"")),
+            },
             Op::TabIcon(item) => {
                 reg.creative_tab().icon(&item);
             }
@@ -3892,6 +3975,10 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 }
                 let _ = b.register();
             }
+            Op::Attribute(name, spec) => {
+                let _ = reg.attribute(&name).spec(spec).register();
+            }
+            Op::ChangeAttribute(name, spec) => reg.change_attribute(&name).spec(spec).register(),
             Op::Particle(name, look) => {
                 let _ = reg.particle(&name).look(look).register();
             }
@@ -4249,6 +4336,14 @@ mod tests {
         // its sound and particle, and the block that uses the sound (0.1.19)
         let ring = crate::mods::weld_api::sounds::ModSound { id: steel_utils::Identifier::new_static("hello_wasm", "ring"), subtitle: Some("Glow rings".to_owned()), range: Some(12.0) };
         assert_eq!(reg.out.sounds, [ring]);
+        // its attribute, with an older name that still finds it
+        use steel_registry::weld_names::Of;
+        let shine = steel_utils::Identifier::new_static("hello_wasm", "shine");
+        assert_eq!(reg.out.attributes.made.iter().map(|a| (&a.id, a.default, a.range)).collect::<Vec<_>>(), [(&shine, 1.0, (0.0, 5.0))]);
+        assert!(reg.out.entries.contains(&(Of::Attribute, shine.clone())));
+        let old = steel_utils::Identifier::new_static("hello_wasm", "old_shine");
+        assert_eq!(steel_registry::RegistryExt::by_key(&reg.registry.attributes, &old).map(|a| &a.key), Some(&shine));
+        assert_eq!(reg.out.migrations.entries, [(Of::Attribute, old, shine)]);
         let (glow_block, sounds) = &reg.out.block_sounds[0];
         assert_eq!((glow_block.to_string().as_str(), sounds.step_sound.key.to_string().as_str()), ("hello_wasm:glow_block", "hello_wasm:ring"));
         assert_eq!((sounds.break_sound.key.to_string().as_str(), sounds.pitch), ("minecraft:block.amethyst_block.break", 0.5));
@@ -4422,7 +4517,7 @@ mod tests {
         assert!(said[2].starts_with("0 64 0 is minecraft:"), "{said:?}");
         let mut offered = t.suggestions(&t.player(&ann), "hello ");
         offered.sort();
-        assert_eq!(offered, ["Ann", "block", "loud", "world"]);
+        assert_eq!(offered, ["Ann", "block", "loud", "shine", "world"]);
         // its own permission (9d-2), through the command and by the player's id: unset is no, ops and the console yes
         super::super::saved::test_world(&t.fixture.world);
         let op = t.join_op();

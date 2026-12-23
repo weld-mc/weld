@@ -339,6 +339,24 @@ mod tests {
         assert_kept("item", prepared, "item gone:item").await;
     }
 
+    /// step9g.md, "Names on items": SteelMC would drop the whole item, or every layer of the banner.
+    #[tokio::test]
+    async fn an_unknown_enchantment_on_an_item_in_a_chest() {
+        let mut prepared = chunk(ChunkPos::new(4, 1), true);
+        let mut chest = chest_holding("minecraft:diamond_sword");
+        let mut nbt = simdnbt::owned::read_compound(&mut std::io::Cursor::new(chest.nbt_data.as_slice())).unwrap();
+        let Some(NbtTag::List(NbtList::Compound(items))) = nbt.get_mut("Items") else { panic!() };
+        let mut levels = NbtCompound::new();
+        levels.insert("gone:swift", 1);
+        let mut components = NbtCompound::new();
+        components.insert("minecraft:enchantments", NbtTag::Compound(levels));
+        items[0].insert("components", NbtTag::Compound(components));
+        chest.nbt_data.clear();
+        nbt.write(&mut chest.nbt_data);
+        prepared.persistent.block_entities = vec![chest];
+        assert_kept("enchantment", prepared, "enchantment gone:swift").await;
+    }
+
     #[tokio::test]
     async fn an_unknown_entity_riding_a_known_one() {
         let mut prepared = chunk(ChunkPos::new(5, 0), false);

@@ -36,6 +36,12 @@ crate = "steel-registry"
 module = "weld"
 source = "insert/steel_registry.rs"
 
+# Where saved items name something from a registry mods add to (step9g.md, "Names on items").
+[[insert]]
+crate = "steel-registry"
+module = "weld_names"
+source = "insert/steel_registry_names.rs"
+
 # Between building the vanilla registry and freezing it: mods register here, after every vanilla id.
 [[inject]]
 file = "steel-registry/src/registry/mod.rs"
@@ -431,6 +437,74 @@ file = "steel-registry/src/item_stack.rs"
 target = "ItemStack::from_borrowed_compound"
 at = "head"
 hook = "steel_registry::weld::note_item_compound"
+
+# The same for names inside an item's components, and on a placed banner.
+[[inject]]
+file = "steel-registry/src/data_components/registry/patch_persistence.rs"
+target = "DataComponentPatch::from_nbt_tag"
+at = "head"
+hook = "steel_registry::weld::note_component_names"
+
+[[inject]]
+file = "steel-registry/src/data_components/registry/patch_persistence.rs"
+target = "DataComponentMap::from_nbt_tag"
+at = "head"
+hook = "steel_registry::weld::note_component_names"
+
+[[inject]]
+file = "steel-registry/src/data_components/components/banner_patterns.rs"
+target = "BannerPatternLayers::from_nbt_tag"
+at = "head"
+hook = "steel_registry::weld::note_banner_names"
+
+# A renamed entry (`migrate_rename`) gets its old name as a second key in the registry's lookup, so everything that
+# reads names finds it. Enchantments on items keep the saved name itself: it's replaced once they're read.
+[[inject]]
+file = "steel-registry/src/data_components/components/enchantments.rs"
+target = "ItemEnchantments::from_nbt_tag"
+at = "tail"
+hook = "steel_registry::weld_names::enchantments_read"
+
+[[widen]]
+file = "steel-registry/src/attribute.rs"
+visibility = "crate"
+target = "AttributeRegistry::attributes_by_key"
+[[widen]]
+file = "steel-registry/src/banner_pattern.rs"
+visibility = "crate"
+target = "BannerPatternRegistry::banner_patterns_by_key"
+[[widen]]
+file = "steel-registry/src/damage_type.rs"
+visibility = "crate"
+target = "DamageTypeRegistry::damage_types_by_key"
+[[widen]]
+file = "steel-registry/src/mob_effect/mod.rs"
+visibility = "crate"
+target = "MobEffectRegistry::effects_by_key"
+[[widen]]
+file = "steel-registry/src/enchantment/mod.rs"
+visibility = "crate"
+target = "EnchantmentRegistry::enchantments_by_key"
+[[widen]]
+file = "steel-registry/src/potion.rs"
+visibility = "crate"
+target = "PotionRegistry::potions_by_key"
+[[widen]]
+file = "steel-registry/src/jukebox_song.rs"
+visibility = "crate"
+target = "JukeboxSongRegistry::jukebox_songs_by_key"
+[[widen]]
+file = "steel-registry/src/sound_event.rs"
+visibility = "crate"
+target = "SoundEventRegistry::sound_events_by_key"
+[[widen]]
+file = "steel-registry/src/trim_material.rs"
+visibility = "crate"
+target = "TrimMaterialRegistry::trim_materials_by_key"
+[[widen]]
+file = "steel-registry/src/trim_pattern.rs"
+visibility = "crate"
+target = "TrimPatternRegistry::trim_patterns_by_key"
 
 # The save tools (`weld steel world ...`, see src/world.rs): started with `--weld-world`, the program runs
 # the tool and exits before any config or world loads.
@@ -892,3 +966,40 @@ target = "Server::command_dispatcher"
 file = "steel-core/src/server/mod.rs"
 visibility = "crate"
 target = "Server::player_permission_states"
+
+# ---- Attributes (src/attributes.rs, step9g.md) ----
+
+# Every entity's attributes, the mods' too.
+[[inject]]
+file = "steel-core/src/entity/attribute.rs"
+target = "AttributeMap::new_for_entity"
+at = "head"
+hook = "for_entity"
+
+# What mods that are gone changed goes off a loaded entity.
+[[inject]]
+file = "steel-core/src/entity/attribute.rs"
+target = "AttributeMap::load_vanilla_nbt"
+at = "tail"
+hook = "attributes_loaded"
+
+# A player's lasting changes come back before their health is set, and after death.
+[[inject]]
+file = "steel-core/src/player/mod.rs"
+target = "Player::restore_effect_state"
+at = "tail"
+hook = "effects_restored"
+[[inject]]
+file = "steel-core/src/player/lifecycle/respawn_restore.rs"
+target = "Player::restore_respawn_state_from"
+at = "tail"
+hook = "respawn_restored"
+
+[[widen]]
+file = "steel-core/src/entity/attribute.rs"
+visibility = "crate"
+target = "AttributeMap::instances"
+[[widen]]
+file = "steel-core/src/entity/attribute.rs"
+visibility = "crate"
+target = "AttributeInstance::new"

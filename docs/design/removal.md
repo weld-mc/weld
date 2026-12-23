@@ -218,6 +218,8 @@ verification tell old damage from new (below).
   tested). A waterlogged removed block becomes air too (water would be an idea for later);
 - block entities at positions holding a removed block go (a modded chest's contents with it); positions come
   from the sections and the world's real `min_y`;
+- a block that is still there but stopped keeping things (`keeps` in the content list, step9f.md) stays, and its
+  `weld:block` entity goes with what's in it; the question says how many items that is;
 - block ticks for removed blocks, and POIs and postprocessing entries at removed positions, go;
 - the removed parts are always converted, even in a chunk that also names other unknown content (that content is
   left as it is and reported);
@@ -232,6 +234,8 @@ verification tell old damage from new (below).
   `weapon` (`arrow.rs:879`), a firework's `FireworksItem` (`firework_rocket.rs:427`), throwables', fireballs' and
   the eye of ender's `Item`, a component value such as `use_remainder` (round 3);
 - **goes whole** instead: an item entity (`minecraft:item`) or item display left without its item;
+- names of anything else a mod registered (attributes, sounds, and from 9g-4 on effects, enchantments and the like) go out
+  of kept stacks' components by the table in step9g.md, "Names on items"; also out of a placed banner's layers;
 - inside kept stacks, holder-set entries (`can_place_on`, `can_break`, `repairable`, `tool` rules,
   `pot_decorations`) naming a removed block or item go; a holder set left empty is dropped with its rule (an
   empty `can_break` would mean "breaks nothing", the closest to the removed meaning). As built (7f-2): a pot's
