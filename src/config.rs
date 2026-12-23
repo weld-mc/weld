@@ -41,6 +41,26 @@ pub struct Server {
     /// Default: the work copy's name plus `-check`.
     #[serde(default)]
     pub check_work: Option<PathBuf>,
+    /// Constants whose list of ids gets an address of its own (see `own_address`).
+    #[serde(default)]
+    pub own_address: Vec<OwnAddress>,
+}
+
+/// The `const`s of one type in one file, each a tuple with a list of ids in it.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct OwnAddress {
+    /// Server source file, relative to the server root.
+    pub file: String,
+    /// The type the constants are declared with, as written (`Tag`).
+    #[serde(rename = "type")]
+    pub ty: String,
+    /// Which part of the tuple is the list (0 = first).
+    pub element: usize,
+    /// The type of the list's items (`u16`).
+    pub item: String,
+    /// How many such constants there are (else the weave fails, so server changes are noticed).
+    pub count: usize,
 }
 
 impl Server {
@@ -154,6 +174,10 @@ pub struct Injection {
     /// For `head` and `before` in an async function: the hook is async too, and is awaited.
     #[serde(default, rename = "async")]
     pub is_async: bool,
+    /// For a target that is a `const fn`: the hook is a `const fn` too. Not for `tail` and `wrap`, which need a
+    /// closure.
+    #[serde(default, rename = "const")]
+    pub is_const: bool,
     /// For `before` and `after`: the hook also gets `&` to each of the enclosing function's arguments, as they
     /// are at the call (an argument moved earlier in the body is a build error there).
     #[serde(default)]

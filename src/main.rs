@@ -20,6 +20,7 @@ mod delegate;
 mod edit;
 mod generate;
 mod inject;
+mod own_address;
 mod package;
 mod sync;
 mod types;

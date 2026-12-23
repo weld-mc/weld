@@ -133,8 +133,16 @@ fn collect_fns<'a>(
 /// The edits for one injection into one function.
 pub fn edits(text: &str, ast: &syn::File, h: &Hook) -> Result<Vec<Edit>> {
     let f = find_fn(ast, &h.inj.target)?;
-    if f.sig.constness.is_some() {
-        bail!("`{}` is a `const fn`, which can't call a mod's hook", h.inj.target);
+    match (f.sig.constness.is_some(), h.inj.is_const) {
+        (true, false) => bail!(
+            "`{}` is a `const fn`, which can only call a hook that is one too (make the hook a `const fn` and add `const = true`)",
+            h.inj.target
+        ),
+        (false, true) => bail!("`const = true` needs a target that is a `const fn`, and `{}` isn't", h.inj.target),
+        (true, true) if matches!(h.inj.at, At::Tail | At::Wrap) => {
+            bail!("`{}` needs a closure, which a `const fn` like `{}` can't call", h.inj.at.name(), h.inj.target)
+        }
+        _ => {}
     }
     if h.inj.is_async {
         if !matches!(h.inj.at, At::Head | At::Before) {
@@ -702,6 +710,56 @@ impl Id { fn shared(self: &Arc<Self>, n: i32) -> bool { n > 0 } }
         assert!(err.contains("needs a `call`"), "{err}");
         let err = weave(&base("before", "call = \"max\"\ncall_args = true").replace("Food::tick", "Id::chain")).unwrap_err().to_string();
         assert!(err.contains("receiver of this call `max`"), "{err}");
+    }
+
+    /// Every kind of hook a `const fn` can have, woven and given to the compiler: only it knows what is allowed there.
+    #[test]
+    fn hooks_in_const_fns_compile() {
+        let source = "pub struct Id(pub u16);
+impl Id {
+    pub const fn get(&self, id: u16) -> u16 { let n = self.0 + 7; twice(n + id) }
+    pub fn plain(&self) -> u16 { self.0 }
+}
+const fn twice(n: u16) -> u16 { n * 2 }
+";
+        let weave = |target: &str, at: &str, extra: &str| -> Result<String> {
+            let inj: Injection =
+                toml::from_str(&format!("file = \"f.rs\"\ntarget = \"{target}\"\nat = \"{at}\"\nhook = \"h\"\n{extra}")).unwrap();
+            let hook = Hook { inj: &inj, path: "hook".into(), helpers: String::new(), rank: 0, owner: "test".into() };
+            crate::edit::apply(source, edits(source, &syn::parse_file(source).unwrap(), &hook)?)
+        };
+        let twice = "const = true\ncall = \"twice\"\n";
+        // The hook, and what `Id(1).get(2)` (20 without a hook) becomes, worked out by the compiler.
+        let cases = [
+            ("head", "const = true\n", "(_: &Id, id: &mut u16) -> Option<u16> { *id += 1; if *id > 9 { Some(0) } else { None } }", 22),
+            ("replace", "const = true\n", "(_: &Id, id: u16) -> u16 { id }", 2),
+            ("before", twice, "(id: &Id) -> Option<u16> { Some(id.0) }", 1),
+            ("after", twice, "(_: &Id, v: &mut u16) { *v += 1 }", 21),
+            ("arg", "const = true\ncall = \"twice\"\narg = 0\n", "(n: u16) -> u16 { n + 1 }", 22),
+            ("read", "const = true\nfield = \"0\"\ncount = 1\n", "(n: u16) -> u16 { n + 1 }", 22),
+            ("constant", "const = true\nvalue = \"7\"\n", "(n: u16) -> u16 { n + 1 }", 22),
+        ];
+        let mut code = String::new();
+        for (at, extra, hook, want) in cases {
+            let woven = weave("Id::get", at, extra).unwrap();
+            code += &format!("pub mod {at} {{ {woven} const fn hook{hook}\nconst _: () = assert!(Id(1).get(2) == {want}); }}\n");
+        }
+        let dir = std::env::temp_dir().join(format!("weld-const-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("lib.rs"), &code).unwrap();
+        let out = std::process::Command::new("rustc")
+            .args(["--edition=2024", "--crate-type=lib", "--emit=metadata", "lib.rs"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}\n{code}", String::from_utf8_lossy(&out.stderr));
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let refused = |target: &str, at: &str, extra: &str| weave(target, at, extra).unwrap_err().to_string();
+        assert!(refused("Id::get", "head", "").contains("add `const = true`"));
+        assert!(refused("Id::plain", "head", "const = true\n").contains("`Id::plain` isn't"));
+        assert!(refused("Id::get", "tail", "const = true\n").contains("needs a closure"));
+        assert!(refused("Id::get", "wrap", twice).contains("needs a closure"));
     }
 
     #[test]

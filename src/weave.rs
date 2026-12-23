@@ -162,6 +162,13 @@ pub fn weave(upstream: &Path, server: &Server, mods: &[Mod]) -> Result<Woven> {
         edits.entry(file).or_default().push(Edit::open(open, call, 0, "Weld's loader"));
     }
 
+    for own in &server.own_address {
+        let file = norm(&own.file);
+        let (text, ast) = sources.get(&file)?;
+        let new = crate::own_address::edits(text, ast, own).with_context(|| format!("own_address in {file} (weld.toml)"))?;
+        edits.entry(file).or_default().extend(new);
+    }
+
     check_replace_conflicts(mods)?;
     let mut packages = Packages { root: upstream, found: HashMap::new() };
     let mut added = BTreeMap::new();

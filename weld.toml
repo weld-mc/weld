@@ -2,6 +2,9 @@
 
 [servers.pumpkin]
 upstream = "upstream"                       # untouched checkout of Pumpkin-MC/Pumpkin
+# The newest commit on 2026-12-23 (Minecraft 26.4.1). Weld stays on it: no regular moves (docs/design/pumpkin.md).
+repo = "https://github.com/Pumpkin-MC/Pumpkin.git"
+rev = "782b55bc5813ab2e30797ae3ea71eb0d5b3b8e1c"
 work = "pumpkin-work"                               # patched copy that gets built
 core_crate = "crates/pumpkin-core"          # the mods' code is compiled into this crate
 core_name = "pumpkin_core"
@@ -9,6 +12,14 @@ log = "tracing"                             # logging crate the core uses: "trac
 # Where the loader runs the mods' init(): the start of this function.
 entry_file = "crates/pumpkin-core/src/lib.rs"
 entry_target = "PumpkinServer::init_plugins"
+# Pumpkin's tags are bare lists that don't say which tag they are. With an address of its own, each one can be
+# recognised, and answer for modded blocks and items too.
+[[servers.pumpkin.own_address]]
+file = "crates/pumpkin-data/src/generated/tag.rs"
+type = "Tag"
+element = 1
+item = "u16"
+count = 1440
 
 [servers.steel]
 upstream = "steel-upstream"                 # untouched checkout of Steel-Foundation/SteelMC
