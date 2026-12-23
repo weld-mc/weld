@@ -96,7 +96,7 @@ pub use hooks::{next_tick, player_joined};
 /// The drops' hooks (see `loot`).
 pub use loot::{destroy_block_ended, drop_block_loot, requires_correct_tool, tool_judged, unless_wrong_tool};
 pub use hooks::{flush_random_ticks, no_container_inside_a_mod, no_inventory_inside_a_mod};
-pub use kept::{block_entity_factory, hide_from_clients, flush_block_ticks, make_missing_entities};
+pub use kept::{block_entity_factory, dont_empty, hide_from_clients, flush_block_ticks, make_missing_entities};
 pub use changes::{changed_defaults, wrap_changed_behavior};
 pub use loot_event::loot_generated;
 pub use menus::{forget_player, mark_with_client, menu_removed};
@@ -183,6 +183,8 @@ pub struct ClientBlock {
     /// Whether pistons can't move it (format 9): a block that keeps something, as vanilla's with a block entity. The
     /// client works piston moves out by itself.
     pub immovable: bool,
+    /// Whether its item holds what was in it (format 10): it can't go inside another such block, or a bundle.
+    pub holds_items: bool,
 }
 
 /// A modded item's name, as vanilla's: its translation key (`item.<mod>.<name>`, or `block.` for a block's
@@ -324,6 +326,7 @@ impl Registered {
             !self.code.is_empty(),
             self.client.iter().any(|e| e.block.is_some_and(|b| b.used)),
             self.client.iter().any(|e| e.block.is_some_and(|b| b.immovable)),
+            self.client.iter().any(|e| e.block.is_some_and(|b| b.holds_items)) || self.menus.iter().any(|m| !m.layout.groups.is_empty()),
         )
     }
 
@@ -920,6 +923,20 @@ impl BlockBuilder<'_, '_> {
         self
     }
 
+    /// `count` slots at once, "items.0" and on; the hooks' calls also take them all by their one name. `accepts` and
+    /// the like after it are for all of them.
+    pub fn slots(mut self, name: &str, count: u32) -> Self {
+        self.keeps.slots(name, count);
+        self
+    }
+
+    /// Its item keeps what's in it, as a shulker box: broken, it drops as one item with its slots, numbers and signal,
+    /// and placed again it has them back. Shulker boxes and other such blocks can't go in it, nor it in them.
+    pub fn keeps_items_when_broken(mut self) -> Self {
+        self.keeps.holds = true;
+        self
+    }
+
     /// The last `slot` takes only this item from players and other blocks.
     pub fn accepts(mut self, item: &str) -> Self {
         self.keeps.rule("accepts", item, menus::Accepts::Item);
@@ -1204,11 +1221,12 @@ impl BlockBuilder<'_, '_> {
                 requires_tool: block.config.requires_correct_tool_for_drops,
                 used: self.hooks.used.is_some() || keeps.as_ref().is_some_and(|(_, menu)| menu.is_some()),
                 immovable: keeps.is_some(),
+                holds_items: keeps.as_ref().is_some_and(|(layout, _)| layout.holds),
             }),
             light: self.light,
             components: Vec::new(),
         });
-        let hooks = hooks::BlockHooks { owner: hooks::ModRef::of(reg.owner), on: self.hooks, keeps: keeps.is_some() };
+        let hooks = hooks::BlockHooks { owner: hooks::ModRef::of(reg.owner), on: self.hooks, keeps: keeps.is_some(), holds: keeps.as_ref().is_some_and(|(layout, _)| layout.holds) };
         if let Some((layout, menu)) = keeps {
             let name = translated_name("block", &block.key, &display);
             reg.out.kept.insert(block.id(), kept::KeptBlock::new(block.key.clone(), layout, menu, name, hooks.owner, hooks.on.block_tick.clone()));

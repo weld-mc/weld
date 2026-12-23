@@ -22,6 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use steel_registry::blocks::BlockRef;
 use steel_registry::item_stack::ItemStack;
+use steel_registry::items::ItemRef;
 use steel_utils::types::UpdateFlags;
 use steel_utils::{BlockPos, BlockStateId};
 
@@ -37,6 +38,9 @@ pub(crate) enum Change {
     Block { pos: BlockPos, state: BlockStateId },
     Tick { pos: BlockPos, block: BlockRef, delay: i32 },
     Drop { pos: BlockPos, stacks: Vec<ItemStack> },
+    /// Items, or part of a number, from one block to another (`kept::moving`).
+    Items { from: BlockPos, to: BlockPos, item: Option<ItemRef>, n: i32 },
+    Number { from: BlockPos, to: BlockPos, name: String, n: i32 },
     /// A saved data change (api.md 9c): `Some` sets, `None` removes.
     Data { slot: super::saved::Slot, key: &'static str, value: Option<Vec<u8>> },
 }
@@ -165,6 +169,8 @@ impl Writes {
                         w.world.pop_resource(pos, stack);
                     }
                 }
+                Change::Items { from, to, item, n } => super::kept::moving::items(&w.world, from, to, item, n, w.by),
+                Change::Number { from, to, name, n } => super::kept::moving::amount(&w.world, from, to, &name, n),
                 Change::Data { slot, key, value } => super::saved::apply(Some(&w.world), slot, key, value),
             }
             APPLYING_FOR.set(outer);

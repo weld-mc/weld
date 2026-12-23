@@ -8,6 +8,7 @@
 //! - `use_without_item`, `new_block_entity`: the screen and the block entity of a block that keeps something (`kept`);
 //! - `get_block_entity_ticker`, `has_analog_output_signal`, `get_analog_output_signal`, `affect_neighbors_after_removal`:
 //!   its `on_block_tick` and what comparators read from it;
+//! - `fits_inside_container_items`: not one whose item holds what was in it;
 //! - `spawn_after_break`: no experience after the wrong tool, as vanilla;
 //! - `on_place`, `handle_neighbor_changed`, `tick`, `random_tick`: the base's, then the reacting hook if any
 //!   (`on_placed`, `on_neighbor_changed`, `on_scheduled_tick`, `on_random_tick`), and its world changes.
@@ -20,6 +21,7 @@ use std::sync::{Arc, Weak};
 use steel_registry::block_entity_type::BlockEntityTypeRef;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::items::item::BlockHitResult;
+use steel_registry::REGISTRY;
 use steel_utils::types::InteractionHand;
 use steel_registry::blocks::BlockRef;
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
@@ -57,8 +59,18 @@ impl ModBlockBehavior {
         if self.changed_vanilla { self.base.type_name() } else { std::any::type_name::<Self>() }
     }
 
-    /// `on_drops`, or the declared drops (nothing if none were declared).
+    /// `on_drops`, or the declared drops (nothing if none were declared); without the block's own item when that leaves
+    /// with what was in the block.
     pub fn get_drops(&self, state: BlockStateId, context: &BlockLootContext<'_>) -> Option<Vec<ItemStack>> {
+        let mut drops = self.decided_drops(state, context)?;
+        if self.hooks.holds && super::kept::leaves_as_item(context.world(), context.pos(), context.block_entity()) {
+            let own = REGISTRY.items.by_block(state.get_block());
+            drops.retain(|s| s.item.key != own.key);
+        }
+        Some(drops)
+    }
+
+    fn decided_drops(&self, state: BlockStateId, context: &BlockLootContext<'_>) -> Option<Vec<ItemStack>> {
         if self.hooks.on.drops.is_some() {
             let tool = context.tool().cloned().unwrap_or_else(ItemStack::empty);
             let decided = self.hooks.drops(state, context.world(), context.pos(), tool, context.explosion_radius());
@@ -136,6 +148,11 @@ impl ModBlockBehavior {
             return super::kept::ticker(state, block_entity_type);
         }
         self.base.get_block_entity_ticker(world, state, block_entity_type)
+    }
+
+    /// Not a block whose item holds what was in it, as a shulker box.
+    pub fn fits_inside_container_items(&self) -> bool {
+        !self.hooks.holds && self.base.fits_inside_container_items()
     }
 
     /// Comparators read every block that keeps something.

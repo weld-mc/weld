@@ -959,6 +959,13 @@ pub mod menus {
             self.inner.slot(name, x, y);
             self
         }
+        /// A grid of slots, `columns` by `rows`, its first item drawn at `x`, `y`: `.slots("items", 8, 18, 9, 3)` is a
+        /// chest's. `accepts` and `take_only` after it, shift-clicks and the hooks' calls take the grid by its name, as
+        /// one; a single slot of it is "items.0" to "items.26" in hooks.
+        pub fn slots(self, name: &str, x: i32, y: i32, columns: i32, rows: i32) -> Self {
+            self.inner.slots(name, x, y, columns, rows);
+            self
+        }
         /// The last slot takes only this item.
         pub fn accepts(self, item: &str) -> Self {
             self.inner.accepts(item);
@@ -1133,6 +1140,31 @@ pub mod menus {
         /// when `from` has fewer than `n` or `to` has no room for `m`.
         pub fn convert(&self, from: &str, n: i32, to: &str, item: &str, m: i32) -> bool {
             self.0.convert(from, n, to, item, m)
+        }
+        /// The names of a grid's slots, "items.0" and on. The other calls take the grid's own name too, for all its slots.
+        #[must_use]
+        pub fn slots(&self, group: &str) -> Vec<String> {
+            self.0.slots(group)
+        }
+        /// What the item in a slot becomes in a furnace, by the server's recipes (mods' and data packs' too): `how` is
+        /// "smelting", "blasting", "smoking" or "campfire_cooking".
+        #[must_use]
+        pub fn cooked(&self, how: &str, slot: &str) -> Option<super::hooks::Cooked> {
+            self.0.cooked(how, slot)
+        }
+        /// How long the item in a slot burns as fuel, in ticks; 0 when it's none.
+        #[must_use]
+        pub fn fuel_ticks(&self, slot: &str) -> i32 {
+            self.0.fuel_ticks(slot)
+        }
+        /// Moves up to `n` of the items in the player's main hand into a slot, as they are (enchantments and all), as far as
+        /// the slot accepts them; returns how many moved. In creative mode the hand keeps them.
+        pub fn put_held(&self, slot: &str, n: i32) -> i32 {
+            self.0.put_held(slot, n)
+        }
+        /// Moves up to `n` items from a slot to the player, as they are, as far as they fit; returns how many moved.
+        pub fn give(&self, slot: &str, n: i32) -> i32 {
+            self.0.give(slot, n)
         }
         /// A progress bar's value.
         #[must_use]
@@ -2545,6 +2577,23 @@ pub mod hooks {
             let list: Vec<(String, i32)> = items.into_iter().map(|(k, n)| (k.to_owned(), n)).collect();
             self.0.drop_items(host_pos(at), &list);
         }
+        /// Moves up to `n` items from the block at `from` to the one at `to`, as a hopper would: vanilla's containers and
+        /// mods', each by its own rules for what goes in and out. Only `item`, or anything for `None`:
+        /// `world.move_items(chest, ctx.pos(), "minecraft:coal", 1)`. Nothing moves where there's no container.
+        pub fn move_items<'s>(&self, from: Pos, to: Pos, item: impl Into<Option<&'s str>>, n: i32) {
+            self.0.move_items(host_pos(from), host_pos(to), item.into(), n);
+        }
+        /// The number `name` of the block at `pos` (its own `.number` or progress bar), any mod's; `None` when it keeps
+        /// none of that name.
+        #[must_use]
+        pub fn number(&self, at: Pos, name: &str) -> Option<i32> {
+            self.0.number(host_pos(at), name)
+        }
+        /// Moves up to `n` of the number `name` (energy, a fluid) from one block to another, both keeping a number of that
+        /// name: as much as the first has and the other's max allows.
+        pub fn move_number(&self, from: Pos, to: Pos, name: &str, n: i32) {
+            self.0.move_number(host_pos(from), host_pos(to), name, n);
+        }
     }
 
     pub(crate) const fn pos(p: host::Pos) -> Pos {
@@ -2553,6 +2602,9 @@ pub mod hooks {
     pub(crate) const fn host_pos(p: Pos) -> host::Pos {
         host::Pos { x: p.x, y: p.y, z: p.z }
     }
+
+    /// What an item becomes in a furnace (`ctx.cooked`): the item, how many, and in how many ticks.
+    pub use host::Cooked;
 
     /// The slots and numbers a block keeps, by name (`ctx.kept()`; a screen's `MenuContext` has the same calls). A name it
     /// doesn't have fails the hook.
@@ -2614,6 +2666,27 @@ pub mod hooks {
         pub fn set_signal(&self, signal: Option<i32>) {
             self.0.set_signal(signal);
         }
+        /// Sends `data` on `channel` to the mod's client part of every player who has the block's screen open, when the
+        /// hook is done.
+        pub fn send_to_viewers(&self, channel: &str, data: &[u8]) {
+            self.0.send_to_viewers(channel, data);
+        }
+        /// The names of a grid's slots, "items.0" and on. The other calls take the grid's own name too, for all its slots.
+        #[must_use]
+        pub fn slots(&self, group: &str) -> Vec<String> {
+            self.0.slots(group)
+        }
+        /// What the item in a slot becomes in a furnace, by the server's recipes (mods' and data packs' too): `how` is
+        /// "smelting", "blasting", "smoking" or "campfire_cooking".
+        #[must_use]
+        pub fn cooked(&self, how: &str, slot: &str) -> Option<Cooked> {
+            self.0.cooked(how, slot)
+        }
+        /// How long the item in a slot burns as fuel, in ticks; 0 when it's none.
+        #[must_use]
+        pub fn fuel_ticks(&self, slot: &str) -> i32 {
+            self.0.fuel_ticks(slot)
+        }
     }
 
     /// What `on_block_tick` gets: the block's slots and numbers (the calls of `ctx.kept()`, straight on the context), and
@@ -2661,6 +2734,15 @@ pub mod hooks {
         #[must_use]
         pub fn kept(&self) -> Option<Kept> {
             self.0.kept().map(Kept)
+        }
+        /// Moves up to `n` of the items in the player's hand used into a slot, as they are (enchantments and all), as far as
+        /// the slot accepts them; returns how many moved. In creative mode the hand keeps them.
+        pub fn put_held(&self, slot: &str, n: i32) -> i32 {
+            self.0.put_held(slot, n)
+        }
+        /// Moves up to `n` items from a slot to the player, as they are, as far as they fit; returns how many moved.
+        pub fn give(&self, slot: &str, n: i32) -> i32 {
+            self.0.give(slot, n)
         }
         /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
         /// dropped for a player whose game doesn't run it (`has_client_code`).
@@ -3350,6 +3432,18 @@ impl BlockBuilder {
     /// The last `slot` takes nothing from players and other blocks (an output).
     pub fn take_only(self) -> Self {
         self.inner.take_only();
+        self
+    }
+    /// `count` slots at once, "items.0" and on; the hooks' calls also take them all by their one name. `accepts` and
+    /// the like after it are for all of them.
+    pub fn slots(self, name: &str, count: u32) -> Self {
+        self.inner.slots(name, count);
+        self
+    }
+    /// Its item keeps what's in it, as a shulker box: broken, it drops as one item with its slots, numbers and signal,
+    /// and placed again it has them back. Shulker boxes and other such blocks can't go in it, nor it in them.
+    pub fn keeps_items_when_broken(self) -> Self {
+        self.inner.keeps_items_when_broken();
         self
     }
     /// A number the block keeps, 0 to `max`, for the mod's hooks (`ctx.kept()`).

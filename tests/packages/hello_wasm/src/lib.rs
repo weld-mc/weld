@@ -192,6 +192,49 @@ pub fn register(reg: &mut Registrar) {
     let _ = reg.block("broken").copy_of("minecraft:stone").drops(Loot::nothing()).slot("in").on_block_tick(|ctx| {
         ctx.set_data("nothing", 1);
     }).register();
+    // Step 9f-4: the same as Weld's own `crate` and `depot`.
+    let grid = reg
+        .menu("crate")
+        .slots("items", 8, 18, 9, 3)
+        .player_inventory(8, 84)
+        .shift_click("items", "player", Fill::Backward)
+        .shift_click("player", "items", Fill::Forward)
+        .button("stash", 60, 2, 40, 14)
+        .on_button(|ctx, _| {
+            ctx.put_held("items", 64);
+        })
+        .register();
+    let kept = reg.block("crate").copy_of("minecraft:stone").drops(Loot::itself()).keeps(grid).number("charge", 100).keeps_items_when_broken().register();
+    reg.block_item(kept);
+    let _ = reg
+        .block("depot")
+        .copy_of("minecraft:stone")
+        .drops(Loot::nothing())
+        .slots("items", 4)
+        .slot("out")
+        .take_only()
+        .slot("coal")
+        .accepts("minecraft:coal")
+        .number("heat", 10_000)
+        .number("power", 100)
+        .on_used(|ctx| {
+            let kept = ctx.kept().expect("it keeps something");
+            let moved = if ctx.held().is("minecraft:stick") { ctx.give("items", 10) } else { ctx.put_held("items", 5) };
+            let cooked = kept.cooked("smelting", "items").map_or(0, |c| c.ticks + c.count + c.item.len() as i32);
+            kept.set_data("heat", 1000 * moved + cooked + kept.fuel_ticks("items") + kept.slots("items").len() as i32);
+            kept.send_to_viewers("used", b"x");
+            Used::Handled
+        })
+        .on_block_tick(|ctx| {
+            let (world, at) = (ctx.world(), ctx.pos());
+            let above = Pos { y: at.y + 1, ..at };
+            if world.number(above, "power").is_some() {
+                world.move_items(above, at, None, 3);
+                world.move_number(above, at, "power", 5);
+            }
+            ctx.sleep_for(4);
+        })
+        .register();
 
     // Game events (step 7b). Glowstone and oak signs can't be broken (a kept sign keeps its text); a broken sea lantern leaves extra glowstone dust (an
     // after event changing the world); placing one is noted; joining gives a loaf of bread (it must stay in the

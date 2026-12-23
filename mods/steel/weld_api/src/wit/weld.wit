@@ -95,6 +95,12 @@ interface hooks {
         schedule-tick: func(pos: pos, delay: s32);
         /// Drops items (key, count) as a broken block does.
         drop-items: func(pos: pos, items: list<tuple<string, s32>>);
+        /// Moves up to `n` items (only `item`, or any) from one block to another, as a hopper would (0.1.18).
+        move-items: func(%from: pos, to: pos, item: option<string>, n: s32);
+        /// A number the block at `pos` keeps (0.1.18); none when it has none of that name.
+        number: func(pos: pos, name: string) -> option<s32>;
+        /// Moves up to `n` of a number both blocks keep, as far as there is and fits (0.1.18).
+        move-number: func(%from: pos, to: pos, name: string, n: s32);
         /// The world's saved value for a declared key (`declare-data`), as JSON bytes (0.1.15).
         data: func(key: string) -> option<list<u8>>;
         /// Sets (`some`) or removes (`none`) the world's value, applied with the hook's changes.
@@ -118,6 +124,13 @@ interface hooks {
     /// Whether a player, by id, has one of the mod's permissions (`declare-permission`'s name; 0.1.16), in the world
     /// they're in; none when nothing sets it (the mod's default holds). An undeclared one is refused.
     player-allowed: func(player-id: string, name: string) -> option<bool>;
+
+    /// What an item becomes in a furnace (0.1.18), and in how many ticks.
+    record cooked {
+        item: string,
+        count: s32,
+        ticks: s32,
+    }
 
     /// The slots and numbers a block keeps (0.1.18), by name, for one hook call: changes are put back when the hook
     /// returns, none of them when it fails. A name the block doesn't have fails the hook.
@@ -144,6 +157,14 @@ interface hooks {
         viewers: func() -> s32;
         /// What comparators read from now on, 0 to 15; none: how full it is.
         set-signal: func(signal: option<s32>);
+        /// A message to the mod's client part of everyone with its screen open, when the hook returns.
+        send-to-viewers: func(channel: string, data: list<u8>);
+        /// The names of a grid's slots (`slots`); the other calls take the grid's own name too, for all its slots.
+        slots: func(group: string) -> list<string>;
+        /// What the item in a slot becomes by the server's "smelting", "blasting", "smoking" or "campfire_cooking" recipes.
+        cooked: func(how: string, slot: string) -> option<cooked>;
+        /// How long the item in a slot burns, in ticks; 0 when it's no fuel.
+        fuel-ticks: func(slot: string) -> s32;
     }
 
     /// What `on-block-tick` gets (0.1.18): one of the mod's blocks, working.
@@ -182,6 +203,10 @@ interface hooks {
         has-client-code: func() -> bool;
         /// What the block keeps (0.1.18); none for a block that keeps nothing.
         kept: func() -> option<kept>;
+        /// Moves up to `n` of the held items into a slot that accepts them (0.1.18); returns how many moved.
+        put-held: func(slot: string, n: s32) -> s32;
+        /// Moves up to `n` items from a slot to the player, as far as they fit (0.1.18); returns how many moved.
+        give: func(slot: string, n: s32) -> s32;
     }
 
     /// A HUD element's new value (0.1.10): hidden, a bar's fill (0 to 1), a text, or an icon shown. The
@@ -243,6 +268,16 @@ interface hooks {
         /// Turns `n` of one slot into `m` of `item` in another, both or neither (0.1.18).
         convert: func(%from: string, n: s32, to: string, item: string, m: s32) -> bool;
         data: func(name: string) -> s32;
+        /// The names of a grid's slots (`slots`); the other calls take the grid's own name too, for all its slots.
+        slots: func(group: string) -> list<string>;
+        /// What the item in a slot becomes by the server's "smelting", "blasting", "smoking" or "campfire_cooking" recipes.
+        cooked: func(how: string, slot: string) -> option<cooked>;
+        /// How long the item in a slot burns, in ticks; 0 when it's no fuel.
+        fuel-ticks: func(slot: string) -> s32;
+        /// Moves up to `n` of the held items into a slot that accepts them (0.1.18); returns how many moved.
+        put-held: func(slot: string, n: s32) -> s32;
+        /// Moves up to `n` items from a slot to the player, as far as they fit (0.1.18); returns how many moved.
+        give: func(slot: string, n: s32) -> s32;
         /// Kept within 0 and the bar's max.
         set-data: func(name: string, value: s32);
         /// Sets one of the mod's HUD elements for the player (0.1.10; the number `register` gave).
@@ -633,6 +668,10 @@ interface registrar {
         accepts: func(item: string);
         accepts-tag: func(tag: string);
         take-only: func();
+        /// `count` such slots, `name`.0 and on, which hooks also call by the one name (0.1.18).
+        slots: func(name: string, count: u32);
+        /// Its item keeps what's in it, as a shulker box (0.1.18).
+        keeps-items-when-broken: func();
         /// A number the block keeps, 0 to `max` (0.1.18).
         number: func(name: string, max: s32);
         /// The block's own work, every tick while it's awake (0.1.18), run through `call-block-ticks`.
@@ -674,6 +713,8 @@ interface registrar {
         background: func(texture: string);
         title-at: func(x: s32, y: s32);
         slot: func(name: string, x: s32, y: s32);
+        /// A grid of slots, `name`.0 and on, which routes, `accepts` and hooks take as one (0.1.18).
+        slots: func(name: string, x: s32, y: s32, columns: s32, rows: s32);
         accepts: func(item: string);
         accepts-tag: func(tag: string);
         take-only: func();

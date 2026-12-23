@@ -14,6 +14,9 @@
 //!   no longer has stay in the block, unseen, and drop when it's broken.
 //! - **Working** (`.on_block_tick`): a ticker while the block isn't asleep (`ctx.sleep()`). What wakes it: another
 //!   change to a slot or number, a use, a neighbour's change, a screen opening or closing, the chunk loading again.
+//! - **`.keeps_items_when_broken()`**: a shulker box. The filled item leaves in one place, when the block entity goes
+//!   (`pre_remove_side_effects`), and the block's drops then leave the block's own item out (`leaves_as_item`).
+//! - The slot calls themselves are in `slots`, items and numbers between blocks in `moving`.
 //! - **Locks: containers first, then the mod, everything else after both are let go** (step9f.md, "Locks"). `Kept`
 //!   holds the locks while a hook runs; `Kept::finish` writes the numbers, lets go, and only then tells the block
 //!   entity what changed (it reaches comparators, so other blocks).
@@ -22,21 +25,29 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
 
+use simdnbt::FromNbtTag as _;
 use simdnbt::borrow::{BaseNbtCompound, NbtCompound as BorrowedCompound};
 use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
 use steel_protocol::packets::game::{CSystemChat, SoundSource};
 use steel_registry::block_entity_type::{BlockEntityType, BlockEntityTypeRef};
 use steel_registry::blocks::BlockRef;
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
+use steel_registry::blocks::properties::Direction;
+use steel_registry::data_components::vanilla_components::{CONTAINER, CUSTOM_DATA, CUSTOM_NAME, LOCK, MAX_STACK_SIZE};
+use steel_registry::data_components::{CustomData, DataComponentMap, DataComponentPatch, ItemContainerContents};
+use steel_registry::item_predicate::LockCode;
 use steel_registry::item_stack::ItemStack;
-use steel_registry::{REGISTRY, RegistryEntry as _, RegistryExt as _, TaggedRegistryExt as _, sound_events};
+use steel_registry::item_stack_template::ItemStackTemplate;
+use steel_registry::{REGISTRY, RegistryEntry as _, RegistryExt as _, sound_events, vanilla_items};
 use steel_utils::locks::SyncMutex;
 use steel_utils::{BlockPos, BlockStateId, ChunkPos, Downcast as _, DowncastType, DowncastTypeKey, Identifier, translations};
 use text_components::{Modifier as _, TextComponent};
+use uuid::Uuid;
 
 use crate::behavior::InteractionResult;
 use crate::block_entity::container_properties::ContainerProperties;
@@ -46,10 +57,15 @@ use crate::inventory::container::{Container, calculate_redstone_signal_from_cont
 use crate::inventory::lock::{ContainerId, ContainerLockGuard, ContainerRef};
 use crate::nameable::Nameable;
 use crate::player::Player;
+use crate::player::player_inventory::PlayerInventory;
 use crate::world::World;
 
-use super::hooks::{BlockTickHook, Held, Hook, Limits, ModRef, Pos, State, World as HookWorld};
-use super::menus::{Accepts, Layout, ModMenu, PLAYER, insert_into, move_between, valid_name};
+use super::hooks::{BlockTickHook, Hand, Held, Hook, Limits, ModRef, Pos, State, World as HookWorld};
+use super::menus::{Accepts, Layout, ModMenu, PLAYER, valid_name};
+use slots::{Cooked, Purse, same_stack};
+
+pub(crate) mod moving;
+pub(crate) mod slots;
 
 // ---- What a block (or a screen) has ----
 
@@ -75,6 +91,12 @@ pub(crate) struct KeptLayout {
     number: &'static str,
     pub slots: Vec<KeptSlot>,
     pub numbers: Vec<KeptNumber>,
+    /// The grids, each a name for a range of slots.
+    groups: Vec<(String, Range<usize>)>,
+    /// The block's item holds its items (`keeps_items_when_broken`), so shulker boxes and the like stay out (bug F13).
+    pub(crate) holds: bool,
+    /// The mod it belongs to.
+    owner: String,
 }
 
 impl KeptLayout {
@@ -84,18 +106,28 @@ impl KeptLayout {
             number: "progress",
             slots: layout.slots.iter().map(|s| KeptSlot { name: s.name.clone(), accepts: s.accepts.clone() }).collect(),
             numbers: layout.progress.iter().map(|p| KeptNumber { name: p.name.clone(), max: p.max }).collect(),
+            groups: layout.groups.iter().map(|g| (g.name.clone(), g.first..g.first + g.count)).collect(),
+            holds: false,
+            owner: layout.id.namespace.to_string(),
         }
     }
 
-    fn find_slot(&self, name: &str) -> Result<usize, String> {
-        self.slots.iter().position(|s| s.name == name).ok_or_else(|| format!("{} has no slot \"{name}\"", self.what))
+    /// A slot, or a grid's slots.
+    fn find_slot(&self, name: &str) -> Result<Range<usize>, String> {
+        let one = self.slots.iter().position(|s| s.name == name).map(|i| i..i + 1);
+        one.or_else(|| self.groups.iter().find(|(n, _)| n == name).map(|(_, at)| at.clone())).ok_or_else(|| format!("{} has no slot \"{name}\"", self.what))
     }
 
     fn find_number(&self, name: &str) -> Result<usize, String> {
         self.numbers.iter().position(|n| n.name == name).ok_or_else(|| format!("{} has no {} \"{name}\"", self.what, self.number))
     }
 
-    fn slot(&self, name: &str) -> usize {
+    /// The names of a grid's slots.
+    fn names(&self, group: &str) -> Result<Vec<String>, String> {
+        Ok(self.slots[self.find_slot(group)?].iter().map(|s| s.name.clone()).collect())
+    }
+
+    fn slot(&self, name: &str) -> Range<usize> {
         self.find_slot(name).unwrap_or_else(|e| panic!("{e}"))
     }
 
@@ -116,50 +148,73 @@ pub struct KeptBlock {
     tick: Option<Hook<BlockTickHook>>,
 }
 
+/// The most slots a block may have: what an item can hold (`keeps_items_when_broken`).
+const MAX_SLOTS: u32 = 256;
+
 /// What the block builder collected.
 #[derive(Debug, Default)]
 pub(crate) struct Keeps {
     menus: Vec<ModMenu>,
     slots: Vec<KeptSlot>,
     numbers: Vec<KeptNumber>,
-    /// Whether the last call was a `.slot` or a rule of one.
-    after_slot: bool,
+    groups: Vec<(String, Range<usize>)>,
+    /// How many slots the last `.slot` or `.slots` made, for the rules that follow it; 0 after another call.
+    last_slots: usize,
+    pub(crate) holds: bool,
     errors: Vec<String>,
 }
 
 impl Keeps {
     pub(crate) fn menu(&mut self, menu: ModMenu) {
         self.menus.push(menu);
-        self.after_slot = false;
+        self.last_slots = 0;
     }
     pub(crate) fn slot(&mut self, name: &str) {
         self.slots.push(KeptSlot { name: name.to_owned(), accepts: Accepts::Anything });
-        self.after_slot = true;
+        self.last_slots = 1;
+    }
+    pub(crate) fn slots(&mut self, name: &str, count: u32) {
+        let first = self.slots.len();
+        // Too many is reported by `plan`, without making them all.
+        self.slots.extend((0..count.min(MAX_SLOTS + 1)).map(|i| KeptSlot { name: format!("{name}.{i}"), accepts: Accepts::Anything }));
+        self.last_slots = self.slots.len() - first;
+        if count == 0 {
+            self.errors.push(format!("slots \"{name}\": a group has at least one slot"));
+        }
+        self.groups.push((name.to_owned(), first..self.slots.len()));
     }
     pub(crate) fn number(&mut self, name: &str, max: i32) {
         self.numbers.push(KeptNumber { name: name.to_owned(), max });
-        self.after_slot = false;
+        self.last_slots = 0;
     }
     /// The last slot's rule; `id` is the item or tag it names.
     pub(crate) fn rule(&mut self, call: &str, id: &str, rule: impl FnOnce(Identifier) -> Accepts) {
-        match (id.parse(), self.slots.last_mut().filter(|_| self.after_slot)) {
-            (Ok(id), Some(s)) => s.accepts = rule(id),
-            (Err(_), _) => self.errors.push(format!("{call}: \"{id}\" is not a valid id")),
-            (_, None) => self.errors.push(format!("{call} goes right after a slot")),
+        match id.parse() {
+            Ok(_) if self.last_slots == 0 => self.errors.push(format!("{call} goes right after a slot")),
+            Ok(id) => {
+                let accepts = rule(id);
+                for s in self.slots.iter_mut().rev().take(self.last_slots) {
+                    s.accepts = accepts.clone();
+                }
+            }
+            Err(_) => self.errors.push(format!("{call}: \"{id}\" is not a valid id")),
         }
     }
 
     /// The block's layout and its screen; `None` when it keeps nothing and has no `on_block_tick` (`ticks`: it needs a
     /// block entity either way), `Err` with every mistake.
     pub(crate) fn plan(mut self, reg: &mut super::Registrar<'_>, key: &Identifier, ticks: bool) -> Result<Option<(KeptLayout, Option<usize>)>, Vec<String>> {
-        if !ticks && self.menus.is_empty() && self.slots.is_empty() && self.numbers.is_empty() {
+        if !ticks && !self.holds && self.menus.is_empty() && self.slots.is_empty() && self.numbers.is_empty() {
             return if self.errors.is_empty() { Ok(None) } else { Err(self.errors) };
         }
         let mut problems = std::mem::take(&mut self.errors);
+        if self.holds && self.menus.is_empty() && self.slots.is_empty() && self.numbers.is_empty() {
+            problems.push("keeps_items_when_broken needs something it keeps (`keeps`, `slot` or `number`)".to_owned());
+        }
         if self.menus.len() > 1 {
             problems.push("keeps more than one screen (a block has one)".to_owned());
         }
-        let mut layout = KeptLayout { what: format!("block {key}"), number: "number", slots: Vec::new(), numbers: Vec::new() };
+        let mut layout = KeptLayout { what: format!("block {key}"), number: "number", slots: Vec::new(), numbers: Vec::new(), groups: Vec::new(), holds: self.holds, owner: reg.owner().to_owned() };
         // A screen that failed to register has reported that itself.
         let menu = self.menus.first().and_then(|m| m.0);
         if let Some(def) = menu.map(|i| Arc::clone(&reg.out.menus[i])) {
@@ -172,9 +227,13 @@ impl Keeps {
             }
             layout.slots.clone_from(&def.kept.slots);
             layout.numbers.clone_from(&def.kept.numbers);
+            layout.groups.clone_from(&def.kept.groups);
         }
-        let mut names: HashSet<String> = layout.slots.iter().map(|s| &s.name).chain(layout.numbers.iter().map(|n| &n.name)).cloned().collect();
-        for name in self.slots.iter().map(|s| &s.name).chain(self.numbers.iter().map(|n| &n.name)) {
+        let mut names: HashSet<String> =
+            layout.slots.iter().map(|s| &s.name).chain(layout.numbers.iter().map(|n| &n.name)).chain(layout.groups.iter().map(|(n, _)| n)).cloned().collect();
+        // A group's own slots are named after it.
+        let loose = self.slots.iter().enumerate().filter(|(i, _)| !self.groups.iter().any(|(_, at)| at.contains(i))).map(|(_, s)| &s.name);
+        for name in loose.chain(self.groups.iter().map(|(n, _)| n)).chain(self.numbers.iter().map(|n| &n.name)) {
             if name == PLAYER || !valid_name(name) {
                 problems.push(format!("\"{name}\" is not a valid name (a-z, 0-9, _; not \"{PLAYER}\")"));
             } else if !names.insert(name.clone()) {
@@ -196,6 +255,11 @@ impl Keeps {
         for n in self.numbers.iter().filter(|n| n.max < 1) {
             problems.push(format!("number \"{}\": its max {} is not 1 or more", n.name, n.max));
         }
+        if layout.slots.len() + self.slots.len() > MAX_SLOTS as usize {
+            problems.push(format!("has more than {MAX_SLOTS} slots (its screen's count too)"));
+        }
+        let first = layout.slots.len();
+        layout.groups.extend(self.groups.drain(..).map(|(n, at)| (n, at.start + first..at.end + first)));
         layout.slots.append(&mut self.slots);
         layout.numbers.append(&mut self.numbers);
         if problems.is_empty() { Ok(Some((layout, menu))) } else { Err(problems) }
@@ -278,10 +342,6 @@ impl KeptContainer {
     }
 }
 
-fn same_stack(a: &ItemStack, b: &ItemStack) -> bool {
-    a.count() == b.count() && ItemStack::is_same_item_same_components(a, b)
-}
-
 // SAFETY: this Weld-owned key uniquely identifies `KeptContainer` in the process.
 unsafe impl DowncastType for KeptContainer {
     const TYPE_KEY: DowncastTypeKey = DowncastTypeKey::new("weld:container/kept");
@@ -297,12 +357,12 @@ impl Container for KeptContainer {
     }
     fn set_changed(&mut self) {}
     fn can_place_item(&self, slot: usize, stack: &ItemStack) -> bool {
-        self.layout.slots.get(slot).is_some_and(|s| match &s.accepts {
-            Accepts::Anything => true,
-            Accepts::Nothing => false,
-            Accepts::Item(id) => stack.item.key == *id,
-            Accepts::Tag(tag) => REGISTRY.items.is_in_tag(stack.item, tag),
-        })
+        self.layout.slots.get(slot).is_some_and(|s| slots::accepts(&s.accepts, stack)) && (!self.layout.holds || slots::may_nest(stack))
+    }
+    /// Other blocks take from the outputs, or from every slot of a block without one.
+    fn can_take_item_through_face(&self, slot: usize, _stack: &ItemStack, _direction: Direction) -> bool {
+        let output = |s: &KeptSlot| s.accepts == Accepts::Nothing;
+        self.layout.slots.get(slot).is_some_and(output) || !self.layout.slots.iter().any(output)
     }
 }
 
@@ -325,27 +385,31 @@ pub(crate) struct KeptStore {
     wakes: AtomicU32,
     /// `KeptContainer::touched`, readable without its lock.
     touched: Arc<AtomicBool>,
-    /// The open screens over it (`Viewer`).
-    viewers: AtomicI32,
+    /// The players with a screen of it open, once per screen (`Viewer`).
+    viewers: SyncMutex<Vec<Uuid>>,
 }
 
 const AWAKE: u32 = 0;
 const ASLEEP: u32 = u32::MAX;
 
 /// An open screen of a block, counted while it lives.
-pub(crate) struct Viewer(Arc<KeptStore>);
+pub(crate) struct Viewer(Arc<KeptStore>, Uuid);
 
 impl Viewer {
-    pub(crate) fn new(store: &Arc<KeptStore>) -> Self {
-        store.viewers.fetch_add(1, Ordering::Relaxed);
+    pub(crate) fn new(store: &Arc<KeptStore>, player: Uuid) -> Self {
+        store.viewers.lock().push(player);
         store.wake();
-        Self(Arc::clone(store))
+        Self(Arc::clone(store), player)
     }
 }
 
 impl Drop for Viewer {
     fn drop(&mut self) {
-        self.0.viewers.fetch_sub(1, Ordering::Relaxed);
+        let mut viewers = self.0.viewers.lock();
+        if let Some(i) = viewers.iter().position(|p| *p == self.1) {
+            viewers.swap_remove(i);
+        }
+        drop(viewers);
         self.0.wake();
     }
 }
@@ -410,6 +474,10 @@ pub(crate) struct WeldBlockEntity {
     /// Kept in the save and dropped with the block. Locked only with the container locked first.
     leftovers: SyncMutex<Vec<Leftover>>,
     kept: &'static KeptBlock,
+    /// As `properties` has it, which doesn't tell.
+    lock: SyncMutex<LockCode>,
+    /// What was in it left with its item (`keeps_items_when_broken`): its drops leave that item out.
+    left: AtomicBool,
 }
 
 // SAFETY: this Weld-owned key uniquely identifies `WeldBlockEntity` in the process.
@@ -444,11 +512,50 @@ impl WeldBlockEntity {
             sleep: AtomicU32::new(AWAKE),
             wakes: AtomicU32::new(0),
             touched,
-            viewers: AtomicI32::new(0),
+            viewers: SyncMutex::new(Vec::new()),
         });
-        Self { store, properties: ContainerProperties::default(), leftovers: SyncMutex::new(Vec::new()), kept }
+        Self { store, properties: ContainerProperties::default(), leftovers: SyncMutex::new(Vec::new()), kept, lock: SyncMutex::new(LockCode::NO_LOCK), left: AtomicBool::new(false) }
+    }
+
+    /// Whether there's something in it that its item would hold.
+    fn is_filled(&self, items: &[ItemStack]) -> bool {
+        items.iter().any(|s| !s.is_empty()) || self.store.numbers.iter().any(|n| n.load(Ordering::Relaxed) > 0)
+    }
+
+    /// What its item holds of it: the items as a shulker box's (players see them in its tooltip), and in the custom data
+    /// each one's slot by name, the numbers and the signal.
+    fn contents(&self, items: &[ItemStack], components: &mut DataComponentMap) {
+        let held = items.iter().map(|s| if s.is_empty() { None } else { ItemStackTemplate::from_stack(s).ok() }).collect();
+        components.set(CONTAINER, Some(ItemContainerContents::new(held).expect("checked at registration: 256 slots at most")));
+        components.set(CUSTOM_NAME, self.properties.custom_name());
+        let lock = self.lock.lock().clone();
+        components.set(LOCK, (lock != LockCode::NO_LOCK).then_some(lock));
+        let layout = &self.store.layout;
+        let mut data = NbtCompound::new();
+        data.insert("slots", NbtTag::List(NbtList::String(layout.slots.iter().map(|s| s.name.as_str().into()).collect())));
+        self.save_numbers(&mut data);
+        let mut custom = NbtCompound::new();
+        custom.insert(HELD_KEY, data);
+        components.set(CUSTOM_DATA, CustomData::try_from_compound(custom));
+    }
+
+    fn save_numbers(&self, nbt: &mut NbtCompound) {
+        let mut numbers = NbtCompound::new();
+        for (number, value) in self.store.layout.numbers.iter().zip(self.store.numbers()).filter(|(_, v)| *v != 0) {
+            numbers.insert(number.name.as_str(), value);
+        }
+        if !numbers.is_empty() {
+            nbt.insert("numbers", numbers);
+        }
+        let signal = self.store.signal.load(Ordering::Relaxed);
+        if signal >= 0 {
+            nbt.insert("signal", signal);
+        }
     }
 }
+
+/// Under this key an item's custom data has what a block kept, beside its items.
+const HELD_KEY: &str = "weld:kept";
 
 impl Nameable for WeldBlockEntity {
     fn custom_name(&self) -> Option<TextComponent> {
@@ -467,6 +574,7 @@ impl BlockEntity for WeldBlockEntity {
     fn load_additional(&self, nbt: &BaseNbtCompound<'_>) {
         self.properties.load(nbt);
         let nbt: BorrowedCompound<'_, '_> = nbt.into();
+        *self.lock.lock() = nbt.get("lock").and_then(|tag| LockCode::from_nbt_tag(tag)).unwrap_or(LockCode::NO_LOCK);
         let layout = &self.store.layout;
         let mut container = self.store.items.lock();
         let mut leftovers = self.leftovers.lock();
@@ -514,24 +622,31 @@ impl BlockEntity for WeldBlockEntity {
         if !slots.is_empty() {
             nbt.insert("slots", NbtTag::List(NbtList::Compound(slots)));
         }
-        let mut numbers = NbtCompound::new();
-        for (number, value) in layout.numbers.iter().zip(self.store.numbers()).filter(|(_, v)| *v != 0) {
-            numbers.insert(number.name.as_str(), value);
-        }
-        if !numbers.is_empty() {
-            nbt.insert("numbers", numbers);
-        }
-        let signal = self.store.signal.load(Ordering::Relaxed);
-        if signal >= 0 {
-            nbt.insert("signal", signal);
-        }
+        self.save_numbers(nbt);
     }
 
-    /// The block goes: everything in it drops, as a chest's.
-    fn pre_remove_side_effects(&self, pos: BlockPos, _state: BlockStateId) {
+    /// The block goes: everything in it drops, as a chest's; or its item with everything in it, for one that keeps its
+    /// items. The one place where that item is made, whoever breaks the block (bug F18).
+    fn pre_remove_side_effects(&self, pos: BlockPos, state: BlockStateId) {
         let mut out = Vec::new();
         {
             let mut container = self.store.items.lock();
+            let item = REGISTRY.items.by_block(state.get_block());
+            if self.store.layout.holds && item.key != vanilla_items::AIR.key && self.is_filled(&container.items) {
+                let mut components = DataComponentMap::new();
+                self.contents(&container.items, &mut components);
+                let mut patch = DataComponentPatch::new();
+                for (key, value) in components.iter() {
+                    patch.set_raw(key.clone(), value.clone());
+                }
+                // Two filled ones don't stack, also when they hold the same.
+                patch.set(MAX_STACK_SIZE, 1);
+                out.push(ItemStack::with_count_and_patch(item, 1, patch));
+                self.left.store(true, Ordering::Release);
+                for s in container.items.iter_mut().filter(|s| ItemStackTemplate::from_stack(s).is_ok()) {
+                    *s = ItemStack::empty();
+                }
+            }
             out.extend(container.items.iter_mut().map(std::mem::take));
             out.extend(self.leftovers.lock().drain(..).map(|l| l.stack));
             for n in &*self.store.numbers {
@@ -546,6 +661,38 @@ impl BlockEntity for WeldBlockEntity {
 
     fn apply_implicit_components(&self, components: &mut ImplicitComponentGetter<'_>) {
         self.properties.apply_components(components);
+        *self.lock.lock() = components.get_or_default(LOCK, LockCode::NO_LOCK);
+        if !self.store.layout.holds {
+            return;
+        }
+        let (contents, custom) = (components.get_or_default(CONTAINER, ItemContainerContents::empty()), components.get(CUSTOM_DATA));
+        let _ = components.get(MAX_STACK_SIZE);
+        let data = custom.as_ref().and_then(|c| c.as_compound().compound(HELD_KEY));
+        // By name, where the item says (an item from a command doesn't): the mod may have reordered its slots since.
+        let names: Vec<String> = data.and_then(|d| d.list("slots")).and_then(|l| l.strings()).into_iter().flatten().map(|s| s.to_string()).collect();
+        let layout = &self.store.layout;
+        let mut container = self.store.items.lock();
+        let mut leftovers = self.leftovers.lock();
+        container.items.fill(ItemStack::empty());
+        leftovers.clear();
+        for (i, stack) in contents.items().iter().enumerate().filter_map(|(i, t)| Some((i, t.as_ref()?.create()))) {
+            let slot = names.get(i).map_or_else(|| layout.slots.get(i).map(|s| s.name.clone()).unwrap_or_default(), Clone::clone);
+            match layout.slots.iter().position(|s| s.name == slot) {
+                Some(at) if container.items[at].is_empty() => container.items[at] = stack,
+                _ => leftovers.push(Leftover { slot, at: 0, stack }),
+            }
+        }
+        let numbers = data.and_then(|d| d.compound("numbers"));
+        for (number, value) in layout.numbers.iter().zip(&*self.store.numbers) {
+            value.store(numbers.and_then(|c| c.int(&number.name)).unwrap_or(0).clamp(0, number.max), Ordering::Relaxed);
+        }
+        self.store.signal.store(data.and_then(|d| d.int("signal")).map_or(-1, |n| n.clamp(0, 15)), Ordering::Relaxed);
+        self.store.wake();
+    }
+
+    fn collect_implicit_components(&self, components: &mut DataComponentMap) {
+        let container = self.store.items.lock();
+        self.contents(&container.items, components);
     }
 
     fn container_ref(&self) -> Option<ContainerRef> {
@@ -554,6 +701,27 @@ impl BlockEntity for WeldBlockEntity {
 
     fn as_nameable(&self) -> Option<&dyn Nameable> {
         Some(self)
+    }
+}
+
+/// Whether the block's item leaves, or left, with what was in it (`keeps_items_when_broken`): its drops then don't have
+/// that item too. `handed` is the block entity SteelMC hands the drops; not everyone does, so else the world's.
+pub(crate) fn leaves_as_item(world: &World, pos: BlockPos, handed: Option<&dyn BlockEntity>) -> bool {
+    let leaves = |e: &dyn BlockEntity| {
+        e.downcast_ref::<WeldBlockEntity>().is_some_and(|e| e.left.load(Ordering::Acquire) || e.is_filled(&e.store.items.lock().items))
+    };
+    match handed {
+        Some(entity) => leaves(entity),
+        None => world.get_block_entity(pos).is_some_and(|e| leaves(&*e)),
+    }
+}
+
+/// Hook (`after` on `get_block_entity` in `destroy_block_with_limit`): SteelMC empties a container there itself, before the
+/// block goes. Not one whose item holds its items: that takes them along.
+pub fn dont_empty(_world: &Arc<World>, entity: &mut Option<SharedBlockEntity>) {
+    let holds = |e: &SharedBlockEntity| e.downcast_ref::<WeldBlockEntity>().is_some_and(|e| e.store.layout.holds);
+    if entity.as_ref().is_some_and(holds) {
+        *entity = None;
     }
 }
 
@@ -579,6 +747,10 @@ pub struct Kept {
     wakes: u32,
     /// Lent to the block's own `on_block_tick`: what that changes doesn't wake it.
     working: bool,
+    /// The player the hook is about, whose inventory is locked too: its container, which hand, and creative mode.
+    player: Option<(ContainerId, Hand, bool)>,
+    /// What it sends the viewers, once the locks are let go.
+    sends: RefCell<Vec<(String, Vec<u8>)>>,
 }
 
 impl Kept {
@@ -595,7 +767,47 @@ impl Kept {
         let signal = Cell::new(store.as_ref().map_or(-1, |s| s.signal.load(Ordering::Relaxed)));
         let wakes = store.as_ref().map_or(0, |s| s.wakes.load(Ordering::SeqCst));
         let (changed, sleep) = (Cell::new(false), Cell::new(None));
-        Some(Self { layout, store, storage, guard, numbers, signal, changed, sleep, wakes, working: false })
+        Some(Self { layout, store, storage, guard, numbers, signal, changed, sleep, wakes, working: false, player: None, sends: RefCell::default() })
+    }
+
+    /// For a hook about a player: `put_held` and `give` work on their inventory, which must be locked with it.
+    pub(crate) fn with_player(mut self, player: &Player, hand: Hand) -> Self {
+        self.player = Some((ContainerRef::from(&player.inventory).container_id(), hand, player.has_infinite_materials()));
+        self
+    }
+
+    fn purse(&self) -> Option<Purse> {
+        let (id, hand, creative) = self.player?;
+        Some(Purse::of(self.guard.borrow().get_typed::<PlayerInventory>(id)?, hand, creative))
+    }
+
+    fn put_purse_back(&self, purse: Purse) {
+        if let Some((id, ..)) = self.player
+            && let Some(inventory) = self.guard.borrow_mut().get_typed_mut::<PlayerInventory>(id)
+        {
+            purse.put_back(inventory);
+        }
+    }
+
+    /// `put_held` or `give`: `f` on the slots and the inventory.
+    fn trade(&self, f: impl FnOnce(&mut [ItemStack], &mut Purse) -> i32) -> i32 {
+        let mut purse = self.purse().expect("a hook about a player");
+        let moved = self.with(|c| f(c.items_mut(), &mut purse));
+        if moved > 0 {
+            self.put_purse_back(purse);
+            self.changed.set(true);
+        }
+        moved
+    }
+
+    pub(crate) fn put_held(&self, slot: &str, n: i32) -> i32 {
+        let to = self.layout.slot(slot);
+        self.trade(|slots, purse| self.layout.put_held(slots, to, purse, n))
+    }
+
+    pub(crate) fn give(&self, slot: &str, n: i32) -> i32 {
+        let from = self.layout.slot(slot);
+        self.trade(|slots, purse| self.layout.give(slots, from, purse, n))
     }
 
     /// Locks what the block at `pos` keeps (and the player's inventory, with one) for a hook of the block; `None`
@@ -645,40 +857,46 @@ impl Kept {
         } else if !self.working && (changed || moved) {
             store.wake();
         }
-        Some(News { store, changed, moved })
+        Some(News { store, changed, moved, sends: self.sends.take() })
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut dyn Container) -> R) -> R {
         f(self.guard.borrow_mut().get_mut(self.storage).expect("locked for this call"))
     }
 
-    /// What's in a slot.
+    /// What's in a slot; of a grid (by its own name), its first stack.
     #[must_use]
     pub fn item(&self, slot: &str) -> Held {
-        let i = self.layout.slot(slot);
-        Held::new(self.with(|c| c.get_item(i).clone()))
+        let at = self.layout.slot(slot);
+        Held::new(self.with(|c| self.layout.item(c.items(), at)))
     }
 
-    /// How many items are in a slot.
+    /// How many items are in a slot, or in a whole grid. The other calls take a grid's name too, for all its slots.
     #[must_use]
     pub fn count(&self, slot: &str) -> i32 {
-        let i = self.layout.slot(slot);
-        self.with(|c| c.get_item(i).count())
+        let at = self.layout.slot(slot);
+        self.with(|c| self.layout.count(c.items(), at))
+    }
+
+    /// The names of a grid's slots, "items.0" and on.
+    #[must_use]
+    pub fn slots(&self, group: &str) -> Vec<String> {
+        self.layout.names(group).unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// Removes up to `n` items from a slot; returns how many were removed (they're gone).
     pub fn remove(&self, slot: &str, n: i32) -> i32 {
-        let i = self.layout.slot(slot);
-        let removed = self.with(|c| c.get_item_mut(i).split(n.max(0)).count());
+        let at = self.layout.slot(slot);
+        let removed = self.with(|c| self.layout.remove(c.items_mut(), at, n));
         self.changed.set(self.changed.get() || removed > 0);
         removed
     }
 
     /// Puts up to `n` of `item` in a slot (on what's there, if it's the same item); returns how many didn't
-    /// fit. The slot's `accepts` is for players, not for the mod.
+    /// fit. The slot's `accepts` is for players and other blocks, not for the mod.
     pub fn insert(&self, slot: &str, item: &str, n: i32) -> i32 {
-        let i = self.layout.slot(slot);
-        let left = self.with(|c| insert_into(c.get_item_mut(i), item, n)).unwrap_or_else(|e| panic!("{e}"));
+        let at = self.layout.slot(slot);
+        let left = self.with(|c| self.layout.insert(c.items_mut(), at, item, n)).unwrap_or_else(|e| panic!("{e}"));
         self.changed.set(self.changed.get() || left < n);
         left
     }
@@ -686,21 +904,31 @@ impl Kept {
     /// Moves `n` items from one slot to another, all or nothing: `false` (and nothing moved) when `from` has
     /// fewer or `to` has no room for them.
     pub fn move_items(&self, from: &str, to: &str, n: i32) -> bool {
-        let (a, b) = (self.layout.slot(from), self.layout.slot(to));
-        if a == b || n <= 0 {
-            return n == 0;
-        }
-        let moved = self.with(|c| {
-            let (mut source, mut target) = (c.get_item(a).clone(), c.get_item(b).clone());
-            let moved = move_between(&mut source, &mut target, n);
-            if moved {
-                c.set_item(a, source);
-                c.set_item(b, target);
-            }
-            moved
-        });
-        self.changed.set(self.changed.get() || moved);
+        let (from, to) = (self.layout.slot(from), self.layout.slot(to));
+        let moved = self.with(|c| self.layout.move_items(c.items_mut(), from, to, n));
+        self.changed.set(self.changed.get() || (moved && n > 0));
         moved
+    }
+
+    /// What the item in a slot becomes in a furnace, by the server's recipes (mods' and data packs' too): `how` is
+    /// "smelting", "blasting", "smoking" or "campfire_cooking".
+    #[must_use]
+    pub fn cooked(&self, how: &str, slot: &str) -> Option<Cooked> {
+        slots::cooked(how, &self.item(slot).stack).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// How long the item in a slot burns as fuel, in ticks; 0 when it's none.
+    #[must_use]
+    pub fn fuel_ticks(&self, slot: &str) -> i32 {
+        slots::fuel_ticks(&self.item(slot).stack)
+    }
+
+    /// Sends `data` on `channel` to the mod's client part of every player who has the block's screen open, when the hook
+    /// is done.
+    pub fn send_to_viewers(&self, channel: &str, data: &[u8]) {
+        if self.viewers() > 0 {
+            self.sends.borrow_mut().push((channel.to_owned(), data.to_vec()));
+        }
     }
 
     /// A number's value (a progress bar's, or one of `.number`).
@@ -718,19 +946,8 @@ impl Kept {
     /// Turns `n` items of one slot into `m` of `item` in another, both or neither: `false` (and nothing changed) when
     /// `from` has fewer than `n` or `to` has no room for `m`. The one call a machine needs per product.
     pub fn convert(&self, from: &str, n: i32, to: &str, item: &str, m: i32) -> bool {
-        let (a, b) = (self.layout.slot(from), self.layout.slot(to));
-        let done = self.with(|c| {
-            let (mut source, mut target) = (c.get_item(a).clone(), c.get_item(b).clone());
-            let done = convert_between(&mut source, (a != b).then_some(&mut target), n, item, m)?;
-            if done {
-                c.set_item(a, source);
-                if a != b {
-                    c.set_item(b, target);
-                }
-            }
-            Ok::<bool, String>(done)
-        });
-        let done = done.unwrap_or_else(|e| panic!("{e}"));
+        let (from, to) = (self.layout.slot(from), self.layout.slot(to));
+        let done = self.with(|c| self.layout.convert(c.items_mut(), from, n, to, item, m)).unwrap_or_else(|e| panic!("{e}"));
         self.changed.set(self.changed.get() || (done && n + m > 0));
         done
     }
@@ -750,7 +967,7 @@ impl Kept {
     /// How many players have its screen open now.
     #[must_use]
     pub fn viewers(&self) -> i32 {
-        self.store.as_ref().map_or(0, |s| s.viewers.load(Ordering::Relaxed))
+        self.store.as_ref().map_or(0, |s| i32::try_from(s.viewers.lock().len()).unwrap_or(i32::MAX))
     }
 
     /// What comparators read from now on, 0 to 15; `None`: how full it is, as a chest (that's also the default).
@@ -767,6 +984,8 @@ impl Kept {
             signal: self.signal.get(),
             sleep: None,
             viewers: self.viewers(),
+            purse: self.purse(),
+            sends: Vec::new(),
         }))
     }
 
@@ -790,6 +1009,10 @@ impl Kept {
         }
         self.signal.set(copy.signal);
         self.sleep.set(copy.sleep);
+        if let Some(purse) = copy.purse.take() {
+            self.put_purse_back(purse);
+        }
+        self.sends.borrow_mut().append(&mut copy.sends);
     }
 }
 
@@ -798,6 +1021,7 @@ struct News {
     store: Arc<KeptStore>,
     changed: bool,
     moved: bool,
+    sends: Vec<(String, Vec<u8>)>,
 }
 
 impl News {
@@ -809,29 +1033,20 @@ impl News {
             // Only unsaved: a working machine changes a number every tick.
             world.mark_chunk_dirty(ChunkPos::from_block_pos(self.store.pos));
         }
-    }
-}
-
-/// Takes `n` from `source` and makes `m` of `item` in `target` (none: in `source` again), both or neither.
-fn convert_between(source: &mut ItemStack, target: Option<&mut ItemStack>, n: i32, item: &str, m: i32) -> Result<bool, String> {
-    if n < 0 || m < 0 || source.count() < n {
-        return Ok(false);
-    }
-    let mut left = source.clone();
-    left.split(n);
-    let Some(target) = target else {
-        if insert_into(&mut left, item, m)? > 0 {
-            return Ok(false);
+        if self.sends.is_empty() {
+            return;
         }
-        *source = left;
-        return Ok(true);
-    };
-    let mut made = target.clone();
-    if insert_into(&mut made, item, m)? > 0 {
-        return Ok(false);
+        let viewers = self.store.viewers.lock().clone();
+        let Some(world) = self.store.level.upgrade() else { return };
+        world.players.iter_players(|_, p| {
+            if viewers.contains(&p.gameprofile.id()) {
+                for (channel, data) in &self.sends {
+                    super::messages::send(p, &self.store.layout.owner, channel, data);
+                }
+            }
+            true
+        });
     }
-    (*source, *target) = (left, made);
-    Ok(true)
 }
 
 /// What a WebAssembly hook works on: a copy of the slots and numbers, put back when the hook returns without failing.
@@ -843,6 +1058,10 @@ pub(crate) struct KeptCopy {
     signal: i32,
     sleep: Option<u32>,
     viewers: i32,
+    /// The inventory of the player the hook is about.
+    purse: Option<Purse>,
+    /// What it sends the viewers, once it's done.
+    sends: Vec<(String, Vec<u8>)>,
 }
 
 /// Shared between the call and the handles the package holds to it.
@@ -850,30 +1069,48 @@ pub(crate) type SharedCopy = Arc<SyncMutex<KeptCopy>>;
 
 impl KeptCopy {
     pub(crate) fn item(&self, slot: &str) -> Result<ItemStack, String> {
-        Ok(self.slots[self.layout.find_slot(slot)?].clone())
+        Ok(self.layout.item(&self.slots, self.layout.find_slot(slot)?))
     }
     pub(crate) fn count(&self, slot: &str) -> Result<i32, String> {
-        Ok(self.slots[self.layout.find_slot(slot)?].count())
+        Ok(self.layout.count(&self.slots, self.layout.find_slot(slot)?))
+    }
+    pub(crate) fn names(&self, group: &str) -> Result<Vec<String>, String> {
+        self.layout.names(group)
     }
     pub(crate) fn remove(&mut self, slot: &str, n: i32) -> Result<i32, String> {
-        let i = self.layout.find_slot(slot)?;
-        Ok(self.slots[i].split(n.max(0)).count())
+        let at = self.layout.find_slot(slot)?;
+        Ok(self.layout.remove(&mut self.slots, at, n))
     }
     pub(crate) fn insert(&mut self, slot: &str, item: &str, n: i32) -> Result<i32, String> {
-        let i = self.layout.find_slot(slot)?;
-        insert_into(&mut self.slots[i], item, n)
+        let at = self.layout.find_slot(slot)?;
+        self.layout.insert(&mut self.slots, at, item, n)
     }
     pub(crate) fn move_items(&mut self, from: &str, to: &str, n: i32) -> Result<bool, String> {
-        let (a, b) = (self.layout.find_slot(from)?, self.layout.find_slot(to)?);
-        let Ok([source, target]) = self.slots.get_disjoint_mut([a, b]) else { return Ok(n == 0) };
-        Ok(if n <= 0 { n == 0 } else { move_between(source, target, n) })
+        let (from, to) = (self.layout.find_slot(from)?, self.layout.find_slot(to)?);
+        Ok(self.layout.move_items(&mut self.slots, from, to, n))
     }
     pub(crate) fn convert(&mut self, from: &str, n: i32, to: &str, item: &str, m: i32) -> Result<bool, String> {
-        let (a, b) = (self.layout.find_slot(from)?, self.layout.find_slot(to)?);
-        match self.slots.get_disjoint_mut([a, b]) {
-            Ok([source, target]) => convert_between(source, Some(target), n, item, m),
-            Err(_) => convert_between(&mut self.slots[a], None, n, item, m),
+        let (from, to) = (self.layout.find_slot(from)?, self.layout.find_slot(to)?);
+        self.layout.convert(&mut self.slots, from, n, to, item, m)
+    }
+    pub(crate) fn put_held(&mut self, slot: &str, n: i32) -> Result<i32, String> {
+        let to = self.layout.find_slot(slot)?;
+        let purse = self.purse.as_mut().ok_or("put_held needs a player")?;
+        Ok(self.layout.put_held(&mut self.slots, to, purse, n))
+    }
+    pub(crate) fn give(&mut self, slot: &str, n: i32) -> Result<i32, String> {
+        let from = self.layout.find_slot(slot)?;
+        let purse = self.purse.as_mut().ok_or("give needs a player")?;
+        Ok(self.layout.give(&mut self.slots, from, purse, n))
+    }
+    pub(crate) fn send_to_viewers(&mut self, channel: String, data: Vec<u8>) -> Result<(), String> {
+        if self.sends.len() >= super::package::MAX_SENDS {
+            return Err(format!("send_to_viewers: more than {} messages in one call", super::package::MAX_SENDS));
         }
+        if self.viewers > 0 {
+            self.sends.push((channel, data));
+        }
+        Ok(())
     }
     pub(crate) fn data(&self, name: &str) -> Result<i32, String> {
         Ok(self.numbers[self.layout.find_number(name)?])

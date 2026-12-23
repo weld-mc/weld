@@ -107,7 +107,7 @@ file = "steel-core/src/behavior/block/mod.rs"
 trait = "BlockBehavior"
 for = "adapter::ModBlockBehavior"
 field = "base"
-own = ["get_drops", "spawn_after_break", "use_item_on", "use_without_item", "new_block_entity", "get_block_entity_ticker", "has_analog_output_signal", "get_analog_output_signal", "affect_neighbors_after_removal", "on_place", "handle_neighbor_changed", "tick", "random_tick", "type_name"]
+own = ["get_drops", "spawn_after_break", "use_item_on", "use_without_item", "new_block_entity", "get_block_entity_ticker", "has_analog_output_signal", "get_analog_output_signal", "fits_inside_container_items", "affect_neighbors_after_removal", "on_place", "handle_neighbor_changed", "tick", "random_tick", "type_name"]
 
 # Blocks that keep something, placed before their mod gave them that: their missing block entities are made when the
 # chunk is loaded, so they work without being touched first (step9f.md, "Data lifecycle").
@@ -116,6 +116,16 @@ file = "steel-core/src/chunk/full_chunk/mod.rs"
 target = "FullChunkRef::promote_pending_block_entities"
 at = "head"
 hook = "make_missing_entities"
+
+# SteelMC empties a container itself when a block is destroyed (`/setblock .. destroy`, a piston, an ender dragon), before
+# the block goes; not one whose item holds what's in it (`keeps_items_when_broken`).
+[[inject]]
+file = "steel-core/src/world/level_effects.rs"
+target = "World::destroy_block_with_limit_and_entity"
+at = "after"
+call = "get_block_entity"
+count = 1
+hook = "dont_empty"
 
 # Packages' `on_block_tick`s run once a world tick, one call per mod, right after the block entities' own ticks.
 [[inject]]

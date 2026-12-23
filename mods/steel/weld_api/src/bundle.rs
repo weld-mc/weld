@@ -175,7 +175,15 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
     let _ = writeln!(out, "  \"vanilla_items\": {},", registered.vanilla_items);
     // Format 5: the mod screens, and vanilla's menu type count their ids follow (bug M1).
     if !registered.menus.is_empty() {
-        let menus: Vec<serde_json::Value> = registered.menus.iter().map(|m| menu_json(&m.layout)).collect();
+        let menus = registered.menus.iter().enumerate().map(|(i, m)| {
+            let mut json = menu_json(&m.layout);
+            // Format 10: only when it has any, so older formats stay as they were.
+            if registered.kept.values().any(|k| k.menu == Some(i) && k.layout.holds) {
+                json["no_containers"] = true.into();
+            }
+            json
+        });
+        let menus: Vec<serde_json::Value> = menus.collect();
         let _ = writeln!(out, "  \"vanilla_menu_types\": {},", registered.vanilla_menu_types);
         let _ = writeln!(out, "  \"menus\": {},", serde_json::Value::Array(menus));
     }
@@ -202,16 +210,17 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
         };
         let comma = if i + 1 < registered.client.len() { "," } else { "" };
         // Format 2: a block's own settings (`ClientBlock`), as the server has them.
-        // Format 8's `used` and format 9's `immovable` only when true, so older formats stay as they were.
+        // Format 8's `used`, format 9's `immovable` and format 10's `holds_items` only when true, so older formats stay as they were.
         let block = e.block.map_or_else(String::new, |b| {
             format!(
-                ", \"block\": {{ \"destroy_time\": {}, \"explosion_resistance\": {}, \"friction\": {}, \"requires_tool\": {}{}{} }}",
+                ", \"block\": {{ \"destroy_time\": {}, \"explosion_resistance\": {}, \"friction\": {}, \"requires_tool\": {}{}{}{} }}",
                 json_number(b.destroy_time),
                 json_number(b.explosion_resistance),
                 json_number(b.friction),
                 b.requires_tool,
                 if b.used { ", \"used\": true" } else { "" },
-                if b.immovable { ", \"immovable\": true" } else { "" }
+                if b.immovable { ", \"immovable\": true" } else { "" },
+                if b.holds_items { ", \"holds_items\": true" } else { "" }
             )
         });
         // Format 3: an item's components beyond its copy_of's, and a block's own light.
@@ -371,7 +380,7 @@ fn menu_json(l: &super::menus::Layout) -> serde_json::Value {
         .iter()
         .map(|b| serde_json::json!({ "name": b.name, "x": b.x, "y": b.y, "width": b.width, "height": b.height, "label": b.label }))
         .collect();
-    serde_json::json!({
+    let mut menu = serde_json::json!({
         "id": l.id.to_string(),
         "width": l.width,
         "height": l.height,
@@ -383,7 +392,11 @@ fn menu_json(l: &super::menus::Layout) -> serde_json::Value {
         "fallback": l.fallback,
         "progress": progress,
         "buttons": buttons,
-    })
+    });
+    if !l.groups.is_empty() {
+        menu["groups"] = l.groups.iter().map(|g| serde_json::json!({ "name": g.name, "first": g.first, "count": g.count })).collect();
+    }
+    menu
 }
 
 /// A number as JSON (which has no infinity or NaN; no block setting is either).
@@ -505,6 +518,7 @@ mod tests {
                 requires_tool: true,
                 used: false,
                 immovable: false,
+                holds_items: false,
             }),
             light: None,
             components: Vec::new(),
@@ -735,6 +749,28 @@ mod tests {
         assert!(item["minecraft:damage"].is_null(), "a removed component is null");
         assert_eq!(c["entries"][0]["light"], serde_json::json!({ "base": 0, "when": [["lit", "true", 15]] }));
         assert!(c["entries"][2].get("components").is_none() && c["entries"][2].get("light").is_none());
+    }
+
+    /// Format 10: slot groups, and a block whose item holds its items, whose screen then refuses shulker boxes.
+    #[test]
+    fn groups_and_holding_blocks_are_written_and_raise_the_format() {
+        let content = |r: &Registered| -> serde_json::Value { serde_json::from_slice(&read_zip(&build(r, &Patches::new(), &[]).bytes)["weld/content.json"]).unwrap() };
+        let mut registry = steel_registry::Registry::new_vanilla();
+        let mut reg = crate::mods::weld_api::Registrar::new(&mut registry);
+        reg.owner = "gems";
+        let plain = reg.menu("plain").slot("a", 8, 18).register();
+        let grid = reg.menu("grid").slot("a", 8, 18).slots("items", 8, 40, 9, 2).register();
+        let c = content(&reg.out);
+        assert_eq!(c["bundle_format"], 10, "a grid");
+        assert!(c["menus"][0].get("groups").is_none() && c["menus"][0].get("no_containers").is_none(), "as before");
+        assert_eq!(c["menus"][1]["groups"], serde_json::json!([{ "name": "items", "first": 1, "count": 18 }]));
+        assert_eq!(c["menus"][1]["slots"][18]["name"], "items.17");
+        let _ = reg.block("shelf").copy_of("minecraft:stone").drops(crate::mods::weld_api::loot::Loot::nothing()).keeps(plain).register();
+        let _ = reg.block("crate").copy_of("minecraft:stone").drops(crate::mods::weld_api::loot::Loot::nothing()).keeps(grid).keeps_items_when_broken().register();
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let c = content(&reg.out);
+        assert!(c["menus"][0].get("no_containers").is_none() && c["entries"][0]["block"].get("holds_items").is_none());
+        assert_eq!((c["menus"][1]["no_containers"].as_bool(), c["entries"][1]["block"]["holds_items"].as_bool()), (Some(true), Some(true)));
     }
 
     /// Format 8: a block with `on_used` is marked, so Weld Client takes the click instead of predicting a placement.

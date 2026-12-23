@@ -21,7 +21,7 @@ use crate::entity::entities::ItemEntity;
 use crate::inventory::container::Container as _;
 use crate::inventory::menu::Menu;
 use crate::mods::weld_api::Registrar;
-use crate::mods::weld_api::hooks::{Hook, ModRef, State, Used};
+use crate::mods::weld_api::hooks::{Hand, Hook, ModRef, Pos, State, Used};
 use crate::mods::weld_api::loot::Loot;
 use crate::mods::weld_api::menus::{Fill, build, mark_with_client};
 use crate::player::Player;
@@ -133,6 +133,51 @@ pub(crate) fn register_test_blocks(reg: &mut Registrar<'_>) {
         })
         .register();
     let _ = reg.block("other").copy_of("minecraft:stone").drops(Loot::nothing()).keeps(screen).register();
+    // A chest whose item keeps what's in it.
+    let grid = reg
+        .menu("crate")
+        .slots("items", 8, 18, 9, 3)
+        .player_inventory(8, 84)
+        .shift_click("items", "player", Fill::Backward)
+        .shift_click("player", "items", Fill::Forward)
+        .button("stash", 60, 2, 40, 14)
+        .on_button(|ctx, _| {
+            ctx.put_held("items", 64);
+        })
+        .register();
+    let crate_block =
+        reg.block("crate").copy_of("minecraft:stone").drops(Loot::itself()).keeps(grid).number("charge", 100).keeps_items_when_broken().register();
+    reg.block_item(crate_block);
+    // Gives and takes, and pulls from one above it. `hello_wasm` has the same.
+    let _ = reg
+        .block("depot")
+        .copy_of("minecraft:stone")
+        .drops(Loot::nothing())
+        .slots("items", 4)
+        .slot("out")
+        .take_only()
+        .slot("coal")
+        .accepts("minecraft:coal")
+        .number("heat", 10_000)
+        .number("power", 100)
+        .on_used(|ctx| {
+            let kept = ctx.kept().expect("it keeps something");
+            let moved = if ctx.held().is("minecraft:stick") { ctx.give("items", 10) } else { ctx.put_held("items", 5) };
+            let cooked = kept.cooked("smelting", "items").map_or(0, |c| c.ticks + c.count + c.item.len() as i32);
+            kept.set_data("heat", 1000 * moved + cooked + kept.fuel_ticks("items") + kept.slots("items").len() as i32);
+            kept.send_to_viewers("used", b"x");
+            Used::Handled
+        })
+        .on_block_tick(|ctx| {
+            let (world, at) = (ctx.world(), ctx.pos());
+            let above = Pos { y: at.y + 1, ..at };
+            if world.number(above, "power").is_some() {
+                world.move_items(above, at, None, 3);
+                world.move_number(above, at, "power", 5);
+            }
+            ctx.sleep_for(4);
+        })
+        .register();
 }
 
 fn block(name: &'static str) -> BlockRef {
@@ -181,7 +226,7 @@ impl Scene {
         let store = self.store();
         let menu = super::KeptBlock::of(block("box")).and_then(|b| b.menu).expect("a box keeps a screen");
         let def = Arc::clone(&crate::mods::weld_api::registered().expect("registered").menus[menu]);
-        build(def, &player.inventory, 1, Some((self.pos, block("box"))), Some(store))
+        build(def, &player.inventory, 1, Some((self.pos, block("box"))), Some(store), player.gameprofile.id())
     }
     fn put(&self, slot: usize, stack: ItemStack) {
         self.store().items.lock().set_item(slot, stack);
@@ -712,7 +757,7 @@ fn a_tick_and_a_screen_dont_lose_each_others_changes() {
     let (pos, store) = put_block(&s, "counter");
     let menu = super::KeptBlock::of(block("counter")).and_then(|b| b.menu).expect("it keeps a screen");
     let def = Arc::clone(&crate::mods::weld_api::registered().expect("registered").menus[menu]);
-    let mut menu = build(def, &s.player.inventory, 1, Some((pos, block("counter"))), Some(Arc::clone(&store)));
+    let mut menu = build(def, &s.player.inventory, 1, Some((pos, block("counter"))), Some(Arc::clone(&store)), s.player.gameprofile.id());
     let (world, player) = (Arc::clone(&s.world.world), Arc::clone(&s.player));
     let (done, finished) = mpsc::channel();
     let ticking = std::thread::spawn({
@@ -752,4 +797,401 @@ fn block_tick_timing() {
         start.elapsed().as_nanos() / 1_000_000
     };
     println!("a tick of one block: asleep {} ns, awake {} ns", time("mill"), time("counter"));
+}
+
+// ---- Grids, items that stay in, and moving things (9f-4; bugs F8, F12 to F14, F18, F19) ----
+
+fn item_of(block: BlockRef) -> steel_registry::items::ItemRef {
+    REGISTRY.items.by_block(block)
+}
+
+fn sword() -> ItemStack {
+    let mut sword = ItemStack::new(&vanilla_items::DIAMOND_SWORD);
+    sword.set_enchantments(&[(Identifier::vanilla_static("sharpness"), 3)], false);
+    sword
+}
+
+fn all_items(store: &KeptStore) -> Vec<(usize, i32, String)> {
+    let items = store.items.lock();
+    (0..items.get_container_size()).filter(|&i| !items.get_item(i).is_empty()).map(|i| (i, items.get_item(i).count(), items.get_item(i).item.key.path.to_string())).collect()
+}
+
+fn set(store: &KeptStore, slot: usize, stack: ItemStack) {
+    store.items.lock().set_item(slot, stack);
+}
+
+/// The stacks on the ground around `pos`, taken away.
+fn pick_up(world: &Arc<World>, pos: BlockPos) -> Vec<ItemStack> {
+    let mut out = Vec::new();
+    for e in dropped_items(world, pos.get_center()) {
+        if let Some(item) = e.downcast_ref::<ItemEntity>() {
+            out.push(item.get_item());
+        }
+        e.set_removed(crate::entity::RemovalReason::Discarded);
+    }
+    out
+}
+
+/// A filled crate: a named sword in the first slot, 40 coal in the last, 7 on its number, a signal of 9.
+fn filled_crate(s: &Scene) -> (BlockPos, Arc<KeptStore>) {
+    let (pos, store) = put_block(s, "crate");
+    set(&store, 0, sword());
+    set(&store, 26, ItemStack::with_count(&vanilla_items::COAL, 40));
+    let kept = Kept::lend(&s.world.world, pos, None).expect("a crate");
+    kept.set_data("charge", 7);
+    kept.set_signal(Some(9));
+    kept.finish();
+    (pos, store)
+}
+
+#[test]
+fn a_crates_item_holds_what_was_in_it_however_it_goes() {
+    let s = scene("weld_crate_breaks");
+    let world = &s.world.world;
+    let creative = player(world, "Maker", 9);
+    creative.restore_game_modes(steel_utils::types::GameType::Creative, None);
+    let ways: [(&str, &dyn Fn(BlockPos)); 5] = [
+        ("mined", &|pos| {
+            s.player.block_breaking.lock().destroy_block(&s.player, world, pos);
+        }),
+        ("mined in creative", &|pos| {
+            creative.block_breaking.lock().destroy_block(&creative, world, pos);
+        }),
+        ("destroyed", &|pos| {
+            world.destroy_block(pos, true);
+        }),
+        ("destroyed without drops", &|pos| {
+            world.destroy_block(pos, false);
+        }),
+        ("replaced", &|pos| place(world, pos, &vanilla_blocks::STONE)),
+    ];
+    for (way, go) in ways {
+        let (pos, _) = filled_crate(&s);
+        go(pos);
+        let drops = pick_up(world, pos);
+        assert_eq!(drops.len(), 1, "bug F18, {way}: one item, with everything in it: {drops:?}");
+        let crate_item = &drops[0];
+        assert_eq!((crate_item.item.key.path.as_ref(), crate_item.count(), crate_item.max_stack_size()), ("crate", 1, 1), "{way}");
+        // Placed again, as `BlockItem` does.
+        place(world, pos, block("crate"));
+        let entity = world.get_block_entity(pos).expect("a crate");
+        entity.apply_components_from_item_stack(crate_item);
+        let store = KeptStore::at(world, pos).expect("a crate");
+        assert_eq!(all_items(&store), [(0, 1, "diamond_sword".to_owned()), (26, 40, "coal".to_owned())], "{way}");
+        assert!(super::same_stack(store.items.lock().get_item(0), &sword()), "its enchantment too");
+        assert_eq!((store.numbers(), analog(world, pos)), (vec![7], 9), "{way}");
+        // Picked in creative with Ctrl: the same item.
+        let components = entity.collect_components();
+        assert!(components.has(super::CONTAINER) && components.has(super::CUSTOM_DATA));
+        place(world, pos, &vanilla_blocks::AIR);
+        pick_up(world, pos);
+    }
+}
+
+fn analog(world: &Arc<World>, pos: BlockPos) -> i32 {
+    super::analog_signal(world, pos)
+}
+
+#[test]
+fn an_empty_crate_is_a_plain_item() {
+    let s = scene("weld_crate_empty");
+    let world = &s.world.world;
+    let (pos, _) = put_block(&s, "crate");
+    s.player.block_breaking.lock().destroy_block(&s.player, world, pos);
+    let drops = pick_up(world, pos);
+    assert_eq!(drops.len(), 1);
+    assert!(super::same_stack(&drops[0], &ItemStack::new(item_of(block("crate")))), "it stacks with new ones");
+}
+
+/// Bug F8 for a crate as an item: its mod dropped or reordered slots while it lay in a chest.
+#[test]
+fn a_crates_item_from_an_older_version_loses_nothing() {
+    let s = scene("weld_crate_old");
+    let world = &s.world.world;
+    let (pos, _) = filled_crate(&s);
+    place(world, pos, &vanilla_blocks::AIR);
+    let mut old = pick_up(world, pos).remove(0);
+    let mut custom = NbtCompound::new();
+    let mut data = NbtCompound::new();
+    let mut names = vec!["items.3".to_owned()];
+    names.extend((1..27).map(|i| format!("gone.{i}")));
+    data.insert("slots", NbtTag::List(NbtList::String(names.into_iter().map(Into::into).collect())));
+    let mut numbers = NbtCompound::new();
+    numbers.insert("charge", 5000);
+    data.insert("numbers", numbers);
+    custom.insert("weld:kept", data);
+    old.set(super::CUSTOM_DATA, super::CustomData::try_from_compound(custom).expect("a compound"));
+    place(world, pos, block("crate"));
+    world.get_block_entity(pos).expect("a crate").apply_components_from_item_stack(&old);
+    let store = KeptStore::at(world, pos).expect("a crate");
+    assert_eq!(all_items(&store), [(3, 1, "diamond_sword".to_owned())], "by name, not by place");
+    assert_eq!(store.numbers(), [100], "within its max");
+    place(world, pos, &vanilla_blocks::AIR);
+    let left = pick_up(world, pos);
+    let count = |i| left.iter().filter(|s| s.is(i)).map(ItemStack::count).sum::<i32>();
+    assert_eq!((count(item_of(block("crate"))), count(&vanilla_items::COAL)), (1, 40), "what has no slot any more falls out");
+}
+
+#[test]
+fn a_crate_never_holds_a_crate() {
+    let s = scene("weld_crate_nest");
+    let world = &s.world.world;
+    let (pos, store) = put_block(&s, "crate");
+    let own = ItemStack::new(item_of(block("crate")));
+    let shulker = ItemStack::new(&vanilla_items::SHULKER_BOX);
+    assert!(!super::slots::may_nest(&own), "not in shulker boxes and bundles either");
+    for stack in [&own, &shulker] {
+        assert!(!store.items.lock().can_place_item(0, stack), "bug F13: by hoppers and the like");
+        hold(&s.player, stack.clone());
+        let mut menu = crate_menu(&s, pos, &store);
+        menu.clicked(crate::inventory::click::Click::QuickMove { slot: 27 + 27 }, &s.player);
+        assert_eq!(all_items(&store), [], "by shift-click");
+        let kept = Kept::lend(world, pos, Some(&s.player)).expect("a crate").with_player(&s.player, Hand::Main);
+        assert_eq!(kept.put_held("items", 1), 0, "from the hand");
+        assert_eq!(kept.insert("items", &stack.item.key.to_string(), 2), 2, "by the mod");
+        kept.finish();
+    }
+}
+
+fn crate_menu(s: &Scene, pos: BlockPos, store: &Arc<KeptStore>) -> Menu {
+    let menu = super::KeptBlock::of(block("crate")).and_then(|b| b.menu).expect("a crate keeps a screen");
+    let def = Arc::clone(&crate::mods::weld_api::registered().expect("registered").menus[menu]);
+    build(def, &s.player.inventory, 1, Some((pos, block("crate"))), Some(Arc::clone(store)), s.player.gameprofile.id())
+}
+
+#[test]
+fn a_grid_fills_as_one() {
+    let s = scene("weld_crate_grid");
+    let (pos, store) = put_block(&s, "crate");
+    set(&store, 5, ItemStack::with_count(&vanilla_items::COAL, 60));
+    hold(&s.player, ItemStack::with_count(&vanilla_items::COAL, 10));
+    let mut menu = crate_menu(&s, pos, &store);
+    // The first hotbar slot, after the grid and the inventory's three rows.
+    menu.clicked(crate::inventory::click::Click::QuickMove { slot: 27 + 27 }, &s.player);
+    assert_eq!(all_items(&store), [(0, 6, "coal".to_owned()), (5, 64, "coal".to_owned())], "bug F14: the started stack first, as in a chest");
+    // The hooks' calls take the grid by its name too.
+    let kept = Kept::lend(&s.world.world, pos, None).expect("a crate");
+    assert_eq!(kept.slots("items").len(), 27);
+    assert_eq!((kept.count("items"), kept.count("items.5"), kept.item("items").count()), (70, 64, 6));
+    assert_eq!(kept.insert("items", "minecraft:coal", 100), 0);
+    assert_eq!(kept.remove("items", 90), 90);
+    assert_eq!(kept.count("items"), 80);
+    assert!(kept.convert("items", 80, "items", "minecraft:diamond", 200));
+    assert_eq!((kept.count("items"), kept.item("items.3").count()), (200, 8));
+    assert_eq!(kept.insert("items", "minecraft:diamond", 27 * 64), 200);
+    kept.finish();
+}
+
+#[test]
+fn items_go_between_the_hand_and_the_block_as_they_are() {
+    let s = scene("weld_kept_hand");
+    let world = &s.world.world;
+    let (pos, store) = put_block(&s, "depot");
+    let trade = |f: &dyn Fn(&Kept) -> i32| {
+        let kept = Kept::lend(world, pos, Some(&s.player)).expect("a depot").with_player(&s.player, Hand::Main);
+        let moved = f(&kept);
+        kept.finish();
+        moved
+    };
+    let held = || s.player.inventory.lock().get_selected_item().clone();
+    hold(&s.player, sword());
+    assert_eq!(trade(&|k| k.put_held("items", 5)), 1);
+    assert!(held().is_empty());
+    assert!(super::same_stack(store.items.lock().get_item(0), &sword()), "enchanted as it was");
+    assert_eq!(trade(&|k| k.put_held("out", 1)), 0, "an empty hand");
+    assert_eq!(trade(&|k| k.give("items", 1)), 1);
+    assert!(super::same_stack(&held(), &sword()), "and back");
+    assert_eq!(trade(&|k| k.put_held("out", 1)), 0, "an output takes nothing");
+    assert_eq!(trade(&|k| k.put_held("coal", 1)), 0, "nor does a slot for coal");
+    // As much as there's room for, on both sides.
+    hold(&s.player, ItemStack::with_count(&vanilla_items::COAL, 50));
+    set(&store, 5, ItemStack::with_count(&vanilla_items::COAL, 30));
+    assert_eq!(trade(&|k| k.put_held("coal", 64)), 34);
+    assert_eq!(held().count(), 16);
+    {
+        let mut inventory = s.player.inventory.lock();
+        for i in 0..36 {
+            if inventory.get_item(i).is_empty() {
+                inventory.set_item(i, ItemStack::with_count(&vanilla_items::STONE, 64));
+            }
+        }
+    }
+    assert_eq!(trade(&|k| k.give("coal", 64)), 48, "the rest stays in the block");
+    assert_eq!((held().count(), store.items.lock().get_item(5).count()), (64, 16));
+    // In creative the hand keeps its items.
+    s.player.restore_game_modes(steel_utils::types::GameType::Creative, None);
+    assert_eq!(trade(&|k| k.put_held("items", 3)), 3);
+    assert_eq!(held().count(), 64);
+}
+
+#[test]
+fn items_move_between_blocks_by_each_ones_rules() {
+    use super::moving::items;
+    let s = scene("weld_kept_moving");
+    let world = &s.world.world;
+    let (pos, store) = put_block(&s, "depot");
+    let chest = pos.above();
+    place(world, chest, &vanilla_blocks::CHEST);
+    let chest_items = || {
+        let c = crate::inventory::lock::ContainerRef::from_block_entity(world.get_block_entity(chest).expect("a chest")).expect("a container");
+        let guard = crate::inventory::lock::ContainerLockGuard::lock_storage(&[c.clone()]);
+        let c = guard.get(c.container_id()).expect("locked");
+        (0..27).map(|i| c.get_item(i)).filter(|i| !i.is_empty()).map(|i| (i.count(), i.item.key.path.to_string())).collect::<Vec<_>>()
+    };
+    set(&store, 0, ItemStack::with_count(&vanilla_items::STONE, 9));
+    set(&store, 4, ItemStack::with_count(&vanilla_items::DIAMOND, 9));
+    s.clean();
+    items(world, pos, chest, None, 5, None);
+    assert_eq!(chest_items(), [(5, "diamond".to_owned())], "only outputs come out, where a block has any");
+    assert!(s.dirty(), "both blocks heard of it");
+    items(world, chest, pos, Some(&vanilla_items::COAL), 5, None);
+    assert_eq!(chest_items(), [(5, "diamond".to_owned())], "only the item asked for");
+    items(world, chest, pos, None, 2, None);
+    assert_eq!(all_items(&store), [(0, 9, "stone".to_owned()), (1, 2, "diamond".to_owned()), (4, 4, "diamond".to_owned())], "never into the output");
+    items(world, pos, pos, None, 5, None);
+    items(world, pos, pos.offset(5, 0, 0), None, 5, None);
+    items(world, chest, pos, None, -3, None);
+    assert_eq!(chest_items(), [(3, "diamond".to_owned())], "itself, air, and less than nothing: no move");
+
+    // A furnace above gives its result through its bottom; from the side coal goes to its fuel.
+    place(world, chest, &vanilla_blocks::AIR);
+    pick_up(world, chest);
+    let furnace = pos.offset(1, 0, 0);
+    place(world, furnace, &vanilla_blocks::FURNACE);
+    let (crate_pos, crate_store) = (pos.offset(2, 0, 0), {
+        place(world, pos.offset(2, 0, 0), block("crate"));
+        KeptStore::at(world, pos.offset(2, 0, 0)).expect("a crate")
+    });
+    set(&crate_store, 3, ItemStack::with_count(&vanilla_items::COAL, 4));
+    items(world, crate_pos, furnace, None, 64, None);
+    assert_eq!(all_items(&crate_store), [], "a crate has no output: everything may come out");
+    let burning = crate::inventory::lock::ContainerRef::from_block_entity(world.get_block_entity(furnace).expect("a furnace")).expect("a container");
+    let fuel = crate::inventory::lock::ContainerLockGuard::lock_storage(&[burning.clone()]).get(burning.container_id()).expect("locked").get_item(1).count();
+    assert_eq!(fuel, 4, "the fuel slot, by the side");
+}
+
+/// Bug F12: a double chest is one container; a chest's halves are locked in SteelMC's order.
+#[test]
+fn a_double_chest_gives_and_takes_as_one() {
+    let s = scene("weld_kept_double");
+    let world = &s.world.world;
+    let (left, right) = (s.pos.offset(-3, 0, 0), s.pos.offset(-2, 0, 0));
+    let chest = |kind: &str| REGISTRY.blocks.state_id_from_properties(&vanilla_blocks::CHEST.key, &[("facing", "north"), ("type", kind), ("waterlogged", "false")]).expect("a chest state");
+    // Facing north, the left half is to the east... whichever way round, they must point at each other.
+    let toward = |kind: &str| crate::behavior::blocks::ChestBlock::connected_direction(chest(kind));
+    let (a, b) = if left.relative(toward("left")) == right { ("left", "right") } else { ("right", "left") };
+    assert!(world.set_block(left, chest(a), UpdateFlags::UPDATE_CLIENTS));
+    assert!(world.set_block(right, chest(b), UpdateFlags::UPDATE_CLIENTS));
+    let full = |pos: BlockPos| {
+        let c = crate::inventory::lock::ContainerRef::from_block_entity(world.get_block_entity(pos).expect("a chest")).expect("a container");
+        let mut guard = crate::inventory::lock::ContainerLockGuard::lock_storage(&[c.clone()]);
+        let c = guard.get_mut(c.container_id()).expect("locked");
+        (0..27).for_each(|i| c.set_item(i, ItemStack::with_count(&vanilla_items::STONE, 64)));
+    };
+    let count = |pos: BlockPos| {
+        let c = crate::inventory::lock::ContainerRef::from_block_entity(world.get_block_entity(pos).expect("a chest")).expect("a container");
+        let guard = crate::inventory::lock::ContainerLockGuard::lock_storage(&[c.clone()]);
+        let c = guard.get(c.container_id()).expect("locked");
+        (0..27).map(|i| c.get_item(i)).filter(|i| i.is(&vanilla_items::COAL)).map(ItemStack::count).sum::<i32>()
+    };
+    full(left);
+    s.put(1, ItemStack::with_count(&vanilla_items::COAL, 10));
+    super::moving::items(world, s.pos, left, None, 10, None);
+    assert_eq!((count(left), count(right)), (0, 10), "the other half has room");
+    super::moving::items(world, left, right, None, 10, None);
+    assert_eq!(count(right), 10, "the same chest: nothing to move");
+}
+
+#[test]
+fn a_blocks_own_move_doesnt_wake_it_but_wakes_the_other() {
+    let s = scene("weld_kept_pull");
+    let world = &s.world.world;
+    let (pos, store) = put_block(&s, "depot");
+    let above = pos.above();
+    place(world, above, block("depot"));
+    let source = KeptStore::at(world, above).expect("a depot");
+    set(&source, 4, ItemStack::with_count(&vanilla_items::COAL, 64));
+    source.numbers[1].store(50, super::Ordering::Relaxed);
+    run_ticks(world, 1);
+    let taken = |store: &KeptStore| (store.items.lock().items[0].count(), store.numbers()[1]);
+    assert_eq!(taken(&store), (3, 5), "three items and five of the number");
+    run_ticks(world, 1);
+    assert_eq!(taken(&store), (3, 5), "bug F19: `sleep_for(4)` is the pace, its own pull doesn't wake it");
+    run_ticks(world, 3);
+    assert_eq!(taken(&store), (6, 10));
+    // The number stops at the other's max, and nothing is lost.
+    super::moving::amount(world, above, pos, "power", 1000);
+    super::moving::amount(world, pos, above, "no_such", 5);
+    assert_eq!((source.numbers()[1], store.numbers()[1]), (0, 50));
+    store.numbers[1].store(98, super::Ordering::Relaxed);
+    source.numbers[1].store(10, super::Ordering::Relaxed);
+    super::moving::amount(world, above, pos, "power", 1000);
+    assert_eq!((source.numbers()[1], store.numbers()[1]), (8, 100));
+    assert_eq!(super::moving::number(world, above, "power"), Some(8));
+    assert_eq!((super::moving::number(world, above, "x"), super::moving::number(world, above.above(), "power")), (None, None));
+}
+
+#[test]
+fn cooking_and_fuel_follow_the_servers_recipes() {
+    crate::bootstrap::init_globals();
+    let stack = |i| ItemStack::with_count(i, 3);
+    let cooked = |how: &str, i| super::slots::cooked(how, &stack(i)).expect("a kind of recipe").map(|c| (c.item, c.count, c.ticks));
+    let iron = |ticks| Some(("minecraft:iron_ingot".to_owned(), 1, ticks));
+    assert_eq!(cooked("smelting", &vanilla_items::IRON_ORE), iron(200));
+    assert_eq!(cooked("minecraft:blasting", &vanilla_items::IRON_ORE), iron(100));
+    assert_eq!(cooked("smoking", &vanilla_items::IRON_ORE), None);
+    assert_eq!(cooked("smoking", &vanilla_items::POTATO).map(|c| c.2), Some(100));
+    assert_eq!(cooked("campfire_cooking", &vanilla_items::POTATO).map(|c| c.2), Some(600));
+    assert!(super::slots::cooked("melting", &stack(&vanilla_items::POTATO)).is_err());
+    assert_eq!(super::slots::cooked("smelting", &ItemStack::empty()), Ok(None));
+    assert_eq!([&vanilla_items::COAL, &vanilla_items::STICK, &vanilla_items::STONE].map(|i| super::slots::fuel_ticks(&stack(i))), [1600, 100, 0]);
+}
+
+#[test]
+fn only_those_who_look_are_told() {
+    use crate::mods::weld_api::messages::tests::{SENT, WITH_PART};
+    let s = scene("weld_kept_tell");
+    let world = &s.world.world;
+    for player in [&s.player, &player(world, "Other", 5)] {
+        mark_with_client(player.gameprofile.id());
+        world.players.insert(Arc::clone(player));
+    }
+    WITH_PART.set(Some("weld_test_kept"));
+    let tell = || {
+        let kept = Kept::lend(world, s.pos, None).expect("a box");
+        kept.send_to_viewers("done", b"x");
+        assert!(SENT.with_borrow(Vec::is_empty), "not while anything is locked");
+        kept.finish();
+        SENT.take().into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+    SENT.take();
+    assert!(tell().is_empty());
+    let menu = s.menu(&s.player);
+    assert_eq!(tell(), [s.player.gameprofile.id()]);
+    drop(menu);
+    assert!(tell().is_empty());
+    WITH_PART.set(None);
+}
+
+#[test]
+fn mistakes_in_grids_and_crates_are_reported() {
+    let mut registry = Registry::new_vanilla();
+    let mut reg = Registrar::new(&mut registry);
+    reg.owner = "t";
+    let _ = reg.menu("wide").slots("items", 8, 18, 99, 3).accepts("minecraft:coal").register();
+    let _ = reg.menu("twice").slots("a", 8, 18, 2, 2).slot("a", 8, 100).shift_click("a.1", "player", Fill::Forward).register();
+    let _ = reg.block("nothing").copy_of("minecraft:stone").drops(Loot::nothing()).keeps_items_when_broken().register();
+    let _ = reg.block("many").copy_of("minecraft:stone").drops(Loot::nothing()).slots("a", 200).slots("b", 100).register();
+    let _ = reg.block("none").copy_of("minecraft:stone").drops(Loot::nothing()).slots("a", 0).slots("Bad", 2).register();
+    let errors = reg.errors.join("\n");
+    for expected in [
+        "slots \"items\": 99 by 3 is not a grid that fits a screen",
+        "\"a.1\"",
+        "keeps_items_when_broken needs something it keeps",
+        "has more than 256 slots",
+        "slots \"a\": a group has at least one slot",
+        "\"Bad\" is not a valid name",
+    ] {
+        assert!(errors.contains(expected), "missing {expected:?} in:\n{errors}");
+    }
 }

@@ -497,6 +497,7 @@ enum MenuStep {
     Background(String),
     TitleAt(i32, i32),
     Slot(String, i32, i32),
+    Slots(String, i32, i32, i32, i32),
     Accepts(String),
     AcceptsTag(String),
     TakeOnly,
@@ -560,6 +561,8 @@ enum KeepsCall {
     Accepts(String),
     AcceptsTag(String),
     TakeOnly,
+    Slots(String, u32),
+    Holds,
     Number(String, i32),
 }
 
@@ -775,6 +778,16 @@ impl weld::api::registrar::HostBlockBuilder for State {
             s.keeps.push(KeepsCall::TakeOnly);
         }
     }
+    fn slots(&mut self, r: Resource<BlockSpec>, name: String, count: u32) {
+        if let Some(s) = self.block_spec(&r) {
+            s.keeps.push(KeepsCall::Slots(name, count));
+        }
+    }
+    fn keeps_items_when_broken(&mut self, r: Resource<BlockSpec>) {
+        if let Some(s) = self.block_spec(&r) {
+            s.keeps.push(KeepsCall::Holds);
+        }
+    }
     fn number(&mut self, r: Resource<BlockSpec>, name: String, max: i32) {
         if let Some(s) = self.block_spec(&r) {
             s.keeps.push(KeepsCall::Number(name, max));
@@ -892,6 +905,9 @@ impl weld::api::registrar::HostMenuBuilder for State {
     }
     fn slot(&mut self, r: Resource<MenuSpec>, name: String, x: i32, y: i32) {
         self.menu_step(&r, MenuStep::Slot(name, x, y));
+    }
+    fn slots(&mut self, r: Resource<MenuSpec>, name: String, x: i32, y: i32, columns: i32, rows: i32) {
+        self.menu_step(&r, MenuStep::Slots(name, x, y, columns, rows));
     }
     fn accepts(&mut self, r: Resource<MenuSpec>, item: String) {
         self.menu_step(&r, MenuStep::Accepts(item));
@@ -1194,6 +1210,7 @@ fn replay_menu(reg: &mut Registrar<'_>, spec: MenuSpec) -> super::menus::ModMenu
             MenuStep::Background(t) => b.background(&t),
             MenuStep::TitleAt(x, y) => b.title_at(x, y),
             MenuStep::Slot(n, x, y) => b.slot(&n, x, y),
+            MenuStep::Slots(n, x, y, columns, rows) => b.slots(&n, x, y, columns, rows),
             MenuStep::Accepts(i) => b.accepts(&i),
             MenuStep::AcceptsTag(t) => b.accepts_tag(&t),
             MenuStep::TakeOnly => b.take_only(),
@@ -1815,7 +1832,7 @@ pub struct ClientLink {
 }
 
 /// The most messages one hook may send a player's client part; more fail the hook.
-const MAX_SENDS: usize = 64;
+pub(crate) const MAX_SENDS: usize = 64;
 
 impl ClientLink {
     fn of(player: &crate::player::Player, owner: &str) -> Self {
@@ -2059,6 +2076,19 @@ impl weld::api::hooks::HostWorld for State {
     fn drop_items(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, items: Vec<(String, i32)>) {
         if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
             w.drop_items(hook_wire::from_pos(pos), items.iter().map(|(k, n)| (k.as_str(), *n)));
+        }
+    }
+    fn move_items(&mut self, r: Resource<WorldCall>, from: weld::api::hooks::Pos, to: weld::api::hooks::Pos, item: Option<String>, n: i32) {
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            w.move_items(hook_wire::from_pos(from), hook_wire::from_pos(to), item.as_deref(), n);
+        }
+    }
+    fn number(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, name: String) -> Option<i32> {
+        self.lent(&r).and_then(WorldCall::view)?.number(hook_wire::from_pos(pos), &name)
+    }
+    fn move_number(&mut self, r: Resource<WorldCall>, from: weld::api::hooks::Pos, to: weld::api::hooks::Pos, name: String, n: i32) {
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            w.move_number(hook_wire::from_pos(from), hook_wire::from_pos(to), &name, n);
         }
     }
     fn data(&mut self, r: Resource<WorldCall>, key: String) -> Option<Vec<u8>> {
@@ -2309,11 +2339,48 @@ macro_rules! kept_calls {
             let kept = self.lent(&r).map($kept);
             self.on_kept(kept, (), |k| k.set_data(&name, value));
         }
+        fn slots(&mut self, r: Resource<$ty>, group: String) -> Vec<String> {
+            let kept = self.lent(&r).map($kept);
+            self.on_kept(kept, Vec::new(), |k| k.names(&group))
+        }
+        fn cooked(&mut self, r: Resource<$ty>, how: String, slot: String) -> Option<weld::api::hooks::Cooked> {
+            let kept = self.lent(&r).map($kept);
+            let made = self.on_kept(kept, None, |k| super::kept::slots::cooked(&how, &k.item(&slot)?));
+            made.map(|c| weld::api::hooks::Cooked { item: c.item, count: c.count, ticks: c.ticks })
+        }
+        fn fuel_ticks(&mut self, r: Resource<$ty>, slot: String) -> i32 {
+            let kept = self.lent(&r).map($kept);
+            self.on_kept(kept, 0, |k| Ok(super::kept::slots::fuel_ticks(&k.item(&slot)?)))
+        }
+    };
+}
+
+/// The calls between a player and what `use-context` and `menu-context` are about; `None` for a block that keeps nothing.
+macro_rules! trade_calls {
+    ($ty:ident, $kept:expr) => {
+        fn put_held(&mut self, r: Resource<$ty>, slot: String, n: i32) -> i32 {
+            let kept = self.lent(&r).and_then($kept);
+            if kept.is_none() {
+                self.misuse.push("put_held is for a block that keeps something".to_owned());
+            }
+            self.on_kept(kept, 0, |k| k.put_held(&slot, n))
+        }
+        fn give(&mut self, r: Resource<$ty>, slot: String, n: i32) -> i32 {
+            let kept = self.lent(&r).and_then($kept);
+            if kept.is_none() {
+                self.misuse.push("give is for a block that keeps something".to_owned());
+            }
+            self.on_kept(kept, 0, |k| k.give(&slot, n))
+        }
     };
 }
 
 impl weld::api::hooks::HostKept for State {
     kept_calls!(KeptCall, |c| Arc::clone(&c.0));
+    fn send_to_viewers(&mut self, r: Resource<KeptCall>, channel: String, data: Vec<u8>) {
+        let kept = self.lent(&r).map(|c| Arc::clone(&c.0));
+        self.on_kept(kept, (), |k| k.send_to_viewers(channel, data));
+    }
     fn sleep(&mut self, r: Resource<KeptCall>) {
         if let Some(c) = self.lent(&r) {
             c.0.lock().sleep();
@@ -2339,6 +2406,7 @@ impl weld::api::hooks::HostKept for State {
 }
 
 impl weld::api::hooks::HostUseContext for State {
+    trade_calls!(UseCall, |c| c.kept.clone());
     fn kept(&mut self, r: Resource<UseCall>) -> Option<Resource<KeptCall>> {
         let kept = self.lent(&r)?.kept.clone()?;
         Some(self.lend(KeptCall(kept)))
@@ -2604,6 +2672,7 @@ impl weld::api::hooks::HostMenuContext for State {
         self.lend(WorldCall(world))
     }
     kept_calls!(MenuCall, |c| Arc::clone(&c.kept));
+    trade_calls!(MenuCall, |c| Some(Arc::clone(&c.kept)));
     fn drop(&mut self, r: Resource<MenuCall>) -> wasmtime::Result<()> {
         // Lent for the call; Weld deletes it after (`call_menu`).
         let _ = r;
@@ -3611,6 +3680,8 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                         KeepsCall::Accepts(item) => b.accepts(&item),
                         KeepsCall::AcceptsTag(tag) => b.accepts_tag(&tag),
                         KeepsCall::TakeOnly => b.take_only(),
+                        KeepsCall::Slots(name, count) => b.slots(&name, count),
+                        KeepsCall::Holds => b.keeps_items_when_broken(),
                         KeepsCall::Number(name, max) => b.number(&name, max),
                     };
                 }
@@ -4039,7 +4110,7 @@ mod tests {
         load_packages(&mut reg, vec![package], &[]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         let keys: Vec<_> = reg.out.client.iter().map(|c| c.id.to_string()).collect();
-        assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken"]);
+        assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
         assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.18"));
@@ -4241,7 +4312,7 @@ mod tests {
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         // hello_wasm's glow block registers on_drops as its hook number 0; run it as the adapter would
         let glowstone = &steel_registry::vanilla_blocks::GLOWSTONE;
-        let hooks = BlockHooks { owner: ModRef::of("hello_wasm"), on: HookSet { drops: Some(Hook::Wasm(0)), ..HookSet::default() }, keeps: false };
+        let hooks = BlockHooks { owner: ModRef::of("hello_wasm"), on: HookSet { drops: Some(Hook::Wasm(0)), ..HookSet::default() }, keeps: false, holds: false };
         let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(glowstone)), hooks);
         let fixture = crate::test_support::fresh_test_world("wasm_on_drops");
         let drops_with = |tool: &ItemStack| {
@@ -4284,7 +4355,7 @@ mod tests {
             random_tick: Some(Hook::Wasm(0)),
             ..HookSet::default()
         };
-        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on, keeps: false });
+        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on, keeps: false, holds: false });
         let fixture = crate::test_support::fresh_test_world("wasm_reacting");
         let world = &fixture.world;
         crate::test_support::insert_ready_full_chunk(world, ChunkPos::new(0, 0));
@@ -4374,7 +4445,7 @@ mod tests {
 
         // Its other hooks reach what it keeps: hello_wasm's second of each kind are the mill's.
         let on = HookSet { neighbor_changed: Some(Hook::Wasm(1)), random_tick: Some(Hook::Wasm(1)), ..HookSet::default() };
-        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&vanilla_blocks::STONE)), BlockHooks { owner, on, keeps: true });
+        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&vanilla_blocks::STONE)), BlockHooks { owner, on, keeps: true, holds: false });
         let state = world.get_block_state(packaged);
         store(packaged).items().lock().set_item(0, ItemStack::empty());
         adapter.handle_neighbor_changed(state, world, packaged, &vanilla_blocks::STONE, false);
@@ -4397,6 +4468,111 @@ mod tests {
         run_block_ticks(world);
         assert!(owner.is_off(), "`broken` asked for a number it doesn't have");
         owner.switch_on_again();
+    }
+
+    /// Step 9f-4's calls, woven and as a package, on the same block side by side.
+    #[test]
+    fn a_packages_blocks_give_take_and_pull_as_woven_ones() {
+        use steel_registry::item_stack::ItemStack;
+        use steel_registry::{REGISTRY, RegistryExt as _, vanilla_blocks, vanilla_items};
+        use steel_utils::types::{InteractionHand, UpdateFlags};
+        use steel_utils::{BlockPos, ChunkPos, Direction, Identifier};
+
+        use crate::behavior::{BLOCK_BEHAVIORS, BlockHitResult, DefaultBlockBehavior, InventoryAccess};
+        use crate::inventory::container::Container as _;
+        use crate::mods::weld_api::adapter::ModBlockBehavior;
+        use crate::mods::weld_api::hooks::{BlockHooks, Hook, HookSet, ModRef};
+        use crate::mods::weld_api::kept::{KeptStore, run_block_ticks, work_as};
+        use crate::mods::weld_api::menus;
+
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        crate::behavior::init_behaviors();
+        crate::block_entity::init_block_entities();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        // Registered the same.
+        let woven = crate::mods::weld_api::registered().expect("registered");
+        let layout = |menus: &[Arc<menus::MenuDef>], id: &str| menus.iter().map(|m| m.layout.clone()).find(|l| l.id.to_string() == id).expect("a screen");
+        let (mine, theirs) = (layout(&woven.menus, "weld_test_kept:crate"), layout(&reg.out.menus, "hello_wasm:crate"));
+        assert_eq!((&mine.slots, &mine.groups, &mine.routes), (&theirs.slots, &theirs.groups, &theirs.routes));
+        let held_in = |r: &super::super::Registered, id: &str| r.client.iter().find(|c| c.id.to_string() == id).and_then(|c| c.block).expect("a block").holds_items;
+        assert!(held_in(woven, "weld_test_kept:crate") && held_in(&reg.out, "hello_wasm:crate"));
+
+        let owner = ModRef::of("hello_wasm");
+        let fixture = crate::test_support::fresh_test_world("wasm_kept_trade");
+        let world = &fixture.world;
+        crate::test_support::insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let depot = REGISTRY.blocks.by_key(&Identifier::new_static("weld_test_kept", "depot")).expect("a test block");
+        let state = depot.default_state();
+        let (a, b) = (BlockPos::new(2, 64, 2), BlockPos::new(10, 64, 2));
+        for pos in [a, b, a.above(), b.above()] {
+            assert!(world.set_block(pos, state, UpdateFlags::UPDATE_ALL));
+        }
+        // hello_wasm's second `on_used` and fourth `on_block_tick` are the depot's.
+        let on = HookSet { used: Some(Hook::Wasm(1)), ..HookSet::default() };
+        let packaged = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&vanilla_blocks::STONE)), BlockHooks { owner, on, keeps: true, holds: false });
+        let player = |name: &'static str, id| crate::test_support::TestPlayerBuilder::new(Arc::clone(world), name, id).build();
+        let (one, two) = (player("Woven", 1), player("Packaged", 2));
+        let store = |pos| KeptStore::at(world, pos).expect("a block entity");
+        let look = |pos: BlockPos, p: &crate::player::Player| {
+            let store = store(pos);
+            let items = store.items().lock();
+            let inside: Vec<_> = (0..6).map(|i| (items.get_item(i).item.key.clone(), items.get_item(i).count(), items.get_item(i).components_patch().clone())).collect();
+            drop(items);
+            let inv = p.inventory.lock();
+            let carried: Vec<_> = (0..41).map(|i| (inv.get_item(i).item.key.clone(), inv.get_item(i).count())).collect();
+            (inside, store.numbers(), carried)
+        };
+        let mut sword = ItemStack::new(&vanilla_items::DIAMOND_SWORD);
+        sword.set_enchantments(&[(Identifier::vanilla_static("sharpness"), 3)], false);
+        let hands = [
+            sword,
+            ItemStack::new(&vanilla_items::STICK),
+            ItemStack::with_count(&vanilla_items::IRON_ORE, 20),
+            ItemStack::with_count(&vanilla_items::IRON_ORE, 3),
+            ItemStack::new(&vanilla_items::STICK),
+            ItemStack::with_count(&vanilla_items::COAL, 64),
+            ItemStack::empty(),
+        ];
+        for (n, stack) in hands.into_iter().enumerate() {
+            for (pos, p) in [(a, &one), (b, &two)] {
+                p.inventory.lock().set_selected_item(stack.clone());
+                let hit = BlockHitResult { location: pos.get_center(), direction: Direction::Up, block_pos: pos, miss: false, inside: false, world_border_hit: false };
+                let mut inv = InventoryAccess::new(Arc::clone(&p.inventory), InteractionHand::MainHand);
+                if pos == a {
+                    BLOCK_BEHAVIORS.get_behavior(depot).use_item_on(state, world, pos, p, InteractionHand::MainHand, &hit, &mut inv);
+                } else {
+                    packaged.use_item_on(state, world, pos, p, InteractionHand::MainHand, &hit, &mut inv);
+                }
+            }
+            assert_eq!(look(a, &one), look(b, &two), "click {n}");
+        }
+        assert!(!owner.is_off());
+        assert!(store(b).numbers()[0] > 0, "it did count");
+        // Pulling from the one above, at its own pace.
+        for pos in [a, b] {
+            store(pos.above()).items().lock().set_item(4, ItemStack::with_count(&vanilla_items::COAL, 32));
+        }
+        for tick in 0..14 {
+            work_as(world, a, None);
+            work_as(world, b, Some((owner, 3)));
+            run_block_ticks(world);
+            assert_eq!(look(a, &one), look(b, &two), "tick {tick}");
+        }
+        assert_eq!(store(b.above()).items().lock().get_item(4).count(), 32 - 4 * 3, "every fourth tick, three");
+
+        // A button that takes from the hand.
+        let def = reg.out.menus.iter().find(|m| m.layout.id.path == "crate").map(Arc::clone).expect("the crate's screen");
+        let mut menu = menus::build(def, &two.inventory, 1, None, None, two.gameprofile.id());
+        two.inventory.lock().set_selected_item(ItemStack::with_count(&vanilla_items::COAL, 40));
+        assert!(menu.click_menu_button(0, &two));
+        menu.on_tick(&two);
+        assert!(two.inventory.lock().get_selected_item().is_empty(), "in the screen now");
+        assert!(!owner.is_off());
     }
 
     /// A package's screen (8c-3): registered with the woven builder, its button and tick hooks run in the
@@ -4423,7 +4599,7 @@ mod tests {
         assert_eq!(def.menu_type.slot_count, 2 + 36);
         let fixture = crate::test_support::fresh_test_world("wasm_menu");
         let player = crate::test_support::TestPlayerBuilder::new(Arc::clone(&fixture.world), "Polisher", 1).build();
-        let mut menu = menus::build(def, &player.inventory, 1, None, None);
+        let mut menu = menus::build(def, &player.inventory, 1, None, None, player.gameprofile.id());
         menus::test_put(&menu, 0, ItemStack::with_count(&DIAMOND, 3));
         assert!(menu.click_menu_button(0, &player));
         menu.on_tick(&player);
@@ -4488,7 +4664,7 @@ mod tests {
         let mut reg = Registrar::new(&mut registry);
         load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
         let on = HookSet { random_tick: Some(Hook::Wasm(0)), ..HookSet::default() };
-        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on, keeps: false });
+        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on, keeps: false, holds: false });
         let fixture = crate::test_support::fresh_test_world("wasm_batched");
         let world = &fixture.world;
         crate::test_support::insert_ready_full_chunk(world, ChunkPos::new(0, 0));
@@ -4539,7 +4715,7 @@ mod tests {
         load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
         let block = |hook: Hook<_>| {
             let on = HookSet { random_tick: Some(hook), ..HookSet::default() };
-            Arc::new(ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on, keeps: false }))
+            Arc::new(ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on, keeps: false, holds: false }))
         };
         // The package's hook reads the state and a property (two calls back into the server); the native one is
         // empty, so it shows what the lock, the timing and the re-read cost on their own.
@@ -4909,7 +5085,7 @@ mod tests {
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         assert_eq!(reg.out.packages[0].api_version, "0.1.2");
         let on = HookSet { random_tick: Some(Hook::Wasm(0)), ..HookSet::default() };
-        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on, keeps: false });
+        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on, keeps: false, holds: false });
         let fixture = crate::test_support::fresh_test_world("wasm_batched_old");
         let world = &fixture.world;
         crate::test_support::insert_ready_full_chunk(world, ChunkPos::new(0, 0));

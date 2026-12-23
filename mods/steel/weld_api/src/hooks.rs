@@ -285,6 +285,33 @@ impl World<'_> {
             super::writes::queue(self.world, super::writes::Change::Drop { pos: pos.into(), stacks });
         }
     }
+
+    /// Moves up to `n` items from the block at `from` to the one at `to`, as a hopper would: vanilla's containers and
+    /// mods', each by its own rules for what goes in and out. Only `item`, or anything for `None`:
+    /// `world.move_items(chest, ctx.pos(), "minecraft:coal", 1)`. Nothing moves where there's no container.
+    pub fn move_items<'s>(&self, from: Pos, to: Pos, item: impl Into<Option<&'s str>>, n: i32) {
+        let item = match item.into() {
+            None => None,
+            Some(key) => match key.parse::<Identifier>().ok().and_then(|id| REGISTRY.items.by_key(&id)) {
+                Some(item) => Some(item),
+                None => return log::error!("[Weld API] mod `{}`: \"{key}\" is not an item, so none is moved", self.owner),
+            },
+        };
+        super::writes::queue(self.world, super::writes::Change::Items { from: from.into(), to: to.into(), item, n });
+    }
+
+    /// The number `name` of the block at `pos` (its own `.number` or progress bar), any mod's; `None` when it keeps none
+    /// of that name.
+    #[must_use]
+    pub fn number(&self, pos: Pos, name: &str) -> Option<i32> {
+        super::kept::moving::number(self.world, pos.into(), name)
+    }
+
+    /// Moves up to `n` of the number `name` (energy, a fluid) from one block to another, both keeping a number of that name:
+    /// as much as the first has and the other's max allows.
+    pub fn move_number(&self, from: Pos, to: Pos, name: &str, n: i32) {
+        super::writes::queue(self.world, super::writes::Change::Number { from: from.into(), to: to.into(), name: name.to_owned(), n });
+    }
 }
 
 /// What an `on_used` hook gets.
@@ -307,6 +334,16 @@ impl UseContext<'_> {
     #[must_use]
     pub const fn kept(&self) -> Option<&super::kept::Kept> {
         self.kept.as_ref()
+    }
+    /// Moves up to `n` of the items in the hand used into a slot of the block, as they are (enchantments and all), as far
+    /// as the slot accepts them; returns how many moved. In creative mode the hand keeps them.
+    pub fn put_held(&self, slot: &str, n: i32) -> i32 {
+        self.kept.as_ref().expect("put_held is for a block that keeps something").put_held(slot, n)
+    }
+    /// Moves up to `n` items from a slot of the block to the player, as they are, as far as they fit; returns how many
+    /// moved.
+    pub fn give(&self, slot: &str, n: i32) -> i32 {
+        self.kept.as_ref().expect("give is for a block that keeps something").give(slot, n)
     }
     /// Sends `data` to the mod's client part in this player's game, on `channel` (client.md 8f); dropped
     /// for a player whose game doesn't run it (`has_client_code`).
@@ -651,6 +688,8 @@ pub(crate) struct BlockHooks {
     pub on: HookSet,
     /// Whether the block keeps items or numbers (`kept`): its hooks run with them locked.
     pub keeps: bool,
+    /// Whether its item holds them (`keeps_items_when_broken`).
+    pub holds: bool,
 }
 
 /// What an `on_used` that ran leaves to do: its world changes, then the screen it asked for.
@@ -710,7 +749,7 @@ impl BlockHooks {
             pos: pos.into(),
             state: State { state },
             face: face.into(),
-            kept: self.lend(world, pos, Some(player)).ok()?,
+            kept: self.lend(world, pos, Some(player)).ok()?.map(|k| k.with_player(player, hand)),
             open: std::cell::RefCell::default(),
         };
         let limits = Limits::from_settings();
@@ -1522,7 +1561,7 @@ mod tests {
         let pos = BlockPos::new(0, 64, 0);
         let pickaxe = ItemStack::new(&vanilla_items::IRON_PICKAXE);
         let drops_with = |owner: &'static str, hook: DropsHook| {
-            let hooks = BlockHooks { owner: ModRef::of(owner), on: HookSet { drops: Some(Hook::Native(hook)), ..HookSet::default() }, keeps: false };
+            let hooks = BlockHooks { owner: ModRef::of(owner), on: HookSet { drops: Some(Hook::Native(hook)), ..HookSet::default() }, keeps: false, holds: false };
             let adapter = crate::mods::weld_api::adapter::ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(ore)), hooks);
             let context = BlockLootContext::new(world, pos).with_tool(&pickaxe);
             let items = adapter.get_drops(state, &context).unwrap();

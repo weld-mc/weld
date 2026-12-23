@@ -10,7 +10,17 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.9.jar` (branch `holiday` th
 | 3 | 9f-2 | Two players look at the same polisher | Same items and bar for both, normal speed |
 | 4 | 9f-2 | A comparator beside a polisher with items | It gives a signal, stronger with more in it |
 | 5 | 9f-3 | Tests 1 to 4 with Example Gems as a package (`WELD_PACKAGE_INSTEAD`) | The same |
+| 6 | 9f-4 | Craft a Ruby Crate (a ruby in the middle of eight planks), place it, shift-click things in and out | Works as a chest; no items flicker back |
+| 7 | 9f-4 | Break a full crate, look at the item's tooltip, place it again | One item that lists what's in it; everything is back, also after breaking it in creative |
+| 8 | 9f-4 | Put a crate or a shulker box in a crate, and a crate in a shulker box | Refused, both by clicking and by shift-click |
+| 9 | 9f-4 | Put rubies in a crate right beside a Ruby Polisher | The polisher takes one a second, up to 16; it still polishes one per press |
+| 10 | 9f-4 | Keep the polisher's screen open while a ruby finishes | The sparkle over the output is back |
 
 ## Decided by Claude meanwhile (easy to change)
 
 - Example Gems' polisher polishes one ruby per press, as the design has it.
+- A crate whose mod dropped some of its slots lets the items of those slots fall out loose when it's broken; it doesn't
+  hide them in the item.
+- The hooks' calls take a whole grid by its name as well as one slot, and `ctx.send_to_viewers(..)` was added (neither
+  was in the design).
+- A block's own `move_items` doesn't wake it, so `sleep_for(20)` really is "once a second".

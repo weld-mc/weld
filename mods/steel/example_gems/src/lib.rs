@@ -118,13 +118,21 @@ pub fn register(reg: &mut Registrar) {
         })
         // Its work, whether or not anyone looks: the button starts a ruby, and it's polished when the bar is full.
         .on_block_tick(move |ctx| match ctx.data("progress") {
-            0 => ctx.sleep(), // nothing to do until something changes
+            // Nothing to do until something changes; but beside a Ruby Crate it takes a ruby from it once a second.
+            0 => match sides(ctx.pos()).into_iter().find(|p| ctx.block_at(*p).is("example_gems:ruby_crate")) {
+                Some(beside) if ctx.count("input") < 16 => {
+                    ctx.world().move_items(beside, ctx.pos(), "example_gems:ruby", 1);
+                    ctx.sleep_for(20);
+                }
+                _ => ctx.sleep(),
+            },
             _ if ctx.count("input") == 0 => ctx.set_data("progress", 0), // the ruby was taken out
             n if n < polish_ticks => ctx.set_data("progress", n + 1),
             _ => {
                 // With a full output it waits here, the bar full.
                 if ctx.convert("input", 1, "output", "example_gems:polished_ruby", 1) {
                     ctx.set_data("progress", 0);
+                    ctx.send_to_viewers("polished", &[]); // the client part's sparkle
                     polished.update(&ctx.world(), ctx.pos(), |n| *n.get_or_insert(0) += 1);
                 }
             }
@@ -161,7 +169,7 @@ pub fn register(reg: &mut Registrar) {
 
     // A storage block of nine rubies. Its drops (`loot_table/blocks/ruby_block.json`), its recipes (both ways,
     // and smelting the ore) and its `c:storage_blocks` tags are data files (`data/`), as a Fabric mod ships
-    // them. Registered last, so the earlier ids stay put.
+    // them.
     let block = reg
         .block("ruby_block")
         .copy_of("minecraft:emerald_block")
@@ -169,6 +177,26 @@ pub fn register(reg: &mut Registrar) {
         .mined_with(Tool::Pickaxe, Tier::Iron)
         .register();
     reg.block_item(block);
+
+    // The Ruby Crate (step 9f-4): 27 slots in one call, and like a shulker box it keeps its items when it's broken, so
+    // it can be carried full. A Ruby Polisher beside it takes its rubies from it.
+    let inside = reg
+        .menu("crate")
+        .slots("items", 8, 18, 9, 3)
+        .player_inventory(8, 84)
+        .shift_click("items", "player", Fill::Backward)
+        .shift_click("player", "items", Fill::Forward)
+        .register();
+    let ruby_crate = reg
+        .block("ruby_crate")
+        .copy_of("minecraft:oak_planks")
+        .looks_like("minecraft:crafting_table")
+        .drops(Loot::itself())
+        .keeps(inside)
+        .keeps_items_when_broken()
+        .register();
+    reg.block_item(ruby_crate);
+    reg.block_tag("minecraft:mineable/axe", ruby_crate);
 
     // Its creative tab, for players with Weld Client: all of the mod's items, a ruby on the tab.
     reg.creative_tab().icon("ruby").name("Gems");
@@ -251,6 +279,11 @@ pub fn register(reg: &mut Registrar) {
             Ok(1)
         })))
         .register();
+}
+
+/// The six positions around `p`.
+fn sides(p: Pos) -> [Pos; 6] {
+    [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].map(|(x, y, z)| Pos { x: p.x + x, y: p.y + y, z: p.z + z })
 }
 
 /// The ruby ore touching `start` (corners too), nearest first, up to `most` blocks; `start` itself is

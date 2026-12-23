@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "pattern": [
+    "###",
+    "#R#",
+    "###"
+  ],
+  "key": {
+    "#": "#minecraft:planks",
+    "R": "#c:gems/ruby"
+  },
+  "result": {
+    "id": "example_gems:ruby_crate"
+  }
+}

@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use steel_registry::blocks::BlockRef;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::menu_type::{MenuType, MenuTypeRef};
-use steel_registry::{REGISTRY, Registry, RegistryExt, TaggedRegistryExt};
+use steel_registry::{Registry, RegistryExt};
 use steel_utils::locks::IntoShared as _;
 use steel_utils::{BlockPos, Downcast as _, Identifier};
 use text_components::TextComponent;
@@ -34,7 +34,7 @@ use crate::player::Player;
 use crate::world::World as SteelWorld;
 
 use super::hooks::{Held, Hook, Limits, ModRef, Pos, World};
-use super::kept::{Kept, KeptBlock, KeptLayout, KeptStore, Viewer};
+use super::kept::{Kept, KeptBlock, KeptLayout, KeptStore, Viewer, slots};
 
 /// Button presses waiting in one menu; more are dropped (bug P1).
 pub const MAX_PENDING: usize = 8;
@@ -85,6 +85,15 @@ pub struct SlotLayout {
     pub accepts: Accepts,
 }
 
+/// A grid of slots, `.slots(..)`: routes, `accepts` and hooks name it as one (bundle format 10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupLayout {
+    pub name: String,
+    /// Its slots, by place in `Layout::slots`; they're named `<name>.0` and on.
+    pub first: usize,
+    pub count: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgressLayout {
     pub name: String,
@@ -126,6 +135,8 @@ pub struct Layout {
     pub background: Option<Identifier>,
     pub title: (i32, i32),
     pub slots: Vec<SlotLayout>,
+    /// The grids among them, in order.
+    pub groups: Vec<GroupLayout>,
     /// Where the player's inventory is drawn (its first item), if the screen shows it.
     pub player_inventory: Option<(i32, i32)>,
     pub routes: Vec<RouteLayout>,
@@ -145,9 +156,21 @@ impl Layout {
         self.slots.len() + if self.player_inventory.is_some() { 36 } else { 0 }
     }
 
-    /// A slot's index.
-    pub(crate) fn slot(&self, name: &str) -> Option<usize> {
-        self.slots.iter().position(|s| s.name == name)
+    /// The slots as routes and the server's menu have them: a loose slot alone, a grid as one range.
+    pub(crate) fn parts(&self) -> Vec<(&str, std::ops::Range<usize>)> {
+        let mut out = Vec::new();
+        let mut groups = self.groups.iter().peekable();
+        let mut i = 0;
+        while i < self.slots.len() {
+            if let Some(g) = groups.next_if(|g| g.first == i) {
+                out.push((g.name.as_str(), i..i + g.count));
+                i += g.count;
+            } else {
+                out.push((self.slots[i].name.as_str(), i..i + 1));
+                i += 1;
+            }
+        }
+        out
     }
 
     /// Everything wrong with the layout (bug M5 and the routes SteelMC would refuse with a panic).
@@ -168,14 +191,17 @@ impl Layout {
         };
         // Slot squares (and the inventory's) mustn't overlap: the client couldn't tell them apart.
         let mut squares: Vec<(String, i32, i32, i32, i32)> = Vec::new();
+        let parts = self.parts();
+        for (n, at) in &parts {
+            name(n, &mut out);
+            match &self.slots[at.start].accepts {
+                Accepts::Item(id) if registry.items.by_key(id).is_none() => out.push(format!("slot \"{n}\": \"{id}\" is not an item")),
+                _ => {}
+            }
+        }
         for s in &self.slots {
-            name(&s.name, &mut out);
             if !inside(s.x - 1, s.y - 1, SLOT_SIZE, SLOT_SIZE) {
                 out.push(format!("slot \"{}\" is outside the screen", s.name));
-            }
-            match &s.accepts {
-                Accepts::Item(id) if registry.items.by_key(id).is_none() => out.push(format!("slot \"{}\": \"{id}\" is not an item", s.name)),
-                _ => {}
             }
             squares.push((format!("slot \"{}\"", s.name), s.x - 1, s.y - 1, SLOT_SIZE, SLOT_SIZE));
         }
@@ -210,7 +236,7 @@ impl Layout {
                 out.push(format!("button \"{}\" is outside the screen", b.name));
             }
         }
-        let known = |n: &str| self.slot(n).is_some() || (n == PLAYER && self.player_inventory.is_some());
+        let known = |n: &str| parts.iter().any(|(p, _)| *p == n) || (n == PLAYER && self.player_inventory.is_some());
         let mut sources = HashSet::new();
         for r in &self.routes {
             for n in std::iter::once(&r.from).chain(&r.to) {
@@ -290,7 +316,8 @@ pub struct MenuBuilder<'r, 'a> {
 #[derive(Clone, Copy)]
 enum Last {
     None,
-    Slot,
+    /// The last so many slots: one, or a grid.
+    Slots(usize),
     Progress,
     Button,
 }
@@ -308,6 +335,7 @@ impl<'r, 'a> MenuBuilder<'r, 'a> {
                 background: None,
                 title: (8, 6),
                 slots: Vec::new(),
+                groups: Vec::new(),
                 player_inventory: None,
                 routes: Vec::new(),
                 fallback: false,
@@ -348,26 +376,46 @@ impl<'r, 'a> MenuBuilder<'r, 'a> {
     /// pixel up and left). It takes anything until `accepts` or `take_only` say otherwise.
     pub fn slot(mut self, name: &str, x: i32, y: i32) -> Self {
         self.layout.slots.push(SlotLayout { name: name.to_owned(), x, y, accepts: Accepts::Anything });
-        self.last = Last::Slot;
+        self.last = Last::Slots(1);
         self
     }
 
-    fn last_slot(&mut self, setting: &str) -> Option<&mut SlotLayout> {
-        if matches!(self.last, Last::Slot) {
-            return self.layout.slots.last_mut();
+    /// A grid of slots, `columns` by `rows`, its first item drawn at `x`, `y`: `.slots("items", 8, 18, 9, 3)` is a
+    /// chest's. `accepts` and `take_only` after it, shift-clicks and the hooks' calls take the grid by its name, as one;
+    /// a single slot of it is "items.0" to "items.26" in hooks.
+    pub fn slots(mut self, name: &str, x: i32, y: i32, columns: i32, rows: i32) -> Self {
+        // Bigger ones don't fit a screen.
+        if !(1..=MAX_SIZE / SLOT_SIZE).contains(&columns) || !(1..=MAX_SIZE / SLOT_SIZE).contains(&rows) {
+            self.errors.push(format!("slots \"{name}\": {columns} by {rows} is not a grid that fits a screen"));
+            self.last = Last::Slots(0);
+            return self;
         }
-        self.errors.push(format!("{setting} goes right after a slot"));
-        None
+        let first = self.layout.slots.len();
+        for i in 0..columns * rows {
+            let (x, y) = (x.saturating_add(i % columns * SLOT_SIZE), y.saturating_add(i / columns * SLOT_SIZE));
+            self.layout.slots.push(SlotLayout { name: format!("{name}.{i}"), x, y, accepts: Accepts::Anything });
+        }
+        let count = self.layout.slots.len() - first;
+        self.layout.groups.push(GroupLayout { name: name.to_owned(), first, count });
+        self.last = Last::Slots(count);
+        self
+    }
+
+    /// Sets what the last slot or grid accepts.
+    fn last_accepts(&mut self, setting: &str, accepts: &Accepts) {
+        let Last::Slots(n) = self.last else {
+            self.errors.push(format!("{setting} goes right after a slot"));
+            return;
+        };
+        for s in self.layout.slots.iter_mut().rev().take(n) {
+            s.accepts = accepts.clone();
+        }
     }
 
     /// The slot takes only this item from the player.
     pub fn accepts(mut self, item: &str) -> Self {
         match item.parse() {
-            Ok(id) => {
-                if let Some(s) = self.last_slot("accepts") {
-                    s.accepts = Accepts::Item(id);
-                }
-            }
+            Ok(id) => self.last_accepts("accepts", &Accepts::Item(id)),
             Err(_) => self.errors.push(format!("accepts: \"{item}\" is not a valid id")),
         }
         self
@@ -376,11 +424,7 @@ impl<'r, 'a> MenuBuilder<'r, 'a> {
     /// The slot takes only items in this item tag from the player.
     pub fn accepts_tag(mut self, tag: &str) -> Self {
         match tag.parse() {
-            Ok(id) => {
-                if let Some(s) = self.last_slot("accepts_tag") {
-                    s.accepts = Accepts::Tag(id);
-                }
-            }
+            Ok(id) => self.last_accepts("accepts_tag", &Accepts::Tag(id)),
             Err(_) => self.errors.push(format!("accepts_tag: \"{tag}\" is not a valid id")),
         }
         self
@@ -388,9 +432,7 @@ impl<'r, 'a> MenuBuilder<'r, 'a> {
 
     /// The player only takes from the slot (an output); the mod's hooks still put items in.
     pub fn take_only(mut self) -> Self {
-        if let Some(s) = self.last_slot("take_only") {
-            s.accepts = Accepts::Nothing;
-        }
+        self.last_accepts("take_only", &Accepts::Nothing);
         self
     }
 
@@ -534,9 +576,9 @@ impl<'r, 'a> MenuBuilder<'r, 'a> {
         }
         problems.extend(layout.problems(reg.registry));
         // A slot's tag may come from a mod's data file: checked once the tags are resolved.
-        for s in &layout.slots {
-            if let Accepts::Tag(t) = &s.accepts {
-                let error = format!("mod `{}`: menu \"{name}\": slot \"{}\": item tag \"{t}\" doesn't exist", reg.owner(), s.name);
+        for (slot, at) in layout.parts() {
+            if let Accepts::Tag(t) = &layout.slots[at.start].accepts {
+                let error = format!("mod `{}`: menu \"{name}\": slot \"{slot}\": item tag \"{t}\" doesn't exist", reg.owner());
                 reg.tags.need("item", t.to_string(), error);
             }
         }
@@ -615,7 +657,8 @@ pub(crate) fn open(menu: ModMenu, title: TextComponent, player: &Player, from: O
     let def = Arc::clone(def);
     let inventory = Arc::clone(&player.inventory);
     let from = from.filter(|_| def.from_block || kept.is_some());
-    player.open_menu(title, move |context| build(def, &inventory, context.container_id, from, kept));
+    let player_id = player.gameprofile.id();
+    player.open_menu(title, move |context| build(def, &inventory, context.container_id, from, kept, player_id));
 }
 
 /// The menu: the screen's slots over a container of its own, or the block's (`kept`), the player's inventory, the
@@ -626,23 +669,23 @@ pub(crate) fn build(
     container_id: u8,
     from: Option<(BlockPos, BlockRef)>,
     kept: Option<Arc<KeptStore>>,
+    player_id: Uuid,
 ) -> Menu {
     let layout = &def.layout;
     // A block's container has the screen's slots first, in the same order (`KeptLayout`).
     let container = kept.as_ref().map_or_else(|| ContainerRef::from(SimpleContainer::new(layout.slots.len()).into_shared()), |k| k.container.clone());
     let storage = container.container_id();
     let mut b = SteelMenuBuilder::new(def.menu_type, container_id);
-    let sections: Vec<Section> = layout
-        .slots
-        .iter()
-        .enumerate()
-        .map(|(i, s)| b.section_at(&container, [i], section_kind(&s.accepts)))
-        .collect();
+    // A grid is one section, so shift-clicks fill it as vanilla fills a chest (bug F14: the client does the same).
+    let holds = kept.as_ref().is_some_and(|k| k.layout.holds);
+    let parts = layout.parts();
+    let sections: Vec<Section> =
+        parts.iter().map(|(_, at)| b.section_at(&container, at.clone(), section_kind(&layout.slots[at.start].accepts, holds))).collect();
     let player = layout.player_inventory.map(|_| b.player_inventory(inventory));
     let numbers = kept.as_ref().map(|k| k.numbers()).unwrap_or_default();
     let bar = |i: usize| numbers.get(i).map_or(0, |&n| i16::try_from(n).unwrap_or(i16::MAX));
     let data: Vec<DataSlot> = (0..layout.progress.len()).map(|i| b.data_slot(bar(i))).collect();
-    let section = |name: &str| sections[layout.slot(name).expect("checked at registration")];
+    let section = |name: &str| sections[parts.iter().position(|(n, _)| *n == name).expect("checked at registration")];
     let fill = |f: Fill| if f == Fill::Forward { FillDirection::Forward } else { FillDirection::Backward };
     let mut from_player: Option<(Vec<Section>, Fill)> = None;
     for r in &layout.routes {
@@ -674,16 +717,16 @@ pub(crate) fn build(
     if kept.is_none() && !sections.is_empty() {
         b.drain(sections.clone());
     }
-    let viewer = kept.as_ref().map(Viewer::new);
+    let viewer = kept.as_ref().map(|k| Viewer::new(k, player_id));
     b.build(WeldMenuKind { def, storage, data, pending: Vec::new(), from, kept, _viewer: viewer })
 }
 
-fn section_kind(accepts: &Accepts) -> SectionKind {
+/// `holds`: the block's item holds its items, so shulker boxes and the like stay out (bug F13).
+fn section_kind(accepts: &Accepts, holds: bool) -> SectionKind {
     match accepts.clone() {
-        Accepts::Anything => SectionKind::Normal,
+        Accepts::Anything if !holds => SectionKind::Normal,
         Accepts::Nothing => SectionKind::take_only(),
-        Accepts::Item(id) => SectionKind::restricted(move |_, stack: &ItemStack| stack.item.key == id),
-        Accepts::Tag(tag) => SectionKind::restricted(move |_, stack: &ItemStack| REGISTRY.items.is_in_tag(stack.item, &tag)),
+        rule => SectionKind::restricted(move |_, stack: &ItemStack| slots::accepts(&rule, stack) && (!holds || slots::may_nest(stack))),
     }
 }
 
@@ -754,6 +797,7 @@ impl WeldMenuKind {
             None => (Arc::clone(&self.def.kept), self.data.iter().map(|d| i32::from(d.get(behavior))).collect()),
         };
         let Some(kept) = Kept::new(layout, self.kept.clone(), self.storage, guard, &numbers) else { return };
+        let kept = kept.with_player(player, super::hooks::Hand::Main);
         let world = player.get_world();
         let ctx = MenuContext { player, world: &world, def: &self.def, from: self.from, kept };
         let done = self.def.owner.enter_writing(hook, Limits::from_settings(), |live| f(live, &ctx));
@@ -947,6 +991,36 @@ impl MenuContext<'_> {
         self.kept.convert(from, n, to, item, m)
     }
 
+    /// Moves up to `n` of the items in the player's main hand into a slot, as they are (enchantments and all), as far as
+    /// the slot accepts them; returns how many moved. In creative mode the hand keeps them.
+    pub fn put_held(&self, slot: &str, n: i32) -> i32 {
+        self.kept.put_held(slot, n)
+    }
+
+    /// Moves up to `n` items from a slot to the player, as they are, as far as they fit; returns how many moved.
+    pub fn give(&self, slot: &str, n: i32) -> i32 {
+        self.kept.give(slot, n)
+    }
+
+    /// The names of a grid's slots, "items.0" and on. The other calls take the grid's own name too.
+    #[must_use]
+    pub fn slots(&self, group: &str) -> Vec<String> {
+        self.kept.slots(group)
+    }
+
+    /// What the item in a slot becomes in a furnace, by the server's recipes: `how` is "smelting", "blasting", "smoking"
+    /// or "campfire_cooking".
+    #[must_use]
+    pub fn cooked(&self, how: &str, slot: &str) -> Option<slots::Cooked> {
+        self.kept.cooked(how, slot)
+    }
+
+    /// How long the item in a slot burns as fuel, in ticks; 0 when it's none.
+    #[must_use]
+    pub fn fuel_ticks(&self, slot: &str) -> i32 {
+        self.kept.fuel_ticks(slot)
+    }
+
     /// A progress bar's value.
     #[must_use]
     pub fn data(&self, name: &str) -> i32 {
@@ -973,44 +1047,6 @@ impl MenuContext<'_> {
     pub(crate) fn from_block(&self) -> Option<BlockRef> {
         self.from.map(|(_, b)| b)
     }
-}
-
-/// Puts up to `n` of `item` on a stack (empty, or the same item); returns how many didn't fit.
-pub(crate) fn insert_into(s: &mut ItemStack, item: &str, n: i32) -> Result<i32, String> {
-    let Some(item) = item.parse::<Identifier>().ok().and_then(|id| REGISTRY.items.by_key(&id)) else {
-        return Err(format!("\"{item}\" is not an item"));
-    };
-    let n = n.max(0);
-    let room = if s.is_empty() {
-        ItemStack::new(item).max_stack_size()
-    } else if ItemStack::is_same_item_same_components(s, &ItemStack::new(item)) {
-        s.max_stack_size() - s.count()
-    } else {
-        0
-    };
-    let put = n.min(room.max(0));
-    if put > 0 {
-        if s.is_empty() {
-            *s = ItemStack::with_count(item, put);
-        } else {
-            s.set_count(s.count() + put);
-        }
-    }
-    Ok(n - put)
-}
-
-/// Moves `n` from one stack to another, all or nothing.
-pub(crate) fn move_between(source: &mut ItemStack, target: &mut ItemStack, n: i32) -> bool {
-    let fits = n > 0
-        && source.count() >= n
-        && (target.is_empty() || ItemStack::is_same_item_same_components(source, target))
-        && target.count() + n <= source.max_stack_size();
-    if !fits {
-        return false;
-    }
-    let moved = source.split(n);
-    *target = if target.is_empty() { moved } else { target.copy_with_count(target.count() + n) };
-    true
 }
 
 /// A WebAssembly mod's screen number `n` (as its `register` returned it): its `n`-th screen.

@@ -259,6 +259,8 @@ pub(crate) fn send(player: &Player, owner: &str, channel: &str, data: &[u8]) {
     if !valid_channel(channel) || body.len() > MAX_BODY {
         log::debug!("[Weld API] {owner}: a message on \"{channel}\" of {} bytes isn't sent (too large, or a bad channel)", data.len());
     } else if has_code(player, owner) {
+        #[cfg(test)]
+        tests::SENT.with_borrow_mut(|sent| sent.push((player.gameprofile.id(), body.clone())));
         super::hud::send_weld(player, "mod", &body);
     } else {
         log::debug!("[Weld API] {owner}: {} runs no client code for it; \"{channel}\" isn't sent", player.gameprofile.name());

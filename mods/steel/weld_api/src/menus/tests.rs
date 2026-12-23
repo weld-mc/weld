@@ -77,7 +77,7 @@ fn scene(name: &'static str) -> Scene {
 }
 
 fn open(def: &Arc<MenuDef>, s: &Scene) -> Menu {
-    build(Arc::clone(def), &s.player.inventory, 1, Some((s.pos, &vanilla_blocks::CRAFTING_TABLE)), None)
+    build(Arc::clone(def), &s.player.inventory, 1, Some((s.pos, &vanilla_blocks::CRAFTING_TABLE)), None, s.player.gameprofile.id())
 }
 
 fn kind(menu: &Menu) -> &WeldMenuKind {
@@ -271,7 +271,7 @@ fn slot_moves_are_each_all_or_nothing() {
     assert!(reg.errors.is_empty(), "{:?}", reg.errors);
     let def = Arc::clone(&reg.out.menus[0]);
     let s = scene("weld_menu_moves");
-    let mut menu = build(def, &s.player.inventory, 1, None, None);
+    let mut menu = build(def, &s.player.inventory, 1, None, None, s.player.gameprofile.id());
     assert!(menu.click_menu_button(0, &s.player));
     menu.on_tick(&s.player);
     assert_eq!(

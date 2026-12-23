@@ -262,7 +262,7 @@ mod tests {
         let ore = REGISTRY.blocks.by_key(&Identifier::new("example_gems", "ruby_ore")).unwrap();
         let fixture = crate::test_support::fresh_test_world("loot_declared");
         let pickaxe = ItemStack::new(&vanilla_items::IRON_PICKAXE);
-        let hooks = super::super::hooks::BlockHooks { owner: ModRef::of("example_gems"), on: super::super::hooks::HookSet::default(), keeps: false };
+        let hooks = super::super::hooks::BlockHooks { owner: ModRef::of("example_gems"), on: super::super::hooks::HookSet::default(), keeps: false, holds: false };
         let adapter = super::super::adapter::ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(ore)), hooks);
         let context = BlockLootContext::new(&fixture.world, BlockPos::new(0, 64, 0)).with_tool(&pickaxe);
         adapter.get_drops(REGISTRY.blocks.get_default_state_id(ore), &context).unwrap();
