@@ -10,6 +10,7 @@ pub(crate) mod components;
 pub(crate) mod decor;
 pub(crate) mod enchantments;
 pub mod entries;
+pub(crate) mod features;
 pub mod loot;
 pub mod recipes;
 pub mod tags;
@@ -42,8 +43,29 @@ pub(crate) enum Kind {
     LootTable { key: String },
     /// `data/<ns>/<enchantment, damage_type, trim_material, ..>/<path>.json`: an entry of that registry.
     Entry { of: Of, key: String },
+    /// `data/<ns>/worldgen/<feature, placed_feature, processor_list>/<path>.json`.
+    World { folder: World, key: String },
     /// `data/<ns>/predicate/<path>.json`: the predicate `<ns>:<path>`, which loot tables may name.
     Predicate { key: String },
+}
+
+/// The folders under `worldgen/` that are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum World {
+    Feature,
+    PlacedFeature,
+    ProcessorList,
+}
+
+impl World {
+    /// What one file is, in messages.
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::Feature => "feature",
+            Self::PlacedFeature => "placed feature",
+            Self::ProcessorList => "processor list",
+        }
+    }
 }
 
 /// The patch of weld_api from which packages' data files are read.
@@ -140,6 +162,22 @@ pub(crate) fn classify(path: &str) -> Result<Kind, String> {
                 _ if let Some(of) = entries::of_folder(kind) => Kind::Entry { of, key },
                 _ => Kind::Predicate { key },
             })
+        }
+        "worldgen" => {
+            let (sub, name) = inner.split_once('/').unwrap_or((inner, ""));
+            let folder = match sub {
+                "feature" => World::Feature,
+                "placed_feature" => World::PlacedFeature,
+                "processor_list" => World::ProcessorList,
+                "configured_feature" => return Err("`worldgen/configured_feature/` is the folder's old name; in 26.3 it's `worldgen/feature/`".into()),
+                _ => return Err(format!("Weld doesn't read `worldgen/{sub}` data files")),
+            };
+            let what = folder.word();
+            let Some(name) = name.strip_suffix(".json") else { return Err(format!("a {what} file must be a .json file")) };
+            if name.is_empty() || !name.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/')) {
+                return Err(format!("\"{name}\" is not a valid {what} name (a-z, 0-9, _, -, . and /)"));
+            }
+            Ok(Kind::World { folder, key: format!("{ns}:{name}") })
         }
         "recipes" | "loot_tables" => Err(format!("`{kind}/` is the folder's old name; since 1.21 it's `{}/`", kind.trim_end_matches('s'))),
         _ => Err(format!("Weld doesn't read `{kind}` data files")),

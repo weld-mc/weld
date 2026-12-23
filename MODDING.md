@@ -168,6 +168,28 @@ moves can't be lent (a build error). Another injection that edits inside a moved
 there (to send packets or wait on I/O before deciding). The weave refuses it on other kinds and on functions that
 aren't async.
 
+`target` can also name a `static` set up by `LazyLock::new(|| { .. })`: the closure's body is then what `head`, `tail`,
+`before`, `after` and the others work on, so a list a server fills once can get more in it.
+
+### Inserting modules (`[[insert]]`)
+
+```toml
+[[insert]]                   # a file of the mod's becomes a module at the root of one of the server's crates
+crate = "steel-registry"
+module = "weld"              # steel_registry::weld
+source = "insert/steel_registry.rs"
+build = true                 # optional: into the crate's build script instead
+
+[[insert]]                   # a copy of one of the server's own files, for code that only its build script has
+crate = "steel-registry"
+module = "weld_feature_files"
+copy = "steel-registry/build/features/data.rs"
+rename = { "crate::shared_structs" = "crate::weld_build_shared" }   # optional: text replaced in the copy
+```
+
+For a hook in a crate the core crate depends on, which can't see the mods. A `rename` that isn't in the file any more stops
+the weave.
+
 ### Changing types
 
 ```toml

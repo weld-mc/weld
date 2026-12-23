@@ -245,7 +245,14 @@ pub struct Insert {
     /// The module's name: it becomes `<crate>::<module>`.
     pub module: String,
     /// The module's source, a file in the mod's folder.
-    pub source: String,
+    pub source: Option<String>,
+    /// Instead of `source`: a file of the server itself, copied. For code that only another part of the server
+    /// has, such as a reader in a crate's build script.
+    pub copy: Option<String>,
+    /// With `copy`: text to replace in it, usually paths (`"crate::shared" = "crate::weld_shared"`). Each must be
+    /// there, so a change in the server stops the weave instead of the compiler.
+    #[serde(default)]
+    pub rename: BTreeMap<String, String>,
     /// Into the crate's build script instead of its library (next to the script, declared in it), for
     /// code that changes what the build script generates.
     #[serde(default)]

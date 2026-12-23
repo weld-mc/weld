@@ -424,6 +424,10 @@ enum Op {
     /// An attribute, and a change to one of vanilla's (0.1.19).
     Attribute(String, super::attributes::AttributeSpec),
     ChangeAttribute(String, super::attributes::AttributeSpec),
+    /// An ore (0.1.19).
+    Ore(String, super::features::OreSpec),
+    /// A placed feature for biomes, in this step, or out of them (0.1.19).
+    Generate(String, Option<super::features::Step>, String),
     /// An enchantment the package has code for (0.1.19).
     EnchantmentCode(String),
     /// An effect with its hooks, and a potion (0.1.19).
@@ -1385,6 +1389,39 @@ impl weld::api::registrar::Host for State {
     }
     fn change_attribute(&mut self, name: String, range: Option<(f64, f64)>, on: Vec<(String, f64)>) {
         self.ops.push(Op::ChangeAttribute(name, super::attributes::AttributeSpec { range, on, ..Default::default() }));
+    }
+    fn ore(&mut self, name: String, p: weld::api::registrar::OreParts) {
+        use super::features::{OreSpec, OreSpread};
+        let spread = if p.even { OreSpread::Even } else { OreSpread::Middle };
+        let spec = OreSpec {
+            replaces: p.replaces,
+            vein: p.vein,
+            per_chunk: p.per_chunk,
+            one_in: p.one_in,
+            between: p.between,
+            spread,
+            hidden: p.hidden,
+            biomes: p.biomes,
+        };
+        self.ops.push(Op::Ore(name, spec));
+    }
+    fn generate(&mut self, feature: String, step: Option<weld::api::registrar::Step>, biomes: String) {
+        use super::features::Step;
+        use weld::api::registrar::Step as W;
+        let step = step.map(|s| match s {
+            W::RawGeneration => Step::RawGeneration,
+            W::Lakes => Step::Lakes,
+            W::LocalModifications => Step::LocalModifications,
+            W::UndergroundStructures => Step::UndergroundStructures,
+            W::SurfaceStructures => Step::SurfaceStructures,
+            W::Strongholds => Step::Strongholds,
+            W::UndergroundOres => Step::UndergroundOres,
+            W::UndergroundDecoration => Step::UndergroundDecoration,
+            W::FluidSprings => Step::FluidSprings,
+            W::VegetalDecoration => Step::VegetalDecoration,
+            W::TopLayerModification => Step::TopLayerModification,
+        });
+        self.ops.push(Op::Generate(feature, step, biomes));
     }
     fn enchantment_code(&mut self, name: String) {
         self.ops.push(Op::EnchantmentCode(name));
@@ -4074,6 +4111,8 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 let _ = reg.attribute(&name).spec(spec).register();
             }
             Op::ChangeAttribute(name, spec) => reg.change_attribute(&name).spec(spec).register(),
+            Op::Ore(name, spec) => reg.ore(&name).spec(spec).register(),
+            Op::Generate(feature, step, biomes) => reg.ask_generate(&feature, step, &biomes),
             Op::EnchantmentCode(name) => reg.needs_enchantment(&name),
             Op::Effect(name, spec, hooks) => {
                 let _ = reg.effect(&name).package(spec, hooks).register();
@@ -5319,6 +5358,31 @@ mod tests {
         world.set_block(at, steel_registry::vanilla_blocks::AIR.default_state(), steel_utils::types::UpdateFlags::UPDATE_ALL);
         assert_eq!(read(&mark, "hello_wasm:marked"), None);
         super::super::saved::forget_player(player.gameprofile.id());
+    }
+
+    #[test]
+    fn a_packages_features_are_generated() {
+        use steel_registry::RegistryExt as _;
+        use steel_utils::Identifier;
+
+        use crate::mods::weld_api::{data, features};
+
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        let files = data::files(&mut reg, &[]);
+        features::apply(&mut reg, &files);
+        features::biomes(&mut reg);
+        assert!(reg.errors.iter().all(|e| !e.contains("generate") && !e.contains("worldgen")), "{:?}", reg.errors);
+        let plains = reg.registry.biomes.id_from_key(&Identifier::vanilla_static("plains")).unwrap();
+        let allowed = |name: &str| reg.out.features.allowed(plains, &name.parse().unwrap());
+        assert_eq!((allowed("hello_wasm:tin"), allowed("hello_wasm:lamp_post"), allowed("minecraft:ore_dirt")), (Some(true), Some(true), Some(false)));
+        let tin = reg.registry.placed_features.by_key(&"hello_wasm:tin".parse().unwrap()).expect("the ore");
+        let text = format!("{:?}", tin.data);
+        assert!(text.contains("RarityFilter { chance: 2 }") && text.contains("Uniform"), "{text}");
     }
 
     #[test]

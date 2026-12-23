@@ -328,13 +328,32 @@ fn insert_modules(
             if declared || upstream.join(&file).exists() || upstream.join(src.join(&ins.module).join("mod.rs")).exists() {
                 bail!("{owner}: `{}` already has a module named `{}`", ins.krate, ins.module);
             }
-            let text = fs::read_to_string(m.dir.join(&ins.source)).with_context(|| format!("{owner}: reading {}", ins.source))?;
-            syn::parse_file(&text).with_context(|| format!("{owner}: {} isn't valid Rust", ins.source))?;
+            let (text, allow) = match (&ins.source, &ins.copy) {
+                (Some(source), None) if ins.rename.is_empty() => {
+                    let text = fs::read_to_string(m.dir.join(source)).with_context(|| format!("{owner}: reading {source}"))?;
+                    syn::parse_file(&text).with_context(|| format!("{owner}: {source} isn't valid Rust"))?;
+                    (text, "")
+                }
+                (None, Some(copy)) => {
+                    let mut text = fs::read_to_string(upstream.join(copy))
+                        .with_context(|| format!("{owner}: reading the server's {copy} (it may have moved)"))?;
+                    for (from, to) in &ins.rename {
+                        if !text.contains(from.as_str()) {
+                            bail!("{owner}: `{from}` isn't in the server's {copy}, so it can't be renamed");
+                        }
+                        text = text.replace(from.as_str(), to);
+                    }
+                    syn::parse_file(&text).with_context(|| format!("{owner}: the renamed copy of {copy} isn't valid Rust"))?;
+                    // Not all of it is used where it's copied to.
+                    (text, "#[allow(dead_code, missing_docs, clippy::all, clippy::pedantic)]\n")
+                }
+                _ => bail!("{owner}: give either `source`, or `copy` (with `rename`)"),
+            };
             let end = lib_text.len();
             added.insert(file, text);
             let decl = format!("
 /// Added by Weld for mod `{}`.
-pub mod {};
+{allow}pub mod {};
 ", m.id(), ins.module);
             edits.entry(lib).or_default().push(Edit::open(end, decl, mod_rank(i), &owner));
         }

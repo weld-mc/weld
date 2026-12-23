@@ -34,6 +34,14 @@ pub fn register(reg: &mut Registrar) {
     reg.block_item(ore);
     // An ore like any other: its tags are data files (`data/c/tags/...`, as a Fabric mod ships them), so mods
     // that work on ores (Ore Pieces) find it in `c:ores`, which includes `#c:ores/ruby`.
+    // Step 9h: the world has it, in new chunks: about six small veins in each, most around y -8, in stone and deepslate alike.
+    reg.ore("ruby_ore")
+        .replaces("#minecraft:stone_ore_replaceables", "ruby_ore")
+        .replaces("#minecraft:deepslate_ore_replaceables", "ruby_ore")
+        .vein(5)
+        .per_chunk(6)
+        .between(-48, 32)
+        .register();
     // Settings beyond the copy's (players with Weld Client get them too): rubies stack to 16 and survive lava.
     reg.item("ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").stack_size(16).fire_resistant().trim_material("example_gems:ruby").register();
 

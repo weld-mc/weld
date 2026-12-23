@@ -64,6 +64,7 @@ mod effects_tests;
 pub mod enchantment_code;
 pub mod entities;
 pub mod events;
+pub mod features;
 pub mod events_ii;
 pub mod loot_event;
 pub mod hooks;
@@ -114,6 +115,10 @@ pub use menus::{forget_player, mark_with_client, menu_removed};
 pub use attributes::{attributes_loaded, effects_restored, for_entity, respawn_restored};
 pub use data::entries::packets;
 pub use effects::{effect_behaviors, effects_changed, effects_loaded, effects_tick, player_effects_restored, respawning};
+pub use features::{biome_allows, replaced_kind, replaced_placed};
+pub(crate) use features::more_features;
+#[cfg(test)]
+pub(crate) use features::tests::{only_vanilla, watch_blocks};
 pub use keys::{tick_keys, weld_payload};
 pub use events::{block_break, block_broken, block_placed, player_joined_event, player_left_event, resend_kept_block_entities};
 pub use player_breaks::break_effect_viewer;
@@ -291,6 +296,8 @@ pub struct Registered {
     pub effects: Vec<std::sync::Arc<effects::EffectDef>>,
     pub vanilla_potions: usize,
     pub potions: Vec<effects::PotionDef>,
+    /// The features mods replaced, and what biomes got and lost (`Registrar::ore`, `::generate`).
+    pub features: features::Features,
     /// The blocks that sound different from the block they copy.
     pub block_sounds: Vec<(Identifier, SoundType)>,
     /// The mod screens, in registration order (`Registrar::menu`).
@@ -441,6 +448,8 @@ pub struct Registrar<'a> {
     commands: Vec<commands::CommandSpec>,
     /// The mods' settings and files (step9e.md).
     pub(crate) settings: settings_file::Settings,
+    /// The ores, and which biomes get or lose what (`features`).
+    asked: features::Asked,
     /// While it exists, a setting's `get` on this thread marks it as read at start.
     _registering: setting::Registering,
 }
@@ -483,6 +492,7 @@ impl<'a> Registrar<'a> {
             permission_names: std::collections::HashSet::new(),
             commands: Vec::new(),
             settings: settings_file::Settings::new(),
+            asked: features::Asked::default(),
             _registering: setting::Registering::start(),
         }
     }
@@ -930,6 +940,27 @@ impl<'a> Registrar<'a> {
     /// of entity starts with: `reg.change_attribute("minecraft:max_health").on("minecraft:zombie", 40.0).register()`.
     pub fn change_attribute(&mut self, name: &str) -> attributes::AttributeChange<'_, 'a> {
         attributes::AttributeChange::new(self, name)
+    }
+
+    /// Starts an ore the world generates (step9h.md):
+    /// `reg.ore("ruby_ore").replaces("#minecraft:stone_ore_replaceables", "ruby_ore").vein(5).per_chunk(6).between(-48, 32).register()`.
+    /// It's in chunks made from then on, not in those a world already has. A file of the mod's with its name,
+    /// `data/<mod id>/worldgen/placed_feature/ruby_ore.json` (or `feature/`), wins over the call.
+    pub fn ore(&mut self, name: &str) -> features::OreBuilder<'_, 'a> {
+        features::OreBuilder::new(self, name)
+    }
+
+    /// Lets biomes generate a placed feature, a file's (`data/<mod id>/worldgen/placed_feature/<name>.json`) or vanilla's:
+    /// `reg.generate("ruby_geode", Step::LocalModifications, "#minecraft:is_overworld")`. The biomes are one's name or a
+    /// `#tag`; call it again for more. Vanilla's own stay where they were for the same seed.
+    pub fn generate(&mut self, feature: &str, step: features::Step, biomes: &str) {
+        self.ask_generate(feature, Some(step), biomes);
+    }
+
+    /// Stops biomes from generating a placed feature: `reg.dont_generate("minecraft:ore_diamond", "#minecraft:is_overworld")`.
+    /// The other features stay where they were for the same seed.
+    pub fn dont_generate(&mut self, feature: &str, biomes: &str) {
+        self.ask_generate(feature, None, biomes);
     }
 
     /// What an enchantment does in code, for a player who wears or holds it:
@@ -1747,12 +1778,14 @@ pub(crate) fn data_and_late_pass(reg: &mut Registrar<'_>, woven: &[&str]) {
     let files = data::files(reg, woven);
     // Entries first: the tags name them.
     data::entries::apply(reg, &files);
+    features::apply(reg, &files);
     data::read_tags(reg, &files);
     reg.resolve_tags(false);
     // Loot files before the late pass: an override is the base every `change_drops` builds on.
     data::loot::apply(reg, &files);
     changes::run_late(reg);
     reg.resolve_tags(true);
+    features::biomes(reg);
     // Recipes last: they may name any item, and their tag ingredients and conditions need the resolved tags.
     data::recipes::apply(reg, &files);
 }

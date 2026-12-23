@@ -2411,6 +2411,7 @@ pub mod commands {
 pub mod prelude {
     pub use super::attributes::{Change, ModAttribute, WornIn};
     pub use super::effects::{EffectContext, ModEffect, ModPotion};
+    pub use super::features::Step;
     pub use super::commands::{Arg, CommandError, CommandEvent, SuggestContext, argument, literal};
     pub use super::events::Verdict;
     pub use super::events_ii::{EntityView, UseVerdict};
@@ -2499,6 +2500,63 @@ pub mod attributes {
             WornIn::Armor => host::WornIn::Armor,
             WornIn::Body => host::WornIn::Body,
             WornIn::Saddle => host::WornIn::Saddle,
+        }
+    }
+}
+
+/// What the world generates (step9h.md): `reg.ore("ruby_ore").replaces("#minecraft:stone_ore_replaceables", "ruby_ore")
+/// .vein(5).per_chunk(6).between(-48, 32).register()`, and `reg.generate(..)` for a placed feature from a file.
+pub mod features {
+    use super::host;
+
+    /// The same file as woven mods'.
+    #[path = "../../../../mods/steel/weld_api/src/ore.rs"]
+    mod words;
+    pub use words::{OreSpec, OreSpread, Step};
+
+    /// An ore being added (`Registrar::ore`).
+    #[must_use = "finish the ore with .register()"]
+    pub struct OreBuilder {
+        name: String,
+        spec: OreSpec,
+    }
+    impl OreBuilder {
+        pub(crate) fn new(name: &str) -> Self {
+            Self { name: name.to_owned(), spec: OreSpec::default() }
+        }
+
+        words::ore_words!();
+
+        /// Adds the ore: the world generates it from now on, in new chunks.
+        pub fn register(self) {
+            let s = self.spec;
+            let parts = host::OreParts {
+                replaces: s.replaces,
+                vein: s.vein,
+                per_chunk: s.per_chunk,
+                one_in: s.one_in,
+                between: s.between,
+                even: s.spread == OreSpread::Even,
+                hidden: s.hidden,
+                biomes: s.biomes,
+            };
+            host::ore(&self.name, &parts);
+        }
+    }
+
+    pub(crate) const fn step(step: Step) -> host::Step {
+        match step {
+            Step::RawGeneration => host::Step::RawGeneration,
+            Step::Lakes => host::Step::Lakes,
+            Step::LocalModifications => host::Step::LocalModifications,
+            Step::UndergroundStructures => host::Step::UndergroundStructures,
+            Step::SurfaceStructures => host::Step::SurfaceStructures,
+            Step::Strongholds => host::Step::Strongholds,
+            Step::UndergroundOres => host::Step::UndergroundOres,
+            Step::UndergroundDecoration => host::Step::UndergroundDecoration,
+            Step::FluidSprings => host::Step::FluidSprings,
+            Step::VegetalDecoration => host::Step::VegetalDecoration,
+            Step::TopLayerModification => host::Step::TopLayerModification,
         }
     }
 }
@@ -3988,6 +4046,27 @@ impl Registrar {
     /// of entity starts with: `reg.change_attribute("minecraft:max_health").on("minecraft:zombie", 40.0).register()`.
     pub fn change_attribute(&mut self, name: &str) -> attributes::AttributeChange {
         attributes::AttributeChange { name: name.to_owned(), spec: attributes::AttributeSpec::default() }
+    }
+
+    /// Starts an ore the world generates (step9h.md):
+    /// `reg.ore("ruby_ore").replaces("#minecraft:stone_ore_replaceables", "ruby_ore").vein(5).per_chunk(6).between(-48, 32).register()`.
+    /// It's in chunks made from then on, not in those a world already has. A file of the mod's with its name,
+    /// `data/<mod id>/worldgen/placed_feature/ruby_ore.json` (or `feature/`), wins over the call.
+    pub fn ore(&mut self, name: &str) -> features::OreBuilder {
+        features::OreBuilder::new(name)
+    }
+
+    /// Lets biomes generate a placed feature, a file's (`data/<mod id>/worldgen/placed_feature/<name>.json`) or vanilla's:
+    /// `reg.generate("ruby_geode", Step::LocalModifications, "#minecraft:is_overworld")`. The biomes are one's name or a
+    /// `#tag`; call it again for more. Vanilla's own stay where they were for the same seed.
+    pub fn generate(&mut self, feature: &str, step: features::Step, biomes: &str) {
+        host::generate(feature, Some(features::step(step)), biomes);
+    }
+
+    /// Stops biomes from generating a placed feature: `reg.dont_generate("minecraft:ore_diamond", "#minecraft:is_overworld")`.
+    /// The other features stay where they were for the same seed.
+    pub fn dont_generate(&mut self, feature: &str, biomes: &str) {
+        host::generate(feature, None, biomes);
     }
 
     /// What an enchantment does in code, for a player who wears or holds it:

@@ -125,6 +125,31 @@ pub fn replace_enchantment(registry: &mut Registry, new: crate::enchantment::Enc
     }
 }
 
+// ---- Features and processor lists from mods' data files (step9h.md) ----
+
+macro_rules! put {
+    ($($(#[$doc:meta])* $name:ident($entry:ty) $field:ident $by_id:ident $by_key:ident;)*) => { $(
+        $(#[$doc])*
+        pub fn $name(registry: &mut Registry, new: &'static $entry) -> Option<&'static $entry> {
+            let all = &mut registry.$field;
+            let Some(id) = all.$by_key.get(&new.key).copied() else {
+                all.register(new);
+                return None;
+            };
+            let _ = new.id.set(id);
+            Some(std::mem::replace(&mut all.$by_id[id], new))
+        }
+    )* };
+}
+put! {
+    /// Adds a feature before the freeze, or puts it in the place (and number) of the one with its name, which it returns.
+    put_feature(crate::feature::ConfiguredFeature) configured_features features_by_id features_by_key;
+    /// The same for a placed feature.
+    put_placed_feature(crate::feature::PlacedFeature) placed_features features_by_id features_by_key;
+    /// The same for a processor list.
+    put_processors(crate::structure_processor::StructureProcessorList) structure_processors lists_by_id lists_by_key;
+}
+
 // ---- Recipes from mods' data files (api.md 9a-2) ----
 
 /// Takes a recipe out before the freeze (a mod's file disables it): `RecipeRegistry` has no remove. Its two maps

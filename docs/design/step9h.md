@@ -1,6 +1,7 @@
 # 9h. Data files II: ores and other features, structures, chest loot, advancements
 
-**Draft 1, self-reviewed** (2026-12-23), written during the holiday; the choices marked *(Claude's)* are easy to change
+**Draft 2, ready to build** (2026-12-23): the self-review and one review round are folded in, and the three mechanisms the
+round doubted were tried in code (9h-0). Written during the holiday; the choices marked *(Claude's)* are easy to change
 later and wait for Sjims's look. What a mod adds to the *world*: things that generate, and goals for the player. The
 files are vanilla 26.3's own formats; the two most common cases (an ore, one small building) also have a short call.
 Both forms, one source. Built after 9g. Its place in the outline: `api.md` §6.
@@ -15,11 +16,14 @@ Facts about SteelMC are from `steel-work` (upstream `b28464f2a`, woven): `regist
   kinds) and placed features (*where*, 15 kinds of rule). 26.3 keeps the first in `worldgen/feature/`, not
   `configured_feature/`. Both registries are open until the freeze and take `'static` entries.
 - **There is a complete reader of vanilla's JSON, but only in SteelMC's build script**
-  (`steel-registry/build/features/data.rs`, 1,900 lines, plain serde). It uses only `steel_utils` and two small types
-  that also exist at runtime under the same path (`crate::shared_structs`). The runtime types
-  (`registry/feature/data.rs`) are the same shapes with names replaced by references.
-- **A reference to a feature is followed in two places only**: `worldgen/feature/configured.rs:69` and
-  `placed.rs:535`.
+  (`steel-registry/build/features/data.rs`, 1,900 lines, plain serde), with two files it leans on. The runtime types
+  (`registry/feature/data.rs`) are the same shapes with names replaced by references. The processor lists' runtime type
+  can read JSON too, but its helper there doesn't know the short form (`"state": "minecraft:stone"`) most vanilla files
+  use; only the build script's helper does.
+- **A reference to a feature is followed in two places**: `worldgen/feature/configured.rs:69` and `placed.rs:535`. Pools
+  (`placed.rs:558`) and pale moss (`tree/decorators.rs:808`) look one up by name.
+- **The freeze checks references** (`registry/mod.rs`, `validate_references`): every feature named must exist. It stops
+  at the first mistake, and doesn't see mods' pools.
 - **Biomes** hold lists of placed features, 11 steps (`registry/biome.rs`). They're read by the sorter
   (`worldgen/feature/sorter.rs`) and the "is this biome right" rule (`predicates.rs:14`). A feature's random numbers
   come from **its place in the sorted list** (`runner.rs`, `set_feature_seed`): inserting one in the middle changes
@@ -31,15 +35,22 @@ Facts about SteelMC are from `steel-work` (upstream `b28464f2a`, woven): `regist
   Processor lists are a registry, and their type reads itself from JSON at runtime.
 - **Bad data stops the server while a chunk generates**: an unknown processor list, template, block or feature is a
   `panic!` (`piece_placer/pool_element.rs:126, 162`, `template_piece.rs:50`, `placed.rs:559`, `feature/state.rs`), a
-  loop in the feature order too (`sorter.rs`). A pool that doesn't exist just ends that branch.
+  loop in the feature order too (`sorter.rs`); also a `minecraft:biome` rule on a placed feature inside another
+  (`predicates.rs:29`), any rule but `offset` inside `randomly_selected` (`placed.rs:470`), a template feature without templates,
+  weights or rotations (`configured.rs:395-453`), fossils' names (`fossil.rs:129-139`), a fluid's properties
+  (`state.rs:25-65`), and exclusion zones in a circle (`gen/generator.rs:855`). A pool that doesn't exist just ends that
+  branch.
 - **Saved chunks** keep a structure's pieces by template and processor name until all their chunks are done
   (`chunk_saver/storage/structures.rs`).
 - **Chest loot** is a name in the chest, rolled at first opening (`randomizable_container/storage.rs:218`) from
   `LOOT_TABLES`, which is made of compiled functions (`loot/table.rs`, `emit_raw`). Weld reads and rolls block tables
   itself (`data/loot.rs`) and refuses the others.
+- **`LOOT_TABLES` is filled at its first use**, by a closure in the static, and Weld's own reader uses it while mods
+  register: earlier than mods' tables are known.
 - **Advancements** (`registry/advancement/`): the tree, the packets, saving, rewards (experience and loot; recipes and
   functions not) and `/advancement` work. **No condition does**: every criterion is read as "impossible", so nobody
-  earns one by playing. They can be registered at any time; `/reload` publishes the tree and *then* resets it to
+  earns one by playing. **`award` runs with the player's advancements locked**, and gives the rewards inside: loot (which
+  calls mods' `on_loot`) and items (which change slots). Any look at the advancements from there hangs the server. They can be registered at any time; `/reload` publishes the tree and *then* resets it to
   vanilla, so a second `/reload` would drop a mod's.
 - **Weld today**: refuses all these folders by name (`data/mod.rs`, `classify`).
 
@@ -50,6 +61,9 @@ Facts about SteelMC are from `steel-work` (upstream `b28464f2a`, woven): `regist
 | **Reading features** | | | |
 | F1 | Our own reader, as for loot | errors in our words | 2,000 lines, to be kept equal to SteelMC's |
 | **F2** | Compile SteelMC's build-time reader into the server, and turn its values into the runtime ones | nothing to keep equal; a changed field stops the build instead of the server | errors are serde's: we add the file and what was being read |
+| **Reading structures, sets, pools** | | | |
+| S1 | F2 again | | its build readers stop at a mistake, read only what vanilla's files happen to use, and write Rust text directly |
+| **S2** | Our own reader for these three (about 400 lines), compared with what SteelMC compiled for all of vanilla's 318 files | errors in our words | to be kept equal: the comparison shows when it isn't |
 | **Adding an ore to biomes** | | | |
 | B1 | Replace the biome file, as a datapack does | vanilla's way | two mods can't both; every biome by hand |
 | B2 | NeoForge's `biome_modifier` files | known to modders | a second loader's format, for one line |
@@ -58,7 +72,7 @@ Facts about SteelMC are from `steel-work` (upstream `b28464f2a`, woven): `regist
 | O1 | Put them into the biomes and let SteelMC sort | simple | every seed's vanilla trees and ores move when a mod is added |
 | **O2** | SteelMC sorts the vanilla ones, ours go after them in the same step | a seed gives the same vanilla world with mods | our own list beside it |
 
-Chosen: **F2, B3, O2**.
+Chosen: **F2, S2, B3, O2**.
 
 ### Chosen design: features
 
@@ -69,10 +83,11 @@ that entry (one replacer per entry, like recipes), including where vanilla refer
 **An ore in one call:**
 
 ```rust
-reg.ore("ruby_ore", |o| o
+reg.ore("ruby_ore")
     .replaces("#minecraft:stone_ore_replaceables", "ruby_ore")
     .replaces("#minecraft:deepslate_ore_replaceables", "deepslate_ruby_ore")
-    .vein(5).per_chunk(6).between(-48, 32));          // .even() | .most_in_the_middle() (default)
+    .vein(5).per_chunk(6).between(-48, 32)             // most halfway between; .even() for as many everywhere
+    .register();                                       // also .one_in(chunks), .hidden(chance), .in_biomes(..)
 ```
 
 It makes both entries, named like the ore. `.in_biomes("#minecraft:is_overworld")` is the default *(Claude's)*. A file
@@ -84,20 +99,30 @@ of the same name wins over the call, so a server owner can change it.
 reg.generate("ruby_geode", Step::LocalModifications, "#minecraft:is_overworld");
 ```
 
-- `Step` is vanilla's 11 steps. The biomes are a name, a `#tag`, or several; `#` tags are the merged ones, so a mod's
+- `Step` is vanilla's 11 steps. The biomes are a name or a `#tag`, and the call again for more; `#` tags are the merged ones, so a mod's
   biome tag file counts.
 - `reg.dont_generate("minecraft:ore_diamond", "#minecraft:is_overworld")` takes one away. A removed vanilla feature
-  keeps its place in the order and is skipped, so the rest of the world stays as it was.
+  keeps its place in the order and is skipped, so the others draw the same random numbers.
+- With mods, a seed gives the same vanilla *numbers*, not the same blocks everywhere: a spring that comes after our ore
+  may find ruby ore where it found stone.
 
-**How.** `FeatureSorter::build` is untouched. A `tail` hook adds ours at the end of each step, in mod order, then in
-the order the mod asked for them. `biome_allows_feature` gets a hook that also knows the added and removed ones. Both
-read one table per biome, made at the freeze.
+**How.** `FeatureSorter::build` is untouched. A `tail` hook on `FeatureDecorationRunner::new`, whose result knows the
+generator's biomes, adds ours at the end of each step (making the step when the biomes have none there), in mod order, then
+in the order the mod asked for them; a feature that step already has is used again, not added twice.
+`biome_allows_feature` gets a hook that also knows the added and removed ones. Both read one table per biome, made once the
+tags are final. A replaced feature takes the old one's slot in the registry; whatever points straight at the old one (vanilla's other
+features, saplings) gets the new one from two hooks that look by the old one's address.
+
+**Mistakes** are listed all at once: unknown blocks, properties, tags, features, a rule that only works at the top, and the
+other stops named above are found while reading, before SteelMC's own check at the freeze can stop at the first.
 
 ### Chosen design: structures
 
 **Files**, all vanilla's formats: `structure/<name>.nbt` (what a structure block saves), `worldgen/template_pool/`,
-`worldgen/processor_list/`, `worldgen/structure/`, `worldgen/structure_set/`. All 16 structure types SteelMC has can
-be used by a mod's `worldgen/structure` file; `minecraft:jigsaw` is the one that matters.
+`worldgen/processor_list/`, `worldgen/structure/`, `worldgen/structure_set/`. A mod's structure is a `minecraft:jigsaw`;
+the other 15 types are vanilla's own buildings written in code, and are refused until someone needs one *(Claude's)*. Also
+refused, by name, is what SteelMC's jigsaw doesn't do: a start height other than a fixed or an even one
+between two numbers, and separate distances for sideways and up.
 
 **One building in one call:**
 
@@ -115,7 +140,9 @@ the name.
 reg.add_to_pool("minecraft:village/plains/houses", "gem_cutter_house", 3);      // the weight
 ```
 
-Files would have to replace the pool, so two mods couldn't both.
+Files would have to replace the pool, so two mods couldn't both. This does change villages of a given seed: the houses are
+drawn from a longer list. In the same way, `reg.add_to_set("minecraft:villages", "desert_town", 1)` lets a mod's structure
+stand where a village would, and `reg.dont_generate_structure("minecraft:mansion")` turns one off.
 
 - **Templates saved by older versions** use `Name`/`Properties` where 26.3 uses `id`/`properties`: Weld reads both. A
   block that was renamed since isn't translated; the error names it.
@@ -124,14 +151,22 @@ Files would have to replace the pool, so two mods couldn't both.
   A pool that doesn't exist is an error in a mod's file (vanilla ignores it), as it's always a typing mistake.
 - `/locate structure` and `/place`, where SteelMC has them, work by themselves: they use the registry.
 
-**How.** `tail` hooks on `StructureGeneratorAssets::vanilla` and `load_vanilla_structure_sets`, a `head` hook on
-`load_vanilla`. Structure entries are registered last, so vanilla's keep their place in the order and their random
-numbers.
+**How.** `tail` hooks on `StructureGeneratorAssets::vanilla` and `load_vanilla_structure_sets`, from a module inserted in
+`steel-worldgen` (it can't see `steel-core`, so our tables lie there), and a `head` hook on `load_vanilla`. Each template is
+kept twice, as SteelMC does: the size and jigsaws for planning, the blocks for building. Structure entries are registered last,
+so vanilla's keep their place in the order and their random numbers.
+
+**Tags.** A structure's biomes are a flat list, so structures are registered after the first resolve of the tags (which has
+the biomes) and before the last (which has the structures). Vanilla's lists were made flat when SteelMC was built: where a mod changed the
+tag behind one (`#minecraft:has_structure/village_plains`), Weld makes that structure's list again.
 
 ### Chosen design: chest and other loot tables
 
-`data/<mod>/loot_table/<any path>.json` is read, by the reader block tables have. A mod's or replaced table is rolled by
-Weld (`head` hook on `emit_raw`; new names are added to `LOOT_TABLES`), so every place that rolls a table by name can
+`data/<mod>/loot_table/<any path>.json` is read, by the reader block tables have, which learns the functions chests use and it
+lacks: `enchant_randomly`, `enchant_with_levels`, `set_damage`, `set_potion`, `set_stew_effect`, `set_ominous_bottle_amplifier`, `set_instrument`;
+`exploration_map` if SteelMC has the maps, else refused. A mod's or replaced table is rolled by
+Weld (`head` hook on `emit_raw`; new names are added by a hook in `LOOT_TABLES`' own set-up, and Weld's reader takes the vanilla
+names from a list of its own, so the set-up doesn't run early), so every place that rolls a table by name can
 use it: chests in structures, brushing, spawners, advancement rewards, a vanilla table that refers to it, and a mob's own
 table. `/loot` and a mod's `ctx.roll_loot("example_gems:chests/shrine", pos)` too. A table's `type` says what it may use;
 a condition that needs something its type doesn't have is an error at start.
@@ -145,19 +180,20 @@ For adding to a vanilla table without replacing it, 9b's `reg.change_drops` gets
 Titles and descriptions are texts in the language files, as in vanilla. **It reaches players without anything new in
 Weld Client**; the icon can be a mod's item, as items are known there already.
 
-**The conditions Weld makes work** *(the list is Claude's)*, each from an event Weld already has:
+**The conditions Weld makes work** *(the list is Claude's)*:
 
-| Trigger | Conditions read |
-|---|---|
-| `minecraft:impossible` | none; the way for "only my code gives it" |
-| `minecraft:tick` | none (the usual root) |
-| `minecraft:inventory_changed` | `items` |
-| `minecraft:consume_item`, `minecraft:using_item` (at the end of use) | `item` |
-| `minecraft:placed_block`, `minecraft:item_used_on_block` | `location` (block, its state, dimension, biome), item |
-| `minecraft:player_killed_entity`, `minecraft:entity_killed_player` | `entity` |
-| `minecraft:recipe_crafted` | `recipe_id` |
-| `minecraft:changed_dimension` | `from`, `to` |
-| `minecraft:location`, `minecraft:slept_in_bed` | dimension, biome, structure |
+| Trigger | Conditions read | From | Step |
+|---|---|---|---|
+| `minecraft:impossible` | none; the way for "only my code gives it" | | 9h-4 |
+| `minecraft:tick` | none (the usual root) | the player's tick | 9h-4 |
+| `minecraft:placed_block` | `location` (block, its state, dimension, biome), item | Weld's placed event | 9h-4 |
+| `minecraft:player_killed_entity`, `minecraft:entity_killed_player` | `entity` | Weld's death event | 9h-4 |
+| `minecraft:location` | dimension, biome, structure | the player's tick, once a second | 9h-4 |
+| `minecraft:inventory_changed` | `items` | a new hook where the menu notices changed slots | 9h-4, as nearly every mod uses it |
+| `minecraft:consume_item` | `item` | a new hook (`behavior/item.rs:621`) | 9h-5 |
+| `minecraft:recipe_crafted` | `recipe_id` | new hooks (`crafting_slots.rs:89`, `furnace_slots.rs:168`) | 9h-5 |
+| `minecraft:changed_dimension` | `from`, `to` | a new hook | 9h-5 |
+| `minecraft:slept_in_bed` | dimension, biome | a new hook (`sleep.rs:235`) | 9h-5 |
 
 Any other trigger in a mod's file is **refused at start**, with the words "SteelMC doesn't have this yet; use
 `minecraft:impossible` and `player.award(..)`". This also holds for a condition field that isn't read. In code:
@@ -186,18 +222,21 @@ format stays 16.
   stops the start, as for the other files. Packages built before 9h get a warning and are skipped (`lenient`).
 - **Mods' code never runs in world generation.** It runs on worker threads, for many chunks at once, and a wasm call there would
   be slow and could wait for the main thread. A feature made by code is a later question (2).
-- `on_advancement` runs like other events; `award` from inside a handler is queued until SteelMC's lock on the player's
-  advancements is free, because `award` holds it while giving the reward.
+- **Everything about advancements waits for the lock.** `award`, the triggers' checks and `on_advancement` go into a queue per
+  player that runs in the player's tick, when nothing is held; they never happen inside the call that caused them.
+  `has_advancement` answers from Weld's own copy of what's done.
 
 ### Data lifecycle
 
 - **Adding a mod**: new ore and buildings appear in chunks made from then on. Said in the guide, with the vanilla
   answer (explore further, or delete region files).
 - **Removing a mod**: finished chunks hold only blocks, which the existing handling of removed blocks covers. A building that was half done
-  names templates that are gone: its pieces are skipped with one log line per structure. `/locate` no longer knows it.
+  only stays in the save: SteelMC goes through the structures it knows. **A vanilla village with a removed mod's house in it
+  is the dangerous one** (and an update that drops a template): its saved pieces name a template that's gone, which stops
+  the server. Weld skips such a piece, with one log line per structure.
 - **Changing an ore's numbers**: only new chunks; no error at the borders.
-- **Removed advancement**: SteelMC drops its progress with a log line at each login. Weld keeps it aside and puts it back if the
-  mod returns, as with items.
+- **Removed advancement**: SteelMC drops its progress with a log line at login (and at `/reload`). Weld keeps it aside, per
+  world group as SteelMC does (`file_storage.rs:133`), and puts it back if the mod returns, as with items.
 - `weld remove` needs nothing new: the blocks are covered, the rest is not in the world.
 
 ### Performance budget
@@ -216,15 +255,15 @@ Measured with SteelMC's chunk generation test (`chunk_stage_hashes.rs`), on a qu
 
 | Bug | How it's prevented, and the test |
 |---|---|
-| A mod's ore changes vanilla's world for the same seed | O2; SteelMC's own chunk hash test must pass unchanged with a mod's feature placed in a step no hashed block comes from, and with none |
+| A mod's ore changes vanilla's world for the same seed | O2. SteelMC's chunk hash tests run with mods' features and structures switched off (a switch for tests), and must pass. Another test makes the same chunks with and without the ore: every block that differs is ruby ore or was drawn by a later step |
 | A bad file stops the server hours later, in a chunk far away | everything reachable is checked at start; a test per `panic!` named above, with a file that would reach it |
 | The start check says yes but a kind has a rule of its own that panics (weights of 0, spacing not above separation) | the asserts of `validate_structure_sets` and the weight sums are made into errors; every vanilla file is read through our path and compared with SteelMC's compiled entry (by `Debug` text), so a reading difference shows |
-| Replaced features aren't used where vanilla refers to them | hooks at both places; a test through a `random_selector` |
-| Blocks that refer to a feature directly (saplings, mushrooms) | they use the same two places for what's inside; the sapling's own feature goes through `place_configured_feature`, tested with a replaced oak |
-| A half-built structure of a removed mod | pieces skipped; test: save, unload the files, load, finish the chunk |
+| Replaced features aren't used where vanilla refers to them | hooks by address, where every feature is placed; tested by the addresses |
+| Blocks that refer to a feature directly (saplings, mushrooms) | the same hook: they place the entry itself |
+| A half-built village with a removed mod's house | the piece is skipped; test: save, take the template away, load, finish the chunk |
 | Two mods with the same salt put their buildings on each other | salt from the full name; the files' own salts are compared, a clash is a warning |
 | A second `/reload` drops mods' advancements | `tail` on `reset_to_vanilla` puts them back; test with two reloads |
-| Awarding inside `on_advancement` waits for itself | queued; a test awards a second one from the handler |
+| Awarding or asking while SteelMC holds the lock hangs the server | the queue; tests that award from `on_advancement`, and that ask and award from `on_loot` during a reward |
 | An advancement whose parent is missing vanishes silently | our own check of parents, loops too |
 | Loot rolled for a chest inside world generation | SteelMC rolls at opening; a test opens a shrine's chest |
 | A loot table that names itself through another mod's | `visited` exists in Weld's roller; the hook must pass SteelMC's list on, tested across the two |
@@ -232,17 +271,41 @@ Measured with SteelMC's chunk generation test (`chunk_stage_hashes.rs`), on a qu
 
 ### Build order
 
-1. ⬜ **9h-1 Features**: the reader, the two files, `ore`, `generate`, `dont_generate`. Example Gems: ruby ore generates.
-2. ⬜ **9h-2 Loot tables of every kind**: reading, `emit_raw`, `change_loot`, `roll_loot`. Before structures, as their chests need it.
+0. ✅ **9h-0 Try-outs**: the weave can copy a server file with its paths renamed (`[[insert]] copy`), and hook a static's set-up;
+   every vanilla feature, placed feature and processor list reads as SteelMC compiled it.
+1. ✅ **9h-1 Features**: the reader, the two files, `ore`, `generate`, `dont_generate`. Example Gems: ruby ore generates.
+2. ⏭️ **9h-2 Loot tables of every kind**: reading, `emit_raw`, `change_loot`, `roll_loot`. Before structures, as their chests need it.
 3. ⬜ **9h-3 Structures**: files, `building`, `add_to_pool`, the check at start. Example Gems: a small ruby shrine with a chest.
-4. ⬜ **9h-4 Advancements**: the file, the triggers, `award`. Example Gems: "First ruby", "Shrine finder".
+4. ⬜ **9h-4 Advancements**: the file, the first triggers, `award`. Example Gems: "First ruby", "Shrine finder".
+5. ⬜ **9h-5 The other triggers.**
 
 Each: both forms, tests, Example Gems, docs, commit.
+
+### As built: 9h-1
+
+- One generated file isn't needed: the build script's reader is copied in by `[[insert]] copy`, and `data/features.rs`
+  turns its values into the runtime ones. When SteelMC changes a field, the build stops there.
+- The reader's own words for a mistake deep in a file are "no variant fits". Weld then looks for the innermost part that
+  can't be read, and names its place: `placement[1]: SteelMC has no "minecraft:in_circle" here`.
+- Processor lists are read already (9h-3 uses them). A `minecraft:template` feature can only name vanilla's templates until 9h-3.
+- Measured on SteelMC's own samples: without mods' features every one of its 2,500 overworld chunks (and the other
+  dimensions') is still vanilla's. In a cluster of 100 chunks with ruby ore, 1,562 blocks became ruby ore and 22 others changed,
+  from later steps that met an ore. Not measured yet: the time an ore costs (budget above), for a quiet PC.
+- An unknown feature, biome or biome tag in `generate` and `dont_generate` is an error with the nearest name; taking away a
+  feature from biomes that don't have it does nothing.
 
 ### Changes to other documents when built
 
 `api.md` §6 row 9h and the two notes on loot tables (9b), the README's list of what a mod can add, the prelude's doc
 comments (they are the guide for mod authors; old chunks belong there), `CHANGELOG`, `docs/holiday.md` (in-game tests).
+
+### What the review round changed
+
+Sixteen points, all taken but two. The reader needs the build script's helpers as well; `LOOT_TABLES` fills too early; the
+sorter's hook sat in a place that doesn't know the biomes; half the triggers had no event; the lock while awarding; the
+order of tags and structures; readers for structures weren't designed; chests need more functions; the world test couldn't
+work; more ways to stop the server; the wrong case of a removed mod. Added: `add_to_set`, `dont_generate_structure`. Kept against the advice:
+`inventory_changed` stays in the first round, since "get your first ruby" is what most mods' advancements are.
 
 ### Open questions
 

@@ -1104,3 +1104,138 @@ target = "AttributeMap::instances"
 file = "steel-core/src/entity/attribute.rs"
 visibility = "crate"
 target = "AttributeInstance::new"
+
+# SteelMC reads the world generation files in its build script only; the same readers, for mods' files (step9h.md).
+[[insert]]
+crate = "steel-registry"
+module = "weld_build_shared"
+copy = "steel-registry/build/shared_structs.rs"
+
+[[insert]]
+crate = "steel-registry"
+module = "weld_processor_files"
+copy = "steel-registry/src/structure/processor/data.rs"
+rename = { "crate::shared_structs" = "crate::weld_build_shared" }
+
+[[insert]]
+crate = "steel-registry"
+module = "weld_feature_files"
+copy = "steel-registry/build/features/data.rs"
+rename = { "crate::shared_structs" = "crate::weld_build_shared", "crate::structure_processor_data" = "crate::weld_processor_files" }
+
+# Features from mods' files (step9h.md): a replaced one takes the old one's place in its registry (`put_feature`).
+[[widen]]
+file = "steel-registry/src/feature/mod.rs"
+visibility = "crate"
+target = "ConfiguredFeatureRegistry::features_by_id"
+[[widen]]
+file = "steel-registry/src/feature/mod.rs"
+visibility = "crate"
+target = "ConfiguredFeatureRegistry::features_by_key"
+[[widen]]
+file = "steel-registry/src/feature/mod.rs"
+visibility = "crate"
+target = "PlacedFeatureRegistry::features_by_id"
+[[widen]]
+file = "steel-registry/src/feature/mod.rs"
+visibility = "crate"
+target = "PlacedFeatureRegistry::features_by_key"
+[[widen]]
+file = "steel-registry/src/structure/processor/mod.rs"
+visibility = "crate"
+target = "StructureProcessorListRegistry::lists_by_id"
+[[widen]]
+file = "steel-registry/src/structure/processor/mod.rs"
+visibility = "crate"
+target = "StructureProcessorListRegistry::lists_by_key"
+
+# What biomes generate (step9h.md): mods' features go after vanilla's in the same step, so vanilla's keep their random
+# numbers, and the `minecraft:biome` rule knows what was added and taken away.
+[[widen]]
+file = "steel-core/src/worldgen/feature/mod.rs"
+visibility = "crate"
+target = "runner"
+[[widen]]
+file = "steel-core/src/worldgen/feature/mod.rs"
+visibility = "crate"
+target = "sorter"
+[[widen]]
+file = "steel-core/src/worldgen/feature/runner.rs"
+visibility = "crate"
+target = "FeatureDecorationRunner::sorter"
+[[widen]]
+file = "steel-core/src/worldgen/feature/runner.rs"
+visibility = "crate"
+target = "FeatureDecorationRunner::source_biome_lookup"
+[[widen]]
+file = "steel-core/src/worldgen/feature/sorter.rs"
+visibility = "crate"
+target = "FeatureSorter"
+[[widen]]
+file = "steel-core/src/worldgen/feature/sorter.rs"
+visibility = "crate"
+target = "FeatureStepData"
+[[widen]]
+file = "steel-core/src/worldgen/feature/sorter.rs"
+visibility = "crate"
+target = "FeatureSorter::steps"
+[[widen]]
+file = "steel-core/src/worldgen/feature/sorter.rs"
+visibility = "crate"
+target = "FeatureStepData::features"
+[[widen]]
+file = "steel-core/src/worldgen/feature/sorter.rs"
+visibility = "crate"
+target = "FeatureStepData::index_by_placed_feature_id"
+[[widen]]
+file = "steel-core/src/worldgen/feature/sorter.rs"
+visibility = "crate"
+target = "FeatureStepData::feature_indices_by_biome_id"
+
+[[inject]]
+file = "steel-core/src/worldgen/feature/runner.rs"
+target = "FeatureDecorationRunner::new"
+at = "tail"
+hook = "more_features"
+
+[[inject]]
+file = "steel-core/src/worldgen/feature/predicates.rs"
+target = "FeatureDecorationRunner::biome_allows_feature"
+at = "head"
+hook = "biome_allows"
+
+# What points straight at a feature a mod replaced (vanilla's other features, saplings) gets the new one.
+[[inject]]
+file = "steel-core/src/worldgen/feature/configured.rs"
+target = "FeatureDecorationRunner::place_configured_feature_kind"
+at = "head"
+hook = "replaced_kind"
+
+[[inject]]
+file = "steel-core/src/worldgen/feature/placed.rs"
+target = "FeatureDecorationRunner::place_placed_feature_data"
+at = "head"
+hook = "replaced_placed"
+
+# SteelMC's test that compares chunks with a vanilla server's: without the mods' features; ours reads the blocks there.
+[[inject]]
+file = "steel-core/src/worldgen/chunk_stage_hashes.rs"
+target = "chunk_stage_hashes"
+at = "head"
+hook = "only_vanilla"
+
+[[inject]]
+file = "steel-core/src/worldgen/chunk_stage_hashes.rs"
+target = "compute_block_hash"
+at = "head"
+hook = "watch_blocks"
+
+[[widen]]
+file = "steel-core/src/worldgen/chunk_stage_hashes.rs"
+visibility = "crate"
+target = "chunk_stage_hashes_inner"
+
+[[widen]]
+file = "steel-core/src/worldgen/mod.rs"
+visibility = "crate"
+target = "chunk_stage_hashes"

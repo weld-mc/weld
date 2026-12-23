@@ -417,6 +417,10 @@ pub fn register(reg: &mut Registrar) {
         .on_hit(|ev, level| ev.entity().heal(level as f32))
         .on_block_broken(|ev, level| ev.tell_player(&format!("echo broke {}", level)));
     reg.enchantment_code("minecraft:unbreaking").on_block_broken(|ev, level| ev.player().heal(level as f32));
+    // What the world generates (step 9h-1): an ore by call, a feature from a file, and one less of vanilla's.
+    reg.ore("tin").replaces("minecraft:stone", "minecraft:iron_ore").vein(4).one_in(2).between(0, 40).even().in_biomes("minecraft:plains").register();
+    reg.generate("lamp_post", Step::VegetalDecoration, "minecraft:plains");
+    reg.dont_generate("minecraft:ore_dirt", "minecraft:plains");
 }
 
 fn is_lit(state: &State) -> bool {

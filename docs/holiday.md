@@ -33,6 +33,7 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.14.jar` (branch `holiday` t
 | 26 | 9g-6 | Craft an iron helmet, chestplate, leggings or boots with a ruby (anywhere in the grid), look at the tooltip, wear it | Tooltip: "Bolt Armor Trim" and "Ruby Material"; on you the trim is ruby red (the item's icon stays plain) |
 | 27 | 9g-6 | Take the Ruby Disc from the creative inventory, play it in a jukebox, let it end; look at its tooltip | A slow tune of about 24 seconds; "Now Playing: Ruby Tune"; the tooltip says "Ruby Tune" |
 | 28 | 9g-6 | Craft a white banner with a ruby, place it | A red gem on it; the tooltip says "Red Gem" |
+| 29 | 9h-1 | Fly to land nobody has been to (or `/tp` 5000 blocks away) and look for ruby ore between y -48 and 32, in spectator | About six small veins in each chunk, most around y -8; in deepslate too. None in chunks made before |
 
 ## Decided by Claude meanwhile (easy to change)
 
@@ -51,4 +52,6 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.14.jar` (branch `holiday` t
 - `set_components` in loot tables was added, as `set_enchantments`, `set_potion` and the others can all be written with it.
 - An enchantment's code runs from the events a mod already has, for players only, and hits by hand only (step9g.md, "As
   built: 9g-5").
+- An ore is in all overworld biomes unless the mod says otherwise. A mod without code can't add its ore to biomes yet
+  (step9h.md, question 1).
 - A block's own `move_items` doesn't wake it, so `sleep_for(20)` really is "once a second".

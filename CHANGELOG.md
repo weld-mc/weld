@@ -3,6 +3,22 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## Next (branch `holiday`): Phase 2 step 9h, what the world generates
+
+Design: `docs/design/step9h.md`. Nothing new in Weld Client.
+- **Ores**: `reg.ore("ruby_ore").replaces("#minecraft:stone_ore_replaceables", "ruby_ore").vein(5).per_chunk(6)
+  .between(-48, 32).register()`, with `.one_in(chunks)`, `.even()`, `.hidden(chance)` and `.in_biomes(..)`. In new chunks.
+- **Features** in vanilla's format: `data/<mod>/worldgen/feature/`, `placed_feature/` and `processor_list/`, every kind
+  SteelMC has. `reg.generate("ruby_geode", Step::LocalModifications, "#minecraft:is_overworld")` puts one in biomes,
+  `reg.dont_generate("minecraft:ore_diamond", ..)` takes one away. A file with vanilla's name replaces vanilla's.
+- **Vanilla's features stay where they were** for a seed: a mod's come after them.
+- What would stop the server while it makes some far chunk (an empty list, a tag that doesn't exist, a loop, ..) is an
+  error at start, all of them at once.
+- The weaver: `[[insert]]` can copy a file of the server's (`copy`, `rename`), and a hook's target can be a `static` set up by
+  a `LazyLock`.
+- WebAssembly mods: WIT `weld:api@0.1.19`; `weld-mod` gains the same calls.
+- Example Gems: **ruby ore generates**, about six small veins in each chunk.
+
 ## Next (branch `holiday`): Phase 2 step 9g, sounds, particles, effects and more
 
 Design: `docs/design/step9g.md` (with its "As built" notes). Needs Weld Client 0.1.11 on servers with a mod's sounds or

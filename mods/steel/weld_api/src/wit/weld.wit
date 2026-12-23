@@ -704,6 +704,29 @@ interface registrar {
     /// Changes one of vanilla's (0.1.19): its range, and what kinds of entities start with.
     change-attribute: func(name: string, range: option<tuple<f64, f64>>, on: list<tuple<string, f64>>);
 
+    /// A step of a chunk's making, in vanilla's order.
+    enum step {
+        raw-generation, lakes, local-modifications, underground-structures, surface-structures, strongholds, underground-ores,
+        underground-decoration, fluid-springs, vegetal-decoration, top-layer-modification,
+    }
+
+    /// An ore (0.1.19): what it replaces (`#tag` or block) with which block, a vein's size, veins per chunk (or one in so many
+    /// chunks), its lowest and highest place, whether it's as frequent everywhere between, how often a block at the air is left
+    /// out, and its biomes (none: the overworld's).
+    record ore-parts {
+        replaces: list<tuple<string, string>>,
+        vein: u32,
+        per-chunk: u32,
+        one-in: option<u32>,
+        between: tuple<s32, s32>,
+        even: bool,
+        hidden: f32,
+        biomes: list<string>,
+    }
+    ore: func(name: string, parts: ore-parts);
+    /// Lets a biome (or a `#tag` of them) generate a placed feature in a step, or stops it with none (0.1.19).
+    generate: func(feature: string, step: option<step>, biomes: string);
+
     /// Code was written for this enchantment (0.1.19): an error when there is none.
     enchantment-code: func(name: string);
 

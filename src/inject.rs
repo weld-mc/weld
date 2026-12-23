@@ -27,8 +27,8 @@ pub struct FnRef<'a> {
 }
 
 /// Finds `function`, `Type::method` (the inherent method, or the only trait method of that name),
-/// `<Type as Trait>::method`, or `Trait::method` (a trait's default body, which every type that doesn't
-/// override it runs), at the top level of the file or in inline modules.
+/// `<Type as Trait>::method`, `Trait::method` (a trait's default body, which every type that doesn't
+/// override it runs), or a static set up by `LazyLock::new(|| { .. })`, at the top level of the file or in inline modules.
 pub fn find_fn<'a>(ast: &'a syn::File, target: &str) -> Result<FnRef<'a>> {
     let (ty, tr, name) = if let Some(rest) = target.strip_prefix('<') {
         let Some((inner, method)) = rest.split_once(">::") else { bail!("can't read target `{target}`") };
@@ -87,6 +87,15 @@ fn collect_fns<'a>(
             syn::Item::Fn(f) if ty.is_none() && f.sig.ident == name => {
                 inherent.push(FnRef { sig: &f.sig, block: &f.block, attrs: &f.attrs });
             }
+            // `static X: LazyLock<T> = LazyLock::new(|| { .. })`: its set-up code is a function `X() -> T`.
+            syn::Item::Static(s) if ty.is_none() && s.ident == name => {
+                if let Some((block, out)) = lazy_setup(s) {
+                    let ident = &s.ident;
+                    // Leaked: one small signature per target, for the length of the weave.
+                    let sig: &'static syn::Signature = Box::leak(Box::new(syn::parse_quote!(fn #ident() -> #out)));
+                    inherent.push(FnRef { sig, block, attrs: &[] });
+                }
+            }
             syn::Item::Impl(imp) if ty.is_some() => {
                 let syn::Type::Path(tp) = &*imp.self_ty else { continue };
                 if tp.path.segments.last().is_none_or(|s| s.ident != ty.unwrap()) {
@@ -127,6 +136,19 @@ fn collect_fns<'a>(
             }
             _ => {}
         }
+    }
+}
+
+/// The closure's body and the type it makes, of a static set up by `LazyLock::new(|| { .. })`.
+fn lazy_setup(s: &syn::ItemStatic) -> Option<(&syn::Block, &syn::Type)> {
+    let Expr::Call(call) = &*s.expr else { return None };
+    let Some(Expr::Closure(closure)) = call.args.first() else { return None };
+    let Expr::Block(body) = &*closure.body else { return None };
+    let syn::Type::Path(ty) = &*s.ty else { return None };
+    let syn::PathArguments::AngleBracketed(args) = &ty.path.segments.last()?.arguments else { return None };
+    match args.args.first()? {
+        syn::GenericArgument::Type(out) => Some((&body.block, out)),
+        _ => None,
     }
 }
 
@@ -655,6 +677,10 @@ trait Living {
 impl Tick for Food { fn tick(&mut self, amount: f32) -> i32 { 0 } }
 impl Id { fn chain(&self) -> u32 { self.raw().max(1) } }
 impl Id { fn shared(self: &Arc<Self>, n: i32) -> bool { n > 0 } }
+pub static FOODS: LazyLock<Foods> = LazyLock::new(|| {
+    let mut foods = Foods::new();
+    foods
+});
 "#;
 
     fn weave(toml: &str) -> Result<String> {
@@ -668,6 +694,14 @@ impl Id { fn shared(self: &Arc<Self>, n: i32) -> bool { n > 0 } }
 
     fn base(at: &str, extra: &str) -> String {
         format!("file = \"f.rs\"\ntarget = \"Food::tick\"\nat = \"{at}\"\nhook = \"hook\"\n{extra}")
+    }
+
+    #[test]
+    fn a_lazy_statics_set_up_is_a_target() {
+        let out = weave("file = \"f.rs\"\ntarget = \"FOODS\"\nat = \"after\"\ncall = \"Foods::new\"\nhook = \"hook\"").unwrap();
+        assert!(out.contains("let mut foods = { let mut __weld_v = Foods::new(); m::hook(&mut __weld_v); __weld_v };"), "{out}");
+        let out = weave("file = \"f.rs\"\ntarget = \"FOODS\"\nat = \"tail\"\nhook = \"hook\"").unwrap();
+        assert!(out.contains("Foods") && out.contains("m::hook(&mut"), "{out}");
     }
 
     #[test]

@@ -381,6 +381,11 @@ pub mod weld_mod {
         pub use super::super::weld_api::attributes::{AttributeBuilder, AttributeChange, Change, ModAttribute, WornIn};
     }
 
+    /// What the world generates: an ore's builder, and when in a chunk's making something is placed (`Registrar::ore`, `::generate`).
+    pub mod features {
+        pub use super::super::weld_api::features::{OreBuilder, OreSpread, Step};
+    }
+
     /// Enchantments' behaviour (`Registrar::enchantment_code`); the enchantments themselves are data files.
     pub mod enchantments {
         pub use super::super::weld_api::enchantment_code::EnchantmentCode;
@@ -457,6 +462,7 @@ pub mod weld_mod {
         pub use super::events::Verdict;
         pub use super::attributes::{Change, ModAttribute, WornIn};
         pub use super::effects::{EffectContext, ModEffect, ModPotion};
+        pub use super::features::Step;
         pub use super::events_ii::{EntityView, UseVerdict};
         pub use super::hooks::{Drops, Pos, State, Used};
         pub use super::loot::{Loot, Tier, Tool};
