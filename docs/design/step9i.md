@@ -104,7 +104,7 @@ ctx.world().spawn(&golem, pos);
   values kept with it: `let anger = reg.mob_data::<u32>("anger")`, `anger.get(me)`, `anger.set(me, 3)`, as 9c's others.
 - **Files**: `geo/ruby_golem.geo.json`, `animations/ruby_golem.animation.json` and `textures/entity/ruby_golem.png` under
   `assets/<mod>/`. Animations go by name: `idle`, `walk` (in step with the legs' swing), `attack`, `death`; any other
-  one is for `play`. With a `death` animation the mob doesn't tip over; it has the usual 20 ticks. Without a geo file the mob is a plain box of its size with the missing texture, and one warning.
+  one is for `play`; `play` on "idle", "walk" or "death" is refused in the log, as they go by themselves *(Claude's)*. With a `death` animation the mob doesn't tip over; it has the usual 20 ticks. Without a geo file the mob is a plain box of its size with the missing texture, and one warning.
 - **The name** is `entity.<mod>.<name>` in the language file.
 
 ### The parts
@@ -256,7 +256,7 @@ everything that reads names finds it; the egg's item is renamed along |
 1. 🧪 **9i-1 Mobs on the server**: `reg.mob`, kinds, goals and targets, sounds, drops, the egg (its number in `entity_data` needs the types
    registered before the items on the client), saving; drawn as a plain box.
 2. 🧪 **9i-2 Models**: the geo file, its checks, the renderer. Example Gems: a ruby golem that stands, walks, fights.
-3. ⬜ **9i-3 Animations**: the file, the four names, `play`.
+3. 🧪 **9i-3 Animations**: the file, the four names, `play`.
 4. ⬜ **9i-4 Code**: `on_tick`, `on_use`, orders, kept values, `spawn`. The golem mends itself, takes a ruby, guards a place.
 5. ⬜ **9i-5 Removal and renames**, in all the places. Until then a server with mobs says at start that they can't be removed yet.
 6. ⬜ **9i-6 Spawning**: new chunks first, then while playing.

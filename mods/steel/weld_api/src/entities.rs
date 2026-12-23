@@ -31,6 +31,8 @@ pub(crate) enum Do {
     Attribute { attribute: AttributeRef, name: String, to: Option<(Change, f64)>, lasting: bool },
     /// An advancement, or one condition of it, given or taken (`advancements`).
     Advancement { key: Identifier, part: Option<String>, give: bool },
+    /// One of a mod's mob's animations, started or stopped (`mobs::play`).
+    Play { animation: String, start: bool },
 }
 
 /// The same with names, as the interface has it.
@@ -42,6 +44,7 @@ pub(crate) enum Ask {
     Hurt { kind: String, amount: f32, by: Option<String> },
     Attribute { attribute: String, name: String, to: Option<(Change, f64)>, lasting: bool },
     Advancement { name: String, part: Option<String>, give: bool },
+    Play { animation: String, start: bool },
 }
 
 macro_rules! find {
@@ -73,6 +76,7 @@ impl Ask {
                 Do::Attribute { attribute: find!(attributes, &attribute, "an attribute")?, name, to, lasting }
             }
             Self::Advancement { name, part, give } => Do::Advancement { key: super::advancements::look_up(&name, part.as_deref())?, part, give },
+            Self::Play { animation, start } => Do::Play { animation, start },
         })
     }
 }
@@ -126,6 +130,12 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
         super::advancements::ask_award(entity.as_ref(), key, part, give);
         return;
     }
+    if let Do::Play { animation, start } = what {
+        if let Err(why) = super::mobs::play(world, entity.as_ref(), &animation, start) {
+            log::error!("[Weld API] `{owner}`: no animation plays: {why}");
+        }
+        return;
+    }
     let Some(living) = entity.as_living_entity() else { return };
     match what {
         Do::Effect { effect, ticks, level } => {
@@ -145,7 +155,7 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
             entity.hurt(world, &source, amount);
         }
         Do::Attribute { attribute, name, to, lasting } => super::attributes::change(living, owner, attribute, &name, to, lasting),
-        Do::Advancement { .. } => {}
+        Do::Advancement { .. } | Do::Play { .. } => {}
     }
 }
 
@@ -202,6 +212,15 @@ impl EntityView<'_> {
     /// Heals it, when the hook returns: 2.0 is one heart. The dead stay dead.
     pub fn heal(&self, amount: f32) {
         self.ask(Ask::Heal(amount));
+    }
+    /// Plays one of a mod's mob's own animations, by its name in the mob's file, for who sees it; again starts it over. One that
+    /// loops plays until `stop_playing`. "idle", "walk" and "death" play by themselves.
+    pub fn play(&self, animation: &str) {
+        self.ask(Ask::Play { animation: animation.to_owned(), start: true });
+    }
+    /// Ends an animation `play` started.
+    pub fn stop_playing(&self, animation: &str) {
+        self.ask(Ask::Play { animation: animation.to_owned(), start: false });
     }
     /// Hurts it, when the hook returns, with armor and other mods' say as any damage: `hurt("minecraft:magic", 4.0)`.
     pub fn hurt(&self, damage_type: &str, amount: f32) {

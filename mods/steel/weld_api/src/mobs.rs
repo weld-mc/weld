@@ -22,10 +22,12 @@ use steel_registry::items::{Item, ItemRef};
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_entity_data::EndermiteEntityData;
 use steel_registry::{REGISTRY, RegistryExt as _, TaggedRegistryExt as _, vanilla_attributes, vanilla_entities};
+use steel_utils::codec::VarInt;
 use steel_utils::locks::SyncMutex;
 use steel_utils::random::legacy_random::LegacyRandom;
+use steel_utils::serial::WriteTo as _;
 use steel_utils::types::Difficulty;
-use steel_utils::{BlockPos, BlockStateId, DowncastType, DowncastTypeKey, Identifier, WorldAabb};
+use steel_utils::{BlockPos, BlockStateId, Downcast as _, DowncastType, DowncastTypeKey, Identifier, WorldAabb};
 
 use crate::behavior::items::SpawnEggItem;
 use crate::entity::ai::goal::{
@@ -44,6 +46,7 @@ use crate::physics::MoveResult;
 use crate::world::World;
 
 use super::loot::Loot;
+use super::mob_animation::Animation;
 use super::mob_model::Model;
 use super::sounds::did_you_mean;
 use super::{ClientEntry, Kind, LookAlike, Registered, Registrar};
@@ -72,6 +75,8 @@ pub struct MobDef {
     owner: &'static str,
     /// How it looks (`geo/<name>.geo.json`); a plain box without one.
     look: OnceLock<Model>,
+    /// Its animations, read at start; messages name them by number.
+    pub(crate) moves: OnceLock<Vec<Animation>>,
     pub name: String,
     pub entity_type: EntityTypeRef,
     pub kind: MobKind,
@@ -194,7 +199,7 @@ impl<'r, 'a> MobBuilder<'r, 'a> {
         reg.out.mobs.push(Arc::new(MobDef {
             name: shown,
             owner: reg.owner,
-            look: OnceLock::new(),
+            look: OnceLock::new(), moves: OnceLock::new(),
             entity_type,
             kind: spec.kind,
             loot,
@@ -258,6 +263,14 @@ fn read_models(mobs: &[Arc<MobDef>], assets: &[(&str, &[u8])]) -> (Vec<(&'static
         match file(&path).map(Model::read) {
             None => warnings.push(format!("mob \"{}\" has no model ({path}, from Blockbench), so it's a plain box", m.id)),
             Some(Ok(model)) => {
+                let path = format!("assets/{}/animations/{}.animation.json", m.id.namespace, m.id.path);
+                match file(&path).map(|bytes| Animation::read(bytes, &model)) {
+                    None => {}
+                    Some(Ok(moves)) => {
+                        let _ = m.moves.set(moves);
+                    }
+                    Some(Err(wrong)) => errors.extend(wrong.into_iter().map(|e| (m.owner, format!("{path}: {e}")))),
+                }
                 let _ = m.look.set(model);
             }
             Some(Err(wrong)) => errors.extend(wrong.into_iter().map(|e| (m.owner, format!("{path}: {e}")))),
@@ -268,10 +281,21 @@ fn read_models(mobs: &[Arc<MobDef>], assets: &[(&str, &[u8])]) -> (Vec<(&'static
         }
     }
     for (path, _) in assets {
-        let Some((namespace, name)) = path.strip_prefix("assets/").and_then(|p| p.split_once("/geo/")) else { continue };
-        let name = name.strip_suffix(".geo.json").unwrap_or(name);
-        if !mobs.iter().any(|m| m.id.namespace == namespace && m.id.path == name) {
-            warnings.push(format!("{path}: `{namespace}` has no mob \"{name}\", so nobody has this model"));
+        let Some(rest) = path.strip_prefix("assets/") else { continue };
+        let Some(((namespace, name), end, what)) = rest
+            .split_once("/geo/")
+            .map(|p| (p, ".geo.json", "model"))
+            .or_else(|| rest.split_once("/animations/").map(|p| (p, ".animation.json", "animations")))
+        else {
+            continue;
+        };
+        let name = name.strip_suffix(end).unwrap_or(name);
+        match mobs.iter().find(|m| m.id.namespace == namespace && m.id.path == name) {
+            None => warnings.push(format!("{path}: `{namespace}` has no mob \"{name}\", so nothing uses this {what} file")),
+            Some(_) if what == "animations" && file(&format!("assets/{namespace}/geo/{name}.geo.json")).is_none() => {
+                warnings.push(format!("{path}: the mob has no model for these to move"));
+            }
+            Some(_) => {}
         }
     }
     (errors, warnings)
@@ -298,6 +322,50 @@ pub(super) fn check_start(reg: &mut Registrar<'_>) {
     log::warn!("[Weld API] mobs of mods on this server: {}. A removed mod's mobs can't be taken out of a save yet, so back it up before removing one", reg.out.mobs.len());
 }
 
+/// The animations asked for since the last tick's packets: the world, the mob's number, the animation's, and whether it starts.
+static PLAYS: SyncMutex<Vec<(usize, i32, usize, bool)>> = SyncMutex::new(Vec::new());
+
+fn number_of(world: &Arc<World>) -> usize {
+    Arc::as_ptr(world).addr()
+}
+
+/// `EntityView::play` and `stop_playing`, once the hook returned.
+pub(crate) fn play(world: &Arc<World>, entity: &dyn Entity, animation: &str, start: bool) -> Result<(), String> {
+    let Some(mob) = entity.downcast_ref::<ModMobEntity>() else {
+        return Err(format!("{} isn't a mod's mob, and only those have animations by name", entity.entity_type().key));
+    };
+    if matches!(animation, "idle" | "walk" | "death") {
+        return Err(format!("\"{animation}\" plays by itself"));
+    }
+    let moves = mob.def().moves.get().map_or(&[][..], Vec::as_slice);
+    let Some(i) = moves.iter().position(|a| a.name == animation) else {
+        let has: Vec<&str> = moves.iter().map(|a| &*a.name).collect();
+        return Err(format!("{} has no animation \"{animation}\"; it has: {}", mob.def().id, if has.is_empty() { "none".to_owned() } else { has.join(", ") }));
+    };
+    PLAYS.lock().push((number_of(world), entity.id(), i, start));
+    Ok(())
+}
+
+/// Hook (`after` the tick's packets about entities): sends them to who sees the mob.
+pub fn flush_plays(world: &Arc<World>, _sent: &mut ()) {
+    for (mob, animation, start) in take_plays(world) {
+        let mut payload = Vec::with_capacity(8);
+        let _ = VarInt(mob).write(&mut payload);
+        let _ = VarInt(i32::try_from(animation).unwrap_or(i32::MAX)).write(&mut payload);
+        payload.push(u8::from(start));
+        for id in world.entity_tracker().tracking_player_ids(mob) {
+            if let Some(player) = world.players.get_by_entity_id(id).filter(|p| super::menus::has_client(p)) {
+                super::hud::send_weld(&player, "play", &payload);
+            }
+        }
+    }
+}
+
+fn take_plays(world: &Arc<World>) -> Vec<(i32, usize, bool)> {
+    let here = number_of(world);
+    PLAYS.lock().extract_if(.., |p| p.0 == here).map(|(_, mob, animation, start)| (mob, animation, start)).collect()
+}
+
 /// Their part of the content list (format 17): the count of vanilla's their numbers follow, and what the game needs of each.
 pub(crate) fn json(registered: &Registered) -> String {
     use serde_json::json;
@@ -319,6 +387,9 @@ pub(crate) fn json(registered: &Registered) -> String {
         });
         if let Some(look) = m.look.get() {
             mob["model"] = look.json();
+        }
+        if let Some(moves) = m.moves.get() {
+            mob["animations"] = moves.iter().map(Animation::json).collect();
         }
         mob
     });
@@ -755,7 +826,7 @@ pub(crate) fn add_files(registered: &Registered, files: &mut BTreeMap<String, Ve
 #[cfg(test)]
 pub(crate) mod tests {
     use steel_registry::vanilla_items;
-    use steel_utils::{ChunkPos, Downcast as _};
+    use steel_utils::ChunkPos;
 
     use super::*;
     use crate::bootstrap::init_globals;
@@ -855,17 +926,23 @@ pub(crate) mod tests {
         let golem = find("ruby_golem").look.get().expect("it has a model");
         assert!(golem.parts.iter().any(|p| p.name == "head"));
         assert!(find("test_golem").look.get().is_none());
+        let mut names: Vec<_> = find("ruby_golem").moves.get().expect("it has animations").iter().map(|a| &*a.name).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["attack", "death", "idle", "shiver", "walk"]);
 
         let mobs = [Arc::clone(find("test_golem")), Arc::clone(find("cow"))];
-        let files: [(&str, &[u8]); 3] =
-            [("assets/weld_api/geo/cow.geo.json", b"{}"), ("assets/weld_api/geo/cwo.geo.json", b"{}"), ("assets/weld_api/textures/entity/cow.png", b"")];
+        let files: [(&str, &[u8]); 5] = [
+            ("assets/weld_api/animations/test_golem.animation.json", b"{}"),
+            ("assets/weld_api/animations/golem.animation.json", b"{}"),
+            ("assets/weld_api/geo/cow.geo.json", b"{}"), ("assets/weld_api/geo/cwo.geo.json", b"{}"), ("assets/weld_api/textures/entity/cow.png", b""),
+        ];
         let (errors, warnings) = read_models(&mobs, &files);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].1.starts_with("assets/weld_api/geo/cow.geo.json: "));
-        for part in ["\"weld_api:test_golem\" has no model", "\"weld_api:test_golem\" has no picture", "has no mob \"cwo\""] {
+        for part in ["\"weld_api:test_golem\" has no model", "\"weld_api:test_golem\" has no picture", "has no mob \"cwo\"", "has no mob \"golem\"", "no model for these"] {
             assert!(warnings.iter().any(|w| w.contains(part)), "{part}: {warnings:?}");
         }
-        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert_eq!(warnings.len(), 5, "{warnings:?}");
     }
 
     /// Its own table by its own namespace, and nothing of vanilla's cow for a mod's `cow`.
@@ -904,6 +981,27 @@ pub(crate) mod tests {
         assert_eq!(target(&one), Some(cow.uuid()));
         assert_eq!(target(&two), Some(cow.uuid()), "its kind joins in");
         assert_eq!((target(&ghoul), target(&cow)), (None, None));
+    }
+
+    /// By the animation's number, for its own world, and a wrong name says which there are.
+    #[test]
+    fn animations_are_asked_for_by_name() {
+        init_globals();
+        let fixture = fresh_test_world("mods_mob_plays");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let r = crate::mods::weld_api::registered().unwrap();
+        let golem = r.mobs.iter().find(|m| &*m.id.path == "ruby_golem").unwrap();
+        let entity: SharedEntity = Arc::new(ModMobEntity::new(golem.entity_type, 7001, DVec3::new(8.0, 64.0, 8.0), Arc::downgrade(world)));
+        play(world, entity.as_ref(), "shiver", true).unwrap();
+        play(world, entity.as_ref(), "shiver", false).unwrap();
+        let at = golem.moves.get().unwrap().iter().position(|a| a.name == "shiver").unwrap();
+        assert!(take_plays(&fresh_test_world("mods_mob_plays_elsewhere").world).is_empty());
+        assert_eq!(take_plays(world), [(7001, at, true), (7001, at, false)]);
+        assert!(play(world, entity.as_ref(), "shivr", true).unwrap_err().contains("it has: "));
+        assert!(play(world, entity.as_ref(), "walk", true).unwrap_err().contains("by itself"));
+        assert!(play(world, mob(world, "cow", 4.0).as_ref(), "x", true).unwrap_err().contains("none"));
+        assert!(take_plays(world).is_empty());
     }
 
     /// The way chunks save and load: SteelMC's own.

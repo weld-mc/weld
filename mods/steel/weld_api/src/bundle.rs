@@ -96,8 +96,8 @@ pub(crate) fn assets(registered: &Registered) -> Vec<(&str, &[u8])> {
 #[must_use]
 pub fn build(registered: &Registered, patches: &Patches, assets: &[(&str, &[u8])]) -> Bundle {
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    // The mobs' models are in the content list, already read.
-    for (path, bytes) in assets.iter().filter(|(path, _)| !path.contains("/geo/")) {
+    // The mobs' models and animations are in the content list, already read.
+    for (path, bytes) in assets.iter().filter(|(path, _)| !path.contains("/geo/") && !path.contains("/animations/")) {
         files.insert((*path).to_owned(), bytes.to_vec());
     }
     files.insert("pack.mcmeta".into(), pack_mcmeta().into_bytes());

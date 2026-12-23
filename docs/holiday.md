@@ -46,7 +46,9 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.14.jar` (branch `holiday` t
 | 39 | 9i-1 | `/summon minecraft:blaze` near it (SteelMC has no zombies yet); then hit it in survival | It goes for the blaze, then you: about four hearts a hit without armor |
 | 40 | 9i-1 | Kill one | 1 to 3 rubies and a little experience, with an iron golem's sounds |
 | 41 | 9i-1 | Leave, have the server restarted, come back | The golems are where they were, hurt ones still hurt |
-| 42 | 9i-2 | Look at a golem from all sides, and walk round it | Dark stone with red crystals, a tilted diamond on its chest; its head follows you. Its legs don't move yet (9i-3) |
+| 42 | 9i-2 | Look at a golem from all sides, and walk round it | Dark stone with red crystals, a tilted diamond on its chest; its head follows you. |
+| 43 | 9i-3 | Watch the golem walk; let it fight a blaze or you | Legs and arms swing in step, no sliding; it lifts both arms and slams them down with each hit |
+| 44 | 9i-3 | Hit the golem, then kill it | It shivers at each hit, a moment only; it falls over on its face and is gone after a second |
 
 ## Decided by Claude meanwhile (easy to change)
 

@@ -151,6 +151,15 @@ call = "tick"
 count = 1
 hook = "flush_block_ticks"
 
+# Mobs' animations a mod asked for (`play`) go out after the tick's own packets about entities, so the game knows the mob.
+[[inject]]
+file = "steel-core/src/world/mod.rs"
+target = "World::tick_game"
+at = "after"
+call = "send_changes"
+count = 1
+hook = "flush_plays"
+
 # World writes from hooks (src/writes.rs, design events.md part A): a write applied inside a `set_block` (from a
 # `placed` hook) carries that call's remaining update limit on, so nesting through mods counts against vanilla's
 # own limit. Both set paths: the plain one and the compare-and-set one.

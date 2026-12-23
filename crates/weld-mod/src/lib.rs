@@ -559,6 +559,15 @@ pub mod events_ii {
         pub fn heal(&self, amount: f32) {
             self.ask(&host::EntityChange::Heal(amount));
         }
+        /// Plays one of a mod's mob's own animations, by its name in the mob's file, for who sees it; again starts it over. One that
+        /// loops plays until `stop_playing`. "idle", "walk" and "death" play by themselves.
+        pub fn play(&self, animation: &str) {
+            self.ask(&host::EntityChange::Play((animation.to_owned(), true)));
+        }
+        /// Ends an animation `play` started.
+        pub fn stop_playing(&self, animation: &str) {
+            self.ask(&host::EntityChange::Play((animation.to_owned(), false)));
+        }
         /// Hurts it, when the hook returns, with armor and other mods' say as any damage: `hurt("minecraft:magic", 4.0)`.
         pub fn hurt(&self, damage_type: &str, amount: f32) {
             self.ask(&host::EntityChange::Hurt((damage_type.to_owned(), amount, None)));

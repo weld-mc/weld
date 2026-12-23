@@ -79,6 +79,7 @@ pub mod load;
 pub mod loot;
 pub mod menus;
 pub mod migrate;
+pub(crate) mod mob_animation;
 pub(crate) mod mob_model;
 pub mod mobs;
 #[cfg(test)]
@@ -113,6 +114,7 @@ pub use hooks::{next_tick, player_joined};
 pub use loot::{destroy_block_ended, drop_block_loot, requires_correct_tool, tool_judged, unless_wrong_tool};
 pub use hooks::{flush_random_ticks, no_container_inside_a_mod, no_inventory_inside_a_mod};
 pub use mobs::{mob_factories, spawner_rule};
+pub use mobs::flush_plays;
 pub use kept::{block_entity_factory, dont_empty, hide_from_clients, flush_block_ticks, make_missing_entities};
 pub use changes::{changed_defaults, wrap_changed_behavior};
 pub(crate) use data::loot::{emitted, more_tables};

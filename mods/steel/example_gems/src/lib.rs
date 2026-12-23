@@ -442,6 +442,12 @@ pub fn register(reg: &mut Registrar) {
         .drops(Loot::new().item("example_gems:ruby").count(1..=3))
         .spawn_egg()
         .register();
+    // Its walk, its blow and its end play by themselves; this one when it's hit.
+    reg.on_entity_damaged(|ev| {
+        if ev.entity().kind() == "example_gems:ruby_golem" {
+            ev.entity().play("shiver");
+        }
+    });
 }
 
 /// The six positions around `p`.

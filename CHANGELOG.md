@@ -14,6 +14,9 @@ Design: `docs/design/step9i.md`. Needs Weld Client 0.1.15 on servers with mods' 
   and that's how it looks; no code. It's checked at start, every mistake named with its bone. A bone called `head` turns to where the mob
   looks. Box UV only. Without a model it's a plain box of its size. An egg with a picture (`textures/item/<name>_spawn_egg.png`) needs
   nothing else.
+- **Animations from Blockbench** for them: `assets/<mod>/animations/<name>.animation.json`. "idle", "walk", "attack" and "death" play by
+  themselves; any other when the mod says so, `entity.play("shiver")`, until `entity.stop_playing(..)` for one that loops. Linear, smooth
+  and step keyframes; formulas are refused at start, by name.
 - Example Gems: a **ruby golem**.
 - **Every player needs Weld Client** on a server with mods' mobs: `require_companion = false` stops the start, naming the mob.
 - A removed mod's mobs can't be taken out of a save yet; the server says so at start.

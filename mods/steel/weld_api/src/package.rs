@@ -2368,6 +2368,7 @@ impl weld::api::hooks::Host for State {
             W::GiveEffect((effect, ticks, level)) => Ask::Effect { effect, ticks, level },
             W::EndEffect(effect) => Ask::EndEffect(effect),
             W::Heal(amount) => Ask::Heal(amount),
+            W::Play((animation, start)) => Ask::Play { animation, start },
             W::Hurt((kind, amount, by)) => Ask::Hurt { kind, amount, by },
             W::Change((attribute, name, how, amount, lasting)) => {
                 Ask::Attribute { attribute, name, to: Some((hook_wire::change_how(how), amount)), lasting }

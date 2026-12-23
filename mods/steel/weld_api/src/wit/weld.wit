@@ -111,6 +111,8 @@ interface hooks {
         unchange(tuple<string, string>),
         /// An advancement to give a player (true) or take away, at their next tick: all of it, or one condition.
         advancement(tuple<string, option<string>, bool>),
+        /// One of a mod's mob's animations, started (true) or stopped.
+        play(tuple<string, bool>),
     }
 
     /// An entity, by id (0.1.19); none when it's gone.
