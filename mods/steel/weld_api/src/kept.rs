@@ -12,6 +12,8 @@
 //! - One block entity type, `weld:block`, holds every such block (`WeldBlockEntity`); what it has comes from the
 //!   block (`KeptBlock`). It saves slots and numbers **by name**, so a mod may reorder them. Items in a slot the mod
 //!   no longer has stay in the block, unseen, and drop when it's broken.
+//! - **Working** (`.on_block_tick`): a ticker while the block isn't asleep (`ctx.sleep()`). What wakes it: another
+//!   change to a slot or number, a use, a neighbour's change, a screen opening or closing, the chunk loading again.
 //! - **Locks: containers first, then the mod, everything else after both are let go** (step9f.md, "Locks"). `Kept`
 //!   holds the locks while a hook runs; `Kept::finish` writes the numbers, lets go, and only then tells the block
 //!   entity what changed (it reaches comparators, so other blocks).
@@ -20,7 +22,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
 
 use simdnbt::borrow::{BaseNbtCompound, NbtCompound as BorrowedCompound};
@@ -37,14 +39,15 @@ use text_components::{Modifier as _, TextComponent};
 
 use crate::behavior::InteractionResult;
 use crate::block_entity::container_properties::ContainerProperties;
-use crate::block_entity::{BlockEntity, BlockEntityBase, BlockEntityRegistry, ImplicitComponentGetter, SharedBlockEntity};
-use crate::inventory::container::Container;
+use crate::block_entity::{BlockEntity, BlockEntityBase, BlockEntityRegistry, BlockEntityTicker, ImplicitComponentGetter, SharedBlockEntity};
+use crate::chunk::full_chunk::FullChunkRef;
+use crate::inventory::container::{Container, calculate_redstone_signal_from_containers};
 use crate::inventory::lock::{ContainerId, ContainerLockGuard, ContainerRef};
 use crate::nameable::Nameable;
 use crate::player::Player;
 use crate::world::World;
 
-use super::hooks::{Held, ModRef};
+use super::hooks::{BlockTickHook, Held, Hook, Limits, ModRef, Pos, State, World as HookWorld};
 use super::menus::{Accepts, Layout, ModMenu, PLAYER, insert_into, move_between, valid_name};
 
 // ---- What a block (or a screen) has ----
@@ -94,12 +97,14 @@ impl KeptLayout {
 
 /// A registered block that keeps something.
 pub struct KeptBlock {
+    key: Identifier,
     pub(crate) layout: Arc<KeptLayout>,
     /// The screen it keeps (`.keeps`), by number.
     pub(crate) menu: Option<usize>,
     /// The name players see (its item's).
     name: TextComponent,
     owner: ModRef,
+    tick: Option<Hook<BlockTickHook>>,
 }
 
 /// What the block builder collected.
@@ -135,9 +140,10 @@ impl Keeps {
         }
     }
 
-    /// The block's layout and its screen; `None` when it keeps nothing, `Err` with every mistake.
-    pub(crate) fn plan(mut self, reg: &mut super::Registrar<'_>, key: &Identifier) -> Result<Option<(KeptLayout, Option<usize>)>, Vec<String>> {
-        if self.menus.is_empty() && self.slots.is_empty() && self.numbers.is_empty() {
+    /// The block's layout and its screen; `None` when it keeps nothing and has no `on_block_tick` (`ticks`: it needs a
+    /// block entity either way), `Err` with every mistake.
+    pub(crate) fn plan(mut self, reg: &mut super::Registrar<'_>, key: &Identifier, ticks: bool) -> Result<Option<(KeptLayout, Option<usize>)>, Vec<String>> {
+        if !ticks && self.menus.is_empty() && self.slots.is_empty() && self.numbers.is_empty() {
             return if self.errors.is_empty() { Ok(None) } else { Err(self.errors) };
         }
         let mut problems = std::mem::take(&mut self.errors);
@@ -194,8 +200,8 @@ impl std::fmt::Debug for KeptBlock {
 }
 
 impl KeptBlock {
-    pub(crate) fn new(layout: KeptLayout, menu: Option<usize>, name: TextComponent, owner: ModRef) -> Self {
-        Self { layout: Arc::new(layout), menu, name, owner }
+    pub(crate) fn new(key: Identifier, layout: KeptLayout, menu: Option<usize>, name: TextComponent, owner: ModRef, tick: Option<Hook<BlockTickHook>>) -> Self {
+        Self { key, layout: Arc::new(layout), menu, name, owner, tick }
     }
 
     /// What a block keeps, if it keeps something.
@@ -213,7 +219,7 @@ pub(crate) fn register_type(reg: &mut super::Registrar<'_>) {
     reg.registry.block_entity_types.register(Box::leak(Box::new(entity_type)));
 }
 
-const fn type_key() -> Identifier {
+pub(crate) const fn type_key() -> Identifier {
     Identifier::new_static("weld", "block")
 }
 
@@ -245,6 +251,26 @@ pub(crate) fn new_entity(level: Weak<World>, pos: BlockPos, state: BlockStateId)
 pub(crate) struct KeptContainer {
     layout: Arc<KeptLayout>,
     items: Vec<ItemStack>,
+    /// Someone may have changed an item (SteelMC asks for `items_mut` to look, too): a sleeping block compares then.
+    touched: Arc<AtomicBool>,
+    /// The items when the block fell asleep.
+    slept_with: Vec<ItemStack>,
+}
+
+impl KeptContainer {
+    /// The block sleeps from here: with these items.
+    fn fall_asleep(&mut self) {
+        self.slept_with.clone_from(&self.items);
+        self.touched.store(false, Ordering::Release);
+    }
+
+    fn changed_since_asleep(&self) -> bool {
+        self.items.len() != self.slept_with.len() || self.items.iter().zip(&self.slept_with).any(|(a, b)| !same_stack(a, b))
+    }
+}
+
+fn same_stack(a: &ItemStack, b: &ItemStack) -> bool {
+    a.count() == b.count() && ItemStack::is_same_item_same_components(a, b)
 }
 
 // SAFETY: this Weld-owned key uniquely identifies `KeptContainer` in the process.
@@ -257,6 +283,7 @@ impl Container for KeptContainer {
         &self.items
     }
     fn items_mut(&mut self) -> &mut [ItemStack] {
+        self.touched.store(true, Ordering::Release);
         &mut self.items
     }
     fn set_changed(&mut self) {}
@@ -281,9 +308,67 @@ pub(crate) struct KeptStore {
     items: Arc<SyncMutex<KeptContainer>>,
     /// Read anywhere; written only with the container locked, so a save never has one without the other.
     numbers: Box<[AtomicI32]>,
+    /// What comparators read (`set_signal`); below 0: how full it is. Written as the numbers.
+    signal: AtomicI32,
+    /// `AWAKE`, `ASLEEP`, or in how many ticks it wakes by itself.
+    sleep: AtomicU32,
+    /// Counts what woke it, so a tick that falls asleep doesn't miss what happened while it ran.
+    wakes: AtomicU32,
+    /// `KeptContainer::touched`, readable without its lock.
+    touched: Arc<AtomicBool>,
+    /// The open screens over it (`Viewer`).
+    viewers: AtomicI32,
+}
+
+const AWAKE: u32 = 0;
+const ASLEEP: u32 = u32::MAX;
+
+/// An open screen of a block, counted while it lives.
+pub(crate) struct Viewer(Arc<KeptStore>);
+
+impl Viewer {
+    pub(crate) fn new(store: &Arc<KeptStore>) -> Self {
+        store.viewers.fetch_add(1, Ordering::Relaxed);
+        store.wake();
+        Self(Arc::clone(store))
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.0.viewers.fetch_sub(1, Ordering::Relaxed);
+        self.0.wake();
+    }
 }
 
 impl KeptStore {
+    /// Its `on_block_tick` runs again from the next tick on.
+    pub(crate) fn wake(&self) {
+        self.wakes.fetch_add(1, Ordering::SeqCst);
+        self.sleep.store(AWAKE, Ordering::SeqCst);
+    }
+
+    /// Whether it works this tick; a sleeper's time passes. Called once a tick.
+    fn due(&self) -> bool {
+        let left = self.sleep.load(Ordering::SeqCst);
+        if left == AWAKE {
+            return true;
+        }
+        if self.touched.load(Ordering::Acquire) {
+            let container = self.items.lock();
+            self.touched.store(false, Ordering::Release);
+            if container.changed_since_asleep() {
+                self.sleep.store(AWAKE, Ordering::SeqCst);
+                return true;
+            }
+        }
+        if left == ASLEEP {
+            return false;
+        }
+        // Unless it was woken just now.
+        self.sleep.compare_exchange(left, left - 1, Ordering::SeqCst, Ordering::SeqCst).is_err() || left - 1 == AWAKE
+    }
+
     pub(crate) fn is_gone(&self) -> bool {
         self.base.is_removed()
     }
@@ -323,11 +408,30 @@ impl WeldBlockEntity {
         let kept = KeptBlock::of(state.get_block()).expect("`weld:block` only accepts blocks that keep something");
         let layout = Arc::clone(&kept.layout);
         let base = Arc::new(BlockEntityBase::new(entity_type(), Weak::clone(&level), pos, state));
-        let items = Arc::new(SyncMutex::new(KeptContainer { layout: Arc::clone(&layout), items: vec![ItemStack::empty(); layout.slots.len()] }));
+        let touched = Arc::new(AtomicBool::new(false));
+        let items = Arc::new(SyncMutex::new(KeptContainer {
+            layout: Arc::clone(&layout),
+            items: vec![ItemStack::empty(); layout.slots.len()],
+            touched: Arc::clone(&touched),
+            slept_with: Vec::new(),
+        }));
         let shared: crate::inventory::lock::SharedContainer = Arc::<SyncMutex<KeptContainer>>::clone(&items);
         let container = ContainerRef::owned_by_block_entity(shared, Arc::clone(&base));
         let numbers = layout.numbers.iter().map(|_| AtomicI32::new(0)).collect();
-        let store = Arc::new(KeptStore { base, level, pos, layout, container, items, numbers });
+        let store = Arc::new(KeptStore {
+            base,
+            level,
+            pos,
+            layout,
+            container,
+            items,
+            numbers,
+            signal: AtomicI32::new(-1),
+            sleep: AtomicU32::new(AWAKE),
+            wakes: AtomicU32::new(0),
+            touched,
+            viewers: AtomicI32::new(0),
+        });
         Self { store, properties: ContainerProperties::default(), leftovers: SyncMutex::new(Vec::new()), kept }
     }
 }
@@ -372,10 +476,14 @@ impl BlockEntity for WeldBlockEntity {
             let n = saved.as_ref().and_then(|c| c.int(&number.name)).unwrap_or(0);
             value.store(n.clamp(0, number.max), Ordering::Relaxed);
         }
+        self.store.signal.store(nbt.int("signal").map_or(-1, |n| n.clamp(0, 15)), Ordering::Relaxed);
+        self.store.wake();
     }
 
     fn save_additional(&self, nbt: &mut NbtCompound) {
         self.properties.save(nbt);
+        // For a removal, which reads chunks without their blocks' positions at hand (`removal::stopped_keeping`).
+        nbt.insert("block", self.kept.key.to_string());
         let layout = &self.store.layout;
         let container = self.store.items.lock();
         let leftovers = self.leftovers.lock();
@@ -398,6 +506,10 @@ impl BlockEntity for WeldBlockEntity {
         }
         if !numbers.is_empty() {
             nbt.insert("numbers", numbers);
+        }
+        let signal = self.store.signal.load(Ordering::Relaxed);
+        if signal >= 0 {
+            nbt.insert("signal", signal);
         }
     }
 
@@ -443,8 +555,15 @@ pub struct Kept {
     guard: RefCell<ContainerLockGuard>,
     /// Written back when the hook is done.
     numbers: Vec<Cell<i32>>,
+    /// What comparators read, as the numbers (below 0: how full it is).
+    signal: Cell<i32>,
     /// Whether an item really changed (a read isn't one).
     changed: Cell<bool>,
+    /// Asked for by the hook (`sleep`, `sleep_for`), and the block's `wakes` when it was lent.
+    sleep: Cell<Option<u32>>,
+    wakes: u32,
+    /// Lent to the block's own `on_block_tick`: what that changes doesn't wake it.
+    working: bool,
 }
 
 impl Kept {
@@ -454,7 +573,10 @@ impl Kept {
             return None;
         }
         let numbers = numbers.iter().map(|&n| Cell::new(n)).collect();
-        Some(Self { layout, store, storage, guard: RefCell::new(guard), numbers, changed: Cell::new(false) })
+        let signal = Cell::new(store.as_ref().map_or(-1, |s| s.signal.load(Ordering::Relaxed)));
+        let wakes = store.as_ref().map_or(0, |s| s.wakes.load(Ordering::SeqCst));
+        let (guard, changed, sleep) = (RefCell::new(guard), Cell::new(false), Cell::new(None));
+        Some(Self { layout, store, storage, guard, numbers, signal, changed, sleep, wakes, working: false })
     }
 
     /// Locks what the block at `pos` keeps (and the player's inventory, with one) for a hook of the block; `None`
@@ -463,7 +585,10 @@ impl Kept {
         if super::hooks::inside_mod() {
             return None;
         }
-        let store = KeptStore::at(world, pos)?;
+        Self::lend_store(KeptStore::at(world, pos)?, player)
+    }
+
+    fn lend_store(store: Arc<KeptStore>, player: Option<&Player>) -> Option<Self> {
         let mut containers = vec![store.container.clone()];
         containers.extend(player.map(|p| ContainerRef::from(&p.inventory)));
         let guard = ContainerLockGuard::lock_storage(&containers);
@@ -476,15 +601,25 @@ impl Kept {
     /// The hook is done (or failed: its slot changes stay, each is whole): writes the numbers, lets go of the locks,
     /// then tells the block. Returns the numbers.
     pub(crate) fn finish(self) -> Vec<i32> {
-        let Self { store, guard, numbers, changed, .. } = self;
-        let numbers: Vec<i32> = numbers.iter().map(Cell::get).collect();
-        let Some(store) = store else { return numbers };
+        let numbers: Vec<i32> = self.numbers.iter().map(Cell::get).collect();
+        let Some(store) = self.store.clone() else { return numbers };
         let mut moved = false;
         for (kept, &now) in store.numbers.iter().zip(&numbers) {
             moved |= kept.swap(now, Ordering::Relaxed) != now;
         }
-        drop(guard);
-        if changed.get() {
+        let signalled = store.signal.swap(self.signal.get(), Ordering::Relaxed) != self.signal.get();
+        let changed = self.changed.get() || signalled;
+        if let Some(ticks) = self.sleep.get() {
+            self.with(|c| c.downcast_mut::<KeptContainer>().expect("a block's container").fall_asleep());
+            store.sleep.store(ticks, Ordering::SeqCst);
+            if store.wakes.load(Ordering::SeqCst) != self.wakes {
+                store.sleep.store(AWAKE, Ordering::SeqCst);
+            }
+        } else if !self.working && (changed || moved) {
+            store.wake();
+        }
+        drop(self.guard);
+        if changed {
             // Unsaved, and comparators read it again.
             store.base.set_changed();
         } else if moved && let Some(world) = store.level.upgrade() {
@@ -561,6 +696,58 @@ impl Kept {
         self.numbers[i].set(value.clamp(0, self.layout.numbers[i].max));
     }
 
+    /// Turns `n` items of one slot into `m` of `item` in another, both or neither: `false` (and nothing changed) when
+    /// `from` has fewer than `n` or `to` has no room for `m`. The one call a machine needs per product.
+    pub fn convert(&self, from: &str, n: i32, to: &str, item: &str, m: i32) -> bool {
+        let (a, b) = (self.layout.slot(from), self.layout.slot(to));
+        if n < 0 || m < 0 {
+            return false;
+        }
+        let done = self.with(|c| {
+            let mut source = c.get_item(a).clone();
+            if source.count() < n {
+                return Ok(false);
+            }
+            source.split(n);
+            // The same slot twice: the product goes on what's left.
+            let mut target = if a == b { source.clone() } else { c.get_item(b).clone() };
+            if insert_into(&mut target, item, m)? > 0 {
+                return Ok(false);
+            }
+            if a != b {
+                c.set_item(a, source);
+            }
+            c.set_item(b, target);
+            Ok::<bool, String>(true)
+        });
+        let done = done.unwrap_or_else(|e| panic!("{e}"));
+        self.changed.set(self.changed.get() || (done && n + m > 0));
+        done
+    }
+
+    /// No more `on_block_tick` until something else changes a slot or number, the block is used, a neighbour changes, a
+    /// screen of it opens or closes, or its chunk loads again. What this very call changes doesn't count.
+    pub fn sleep(&self) {
+        self.sleep.set(Some(ASLEEP));
+    }
+
+    /// As `sleep`, but the next `on_block_tick` comes in `ticks` ticks at the latest: `sleep_for(20)` works once a
+    /// second.
+    pub fn sleep_for(&self, ticks: i32) {
+        self.sleep.set(u32::try_from(ticks).ok().filter(|&t| t > 0));
+    }
+
+    /// How many players have its screen open now.
+    #[must_use]
+    pub fn viewers(&self) -> i32 {
+        self.store.as_ref().map_or(0, |s| s.viewers.load(Ordering::Relaxed))
+    }
+
+    /// What comparators read from now on, 0 to 15; `None`: how full it is, as a chest (that's also the default).
+    pub fn set_signal(&self, signal: Option<i32>) {
+        self.signal.set(signal.map_or(-1, |s| s.clamp(0, 15)));
+    }
+
     /// The slots and numbers, for a WebAssembly hook to work on (`write_back` after).
     pub(crate) fn snapshot(&self) -> (Vec<ItemStack>, Vec<i32>) {
         (self.with(|c| c.items().to_vec()), self.numbers.iter().map(Cell::get).collect())
@@ -572,7 +759,7 @@ impl Kept {
             let mut changed = false;
             for (i, s) in slots.into_iter().enumerate() {
                 let old = c.get_item(i);
-                if old.count() != s.count() || !ItemStack::is_same_item_same_components(old, &s) {
+                if !same_stack(old, &s) {
                     c.set_item(i, s);
                     changed = true;
                 }
@@ -584,6 +771,140 @@ impl Kept {
             cell.set(n);
         }
     }
+}
+
+// ---- Working ----
+
+/// What `on_block_tick` gets: the block's slots and numbers (the calls of `ctx.kept()`, straight on the context), and
+/// the world. Runs every tick while the block is awake, with or without players near its screen.
+pub struct BlockContext<'a> {
+    world: &'a Arc<World>,
+    owner: &'static str,
+    pos: Pos,
+    state: State,
+    kept: Kept,
+}
+
+impl std::ops::Deref for BlockContext<'_> {
+    type Target = Kept;
+    fn deref(&self) -> &Kept {
+        &self.kept
+    }
+}
+
+impl BlockContext<'_> {
+    /// Where the block is.
+    #[must_use]
+    pub const fn pos(&self) -> Pos {
+        self.pos
+    }
+
+    /// Its state.
+    #[must_use]
+    pub const fn state(&self) -> State {
+        self.state
+    }
+
+    /// The block at another position.
+    #[must_use]
+    pub fn block_at(&self, pos: Pos) -> State {
+        State::at(self.world, pos)
+    }
+
+    /// The world, to change it (applied when the hook returns).
+    #[must_use]
+    pub fn world(&self) -> HookWorld<'_> {
+        HookWorld { world: self.world, owner: self.owner, block: Some(self.state.id().get_block()) }
+    }
+}
+
+/// The ticker of a block that keeps something: only with an `on_block_tick`.
+pub(crate) fn ticker(state: BlockStateId, entity_type: BlockEntityTypeRef) -> Option<BlockEntityTicker> {
+    KeptBlock::of(state.get_block())?.tick.as_ref()?;
+    (entity_type.key == type_key()).then(|| BlockEntityTicker::new(entity_type, tick))
+}
+
+thread_local! {
+    /// The block whose tick's world changes are being applied: those don't wake it, or a block that changes the one
+    /// beside it could never sleep.
+    static WORKING: Cell<Option<BlockPos>> = const { Cell::new(None) };
+}
+
+/// One block's tick, from SteelMC's list.
+fn tick(world: &Arc<World>, pos: BlockPos, state: BlockStateId, entity: &dyn BlockEntity) {
+    let Some(entity) = entity.downcast_ref::<WeldBlockEntity>() else { return };
+    let (Some(hook), owner) = (&entity.kept.tick, entity.kept.owner) else { return };
+    if owner.is_off() || !entity.store.due() {
+        return;
+    }
+    match hook {
+        Hook::Native(f) => {
+            let Some(mut kept) = Kept::lend_store(Arc::clone(&entity.store), None) else { return };
+            kept.working = true;
+            let ctx = BlockContext { world, owner: owner.id(), pos: pos.into(), state: State { state }, kept };
+            let done = owner.enter_writing("on_block_tick", Limits::from_settings(), |_| {
+                f(&ctx);
+                Ok(())
+            });
+            ctx.kept.finish();
+            if let Some(((), writes)) = done {
+                WORKING.set(Some(pos));
+                writes.apply(owner);
+                WORKING.set(None);
+            }
+        }
+        // Packages get `on_block_tick` with 9f-3; none can ask for it yet.
+        Hook::Wasm(_) => {}
+    }
+}
+
+/// The block at `pos` was used, or a neighbour of it changed: a sleeping one works again.
+pub(crate) fn wake(world: &Arc<World>, pos: BlockPos) {
+    if WORKING.get() != Some(pos)
+        && let Some(store) = KeptStore::at(world, pos)
+    {
+        store.wake();
+    }
+}
+
+/// What a comparator reads from the block at `pos`: its `set_signal`, else how full it is, as a chest.
+pub(crate) fn analog_signal(world: &World, pos: BlockPos) -> i32 {
+    let Some(shared) = world.get_block_entity(pos) else { return 0 };
+    let Some(entity) = shared.downcast_ref::<WeldBlockEntity>() else { return 0 };
+    let signal = entity.store.signal.load(Ordering::Relaxed);
+    if signal >= 0 {
+        return signal;
+    }
+    let container = entity.store.items.lock();
+    calculate_redstone_signal_from_containers([&*container as &dyn Container])
+}
+
+/// Hook (`head` on `FullChunkRef::promote_pending_block_entities`, once per loaded chunk): blocks placed before their
+/// mod gave them something to keep have no block entity. They get one, so they work without being touched first.
+pub fn make_missing_entities(chunk: &FullChunkRef<'_>) -> Option<()> {
+    let registered = super::registered().filter(|r| !r.kept.is_empty())?;
+    // Vanilla's states come first, so a section without modded blocks costs one comparison per palette entry.
+    let keeps = |s: BlockStateId| s.0 >= registered.vanilla_states && registered.kept.contains_key(&s.get_block().id());
+    let corner = chunk.common().pos.0;
+    let mut found = Vec::new();
+    for (i, section) in chunk.sections().sections.iter().enumerate() {
+        let section = section.read();
+        if !section.states().maybe_has(keeps) {
+            continue;
+        }
+        let bottom = chunk.min_y() + 16 * i32::try_from(i).expect("sections fit");
+        for (k, at) in (0..4096_i32).enumerate() {
+            if keeps(section.states().get_at_index(k)) {
+                found.push(BlockPos::new(corner.x * 16 + (at & 15), bottom + (at >> 8), corner.y * 16 + ((at >> 4) & 15)));
+            }
+        }
+    }
+    for pos in found {
+        if chunk.get_block_entity(pos).is_none() {
+            chunk.set_pending_block_entity(pos);
+        }
+    }
+    None
 }
 
 // ---- Using it ----

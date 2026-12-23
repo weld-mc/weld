@@ -377,6 +377,10 @@ fn remove(
         found.chunks,
         took.as_secs_f64()
     );
+    let inside: usize = convertible.totals().iter().filter(|(k, _)| k.ends_with(removal::ITEMS_IN)).map(|(_, n)| n).sum();
+    if removed.unkept().next().is_some() {
+        question.push_str(&format!("\n  Blocks that don't keep items any more still hold {inside} item(s): these disappear, the blocks stay."));
+    }
     for (file, mentioned) in &found.mentions {
         let m: Vec<&str> = mentioned.iter().map(String::as_str).collect();
         question.push_str(&format!("\n  Also named in {} (not changed): {}", file.display(), m.join(", ")));
@@ -495,6 +499,7 @@ fn mods_of(removed: &Removed) -> Vec<swap::MarkMod> {
             missing: m.missing,
             blocks: m.blocks.iter().cloned().collect(),
             items: m.items.iter().cloned().collect(),
+            unkept: m.unkept.iter().cloned().collect(),
         })
         .collect()
 }
@@ -592,6 +597,38 @@ mod tests {
         run(&root, &configured(&root), MissingMods::Ask, None, &asked).unwrap();
         assert_eq!(asked.get(), 1);
         done(&root);
+    }
+
+    /// step9f.md, "Data lifecycle" (bug F10): the block stays, what was in it goes, and the question says how much.
+    #[test]
+    fn a_block_that_stopped_keeping_items_loses_them_after_a_yes() {
+        use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
+        crate::bootstrap::init_globals();
+        let entity = |block: &str, x: u8, count: i32| {
+            let (mut item, mut slot, mut nbt) = (NbtCompound::new(), NbtCompound::new(), NbtCompound::new());
+            item.insert("id", "minecraft:diamond");
+            item.insert("count", count);
+            slot.insert("slot", "input");
+            slot.insert("at", 0);
+            slot.insert("item", item);
+            nbt.insert("block", block);
+            nbt.insert("slots", NbtTag::List(NbtList::Compound(vec![slot])));
+            let mut bytes = Vec::new();
+            nbt.write(&mut bytes);
+            crate::chunk_saver::PersistentBlockEntity { x, y: 1, z: 9, entity_type: Some(super::super::kept::type_key()), nbt_data: bytes }
+        };
+        let mut chunk = crate::mods::weld_api::removal::tests::gems_chunk();
+        chunk.block_entities = vec![entity("gems:crate", 3, 7), entity("gems:barrel", 4, 9)];
+        let names = removal::Names { unkept: ["gems:crate".to_owned()].into(), ..removal::Names::default() };
+        let mut found = std::collections::BTreeMap::new();
+        removal::scan_chunk(&chunk, &names, &mut found);
+        assert_eq!(found, [("gems:crate (items in it)".to_owned(), 7)].into());
+        let states = chunk.block_states.len();
+        convert::convert_chunk(&mut chunk, &names, 0).expect("something to remove");
+        assert_eq!((chunk.block_entities.len(), chunk.block_entities[0].x, chunk.block_states.len()), (1, 4, states), "only that one");
+        found.clear();
+        removal::scan_chunk(&chunk, &names, &mut found);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

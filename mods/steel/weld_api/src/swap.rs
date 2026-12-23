@@ -233,6 +233,9 @@ pub struct MarkMod {
     pub blocks: Vec<String>,
     #[serde(default)]
     pub items: Vec<String>,
+    /// Blocks that stay but stopped keeping things (not in `names`: they're registered, which isn't "installed again").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unkept: Vec<String>,
 }
 
 /// `weld-removal.toml`.
@@ -365,6 +368,7 @@ pub fn apply(save_root: &Path, converted: &[Converted], removed: &Removed, pendi
                 missing: m.missing,
                 blocks: m.blocks.iter().cloned().collect(),
                 items: m.items.iter().cloned().collect(),
+                unkept: m.unkept.iter().cloned().collect(),
             })
             .collect(),
         pending: pending.to_vec(),
@@ -660,7 +664,7 @@ mod tests {
             let mut mark = Mark {
                 phase: Phase::Backup,
                 backup: backup.to_string_lossy().into_owned(),
-                mods: vec![MarkMod { id: "gems".into(), missing: true, blocks: Vec::new(), items: vec!["gems:ruby".into()] }],
+                mods: vec![MarkMod { id: "gems".into(), missing: true, blocks: Vec::new(), items: vec!["gems:ruby".into()], unkept: Vec::new() }],
                 pending: Vec::new(),
                 pairs: self
                     .converted
@@ -843,7 +847,7 @@ mod tests {
     fn pending_folders_keep_the_names_listed() {
         let f = Fixture::new("pending");
         let mut list = f.list();
-        let mods = vec![MarkMod { id: "gems".into(), missing: true, blocks: Vec::new(), items: vec!["gems:ruby".into()] }];
+        let mods = vec![MarkMod { id: "gems".into(), missing: true, blocks: Vec::new(), items: vec!["gems:ruby".into()], unkept: Vec::new() }];
         list.drop_removed(&mods, &["minecraft/worlds/overworld/region/r.5.5.srg".into()]);
         assert_eq!(list.mods["gems"].pending, ["minecraft/worlds/overworld/region/r.5.5.srg"]);
         assert!(list.mods["gems"].items.contains_key("gems:ruby"));

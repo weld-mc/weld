@@ -22,7 +22,7 @@ use rayon::prelude::*;
 use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
 
 use crate::chunk_saver::{
-    CHUNK_TABLE_SIZE, FILE_HEADER_SIZE, FORMAT_VERSION, PersistentChunk, PersistentEntity, REGION_MAGIC, RegionHeader,
+    CHUNK_TABLE_SIZE, FILE_HEADER_SIZE, FORMAT_VERSION, PersistentBlockEntity, PersistentChunk, PersistentEntity, REGION_MAGIC, RegionHeader,
     SECTOR_SIZE,
 };
 use crate::player::player_data_storage::decode_player_file;
@@ -41,12 +41,17 @@ const HOLDER_SET_COMPONENTS: [&str; 5] =
 pub struct Names {
     pub blocks: HashSet<String>,
     pub items: HashSet<String>,
+    /// Blocks that stay but stopped keeping things: their block entities go.
+    pub unkept: HashSet<String>,
 }
+
+/// The end of the name a scan counts such a block's items under: "gems:crate (items in it)".
+pub(crate) const ITEMS_IN: &str = " (items in it)";
 
 impl Names {
     #[must_use]
     pub fn of(removed: &Removed) -> Self {
-        Self { blocks: removed.blocks().map(str::to_owned).collect(), items: removed.items().map(str::to_owned).collect() }
+        Self { blocks: removed.blocks().map(str::to_owned).collect(), items: removed.items().map(str::to_owned).collect(), unkept: removed.unkept().map(str::to_owned).collect() }
     }
 
     /// Whether a name is a removed block or item.
@@ -211,11 +216,25 @@ pub fn scan_chunk(chunk: &PersistentChunk<'_>, names: &Names, found: &mut BTreeM
     for be in &chunk.block_entities {
         if let Some(nbt) = read_nbt(&be.nbt_data) {
             walk_compound(&nbt, names, found);
+            if let Some((block, items @ 1..)) = stopped_keeping(be, &nbt, names) {
+                *found.entry(format!("{block}{ITEMS_IN}")).or_default() += items;
+            }
         }
     }
     for entity in &chunk.entities {
         scan_entity(entity, names, found);
     }
+}
+
+/// The block of a `weld:block` that stopped keeping things, and how many items are in it.
+pub(crate) fn stopped_keeping(be: &PersistentBlockEntity, nbt: &NbtCompound, names: &Names) -> Option<(String, usize)> {
+    if names.unkept.is_empty() || be.entity_type.as_ref() != Some(&super::kept::type_key()) {
+        return None;
+    }
+    let block = nbt.string("block")?.to_str().into_owned();
+    let count = |entry: &NbtCompound| entry.compound("item").map_or(0, |i| usize::try_from(i.int("count").unwrap_or(1)).unwrap_or(0));
+    let items = nbt.list("slots").and_then(|l| l.compounds()).map_or(0, |slots| slots.iter().map(count).sum());
+    names.unkept.contains(&block).then_some((block, items))
 }
 
 pub(crate) fn scan_entity(entity: &PersistentEntity, names: &Names, found: &mut BTreeMap<String, usize>) {
@@ -532,6 +551,7 @@ pub(crate) mod tests {
         Names {
             blocks: ["example_gems:ruby_ore".to_owned()].into(),
             items: ["example_gems:ruby".to_owned()].into(),
+            ..Names::default()
         }
     }
 
@@ -792,6 +812,7 @@ pub(crate) mod tests {
                 missing: true,
                 blocks: ["example_gems:ruby_ore".to_owned()].into(),
                 items: ["example_gems:ruby".to_owned()].into(),
+                unkept: std::collections::BTreeSet::new(),
                 pending: Vec::new(),
             },
         );

@@ -96,7 +96,7 @@ pub use hooks::{next_tick, player_joined};
 /// The drops' hooks (see `loot`).
 pub use loot::{destroy_block_ended, drop_block_loot, requires_correct_tool, tool_judged, unless_wrong_tool};
 pub use hooks::{flush_random_ticks, no_container_inside_a_mod, no_inventory_inside_a_mod};
-pub use kept::{block_entity_factory, hide_from_clients};
+pub use kept::{block_entity_factory, hide_from_clients, make_missing_entities};
 pub use changes::{changed_defaults, wrap_changed_behavior};
 pub use loot_event::loot_generated;
 pub use menus::{forget_player, mark_with_client, menu_removed};
@@ -1006,6 +1006,13 @@ impl BlockBuilder<'_, '_> {
         self
     }
 
+    /// The block's own work: runs every tick while it's awake, whether or not anyone looks (`BlockContext`: its slots
+    /// and numbers, the world). Call `ctx.sleep()` when there's nothing to do; it wakes when something changes.
+    pub fn on_block_tick(mut self, hook: impl Fn(&kept::BlockContext<'_>) + Send + Sync + 'static) -> Self {
+        self.hooks.block_tick = Some(hooks::Hook::Native(std::sync::Arc::new(hook)));
+        self
+    }
+
     /// A WebAssembly mod's hooks, by number (`package.rs` replays them).
     pub(crate) fn wasm_hooks(mut self, wasm: hooks::WasmHooks) -> Self {
         self.hooks.set_wasm(wasm);
@@ -1124,7 +1131,7 @@ impl BlockBuilder<'_, '_> {
             reg.error(format_args!("block \"{key}\": {why}"));
             return ModBlock(None);
         }
-        let keeps = match self.keeps.plan(reg, &key) {
+        let keeps = match self.keeps.plan(reg, &key, self.hooks.block_tick.is_some()) {
             Ok(keeps) => keeps,
             Err(problems) => {
                 for p in problems {
@@ -1204,7 +1211,7 @@ impl BlockBuilder<'_, '_> {
         let hooks = hooks::BlockHooks { owner: hooks::ModRef::of(reg.owner), on: self.hooks, keeps: keeps.is_some() };
         if let Some((layout, menu)) = keeps {
             let name = translated_name("block", &block.key, &display);
-            reg.out.kept.insert(block.id(), kept::KeptBlock::new(layout, menu, name, hooks.owner));
+            reg.out.kept.insert(block.id(), kept::KeptBlock::new(block.key.clone(), layout, menu, name, hooks.owner, hooks.on.block_tick.clone()));
         }
         reg.infos.push(BlockInfo { block, vanilla: self.vanilla, hooks, name: display, copy_of: source, looks_like });
         ModBlock(Some(reg.infos.len() - 1))

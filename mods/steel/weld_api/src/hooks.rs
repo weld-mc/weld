@@ -584,6 +584,7 @@ pub(crate) type DropsHook = Arc<dyn Fn(&DropsContext<'_>) -> Drops + Send + Sync
 pub(crate) type PlacedHook = Arc<dyn Fn(&PlacedContext<'_>) + Send + Sync>;
 pub(crate) type NeighborHook = Arc<dyn Fn(&NeighborContext<'_>) + Send + Sync>;
 pub(crate) type TickHook = Arc<dyn Fn(&TickContext<'_>) + Send + Sync>;
+pub(crate) type BlockTickHook = Arc<dyn Fn(&super::kept::BlockContext<'_>) + Send + Sync>;
 
 /// A hook: a woven mod's closure, or a WebAssembly mod's hook number (its `call-used`/`call-drops`).
 #[derive(Clone)]
@@ -610,6 +611,7 @@ pub(crate) struct HookSet {
     pub neighbor_changed: Option<Hook<NeighborHook>>,
     pub scheduled_tick: Option<Hook<TickHook>>,
     pub random_tick: Option<Hook<TickHook>>,
+    pub block_tick: Option<Hook<BlockTickHook>>,
 }
 
 /// A WebAssembly mod's hook numbers for one block (`package.rs` replays them).
@@ -672,6 +674,13 @@ impl BlockHooks {
             return Ok(None);
         }
         super::kept::Kept::lend(world, pos, player).map(Some).ok_or(())
+    }
+
+    /// Something happened to the block: it works again if it sleeps (`kept`).
+    pub(crate) fn wake(&self, world: &Arc<SteelWorld>, pos: BlockPos) {
+        if self.on.block_tick.is_some() {
+            super::kept::wake(world, pos);
+        }
     }
 
     /// Runs `on_used`; `None` when there is none or it didn't run (the base runs then).

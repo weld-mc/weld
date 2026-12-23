@@ -6,6 +6,8 @@
 //!   be the copied block's loot table);
 //! - `use_item_on`: the `on_used` hook if there is one; `Pass`, or a hook that didn't run, lets the base run;
 //! - `use_without_item`, `new_block_entity`: the screen and the block entity of a block that keeps something (`kept`);
+//! - `get_block_entity_ticker`, `has_analog_output_signal`, `get_analog_output_signal`, `affect_neighbors_after_removal`:
+//!   its `on_block_tick` and what comparators read from it;
 //! - `spawn_after_break`: no experience after the wrong tool, as vanilla;
 //! - `on_place`, `handle_neighbor_changed`, `tick`, `random_tick`: the base's, then the reacting hook if any
 //!   (`on_placed`, `on_neighbor_changed`, `on_scheduled_tick`, `on_random_tick`), and its world changes.
@@ -15,15 +17,17 @@
 
 use std::sync::{Arc, Weak};
 
+use steel_registry::block_entity_type::BlockEntityTypeRef;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::items::item::BlockHitResult;
 use steel_utils::types::InteractionHand;
 use steel_registry::blocks::BlockRef;
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
-use steel_utils::{BlockPos, BlockStateId};
+use steel_utils::{BlockPos, BlockStateId, Direction};
 
 use super::hooks::{BlockHooks, Drops, Used};
 use crate::behavior::{BlockBehavior, BlockEntityCreation, BlockLootContext, InteractionResult, InventoryAccess};
+use crate::block_entity::BlockEntityTicker;
 use crate::player::Player;
 use crate::world::World;
 
@@ -80,6 +84,7 @@ impl ModBlockBehavior {
         hit_result: &BlockHitResult,
         inv: &mut InventoryAccess,
     ) -> InteractionResult {
+        self.hooks.wake(world, pos);
         if self.hooks.on.used.is_none() {
             return self.base.use_item_on(state, world, pos, player, hand, hit_result, inv);
         }
@@ -125,6 +130,35 @@ impl ModBlockBehavior {
         self.base.new_block_entity(level, pos, state)
     }
 
+    /// `on_block_tick` for a block that keeps something, else the base's.
+    pub fn get_block_entity_ticker(&self, world: &Arc<World>, state: BlockStateId, block_entity_type: BlockEntityTypeRef) -> Option<BlockEntityTicker> {
+        if self.hooks.keeps {
+            return super::kept::ticker(state, block_entity_type);
+        }
+        self.base.get_block_entity_ticker(world, state, block_entity_type)
+    }
+
+    /// Comparators read every block that keeps something.
+    pub fn has_analog_output_signal(&self, state: BlockStateId) -> bool {
+        self.hooks.keeps || self.base.has_analog_output_signal(state)
+    }
+
+    /// `set_signal`, or how full it is; the base's for a block that keeps nothing.
+    pub fn get_analog_output_signal(&self, state: BlockStateId, world: &World, pos: BlockPos, direction: Direction) -> i32 {
+        if self.hooks.keeps {
+            return super::kept::analog_signal(world, pos);
+        }
+        self.base.get_analog_output_signal(state, world, pos, direction)
+    }
+
+    /// The base's; comparators beside a block that kept something read again.
+    pub fn affect_neighbors_after_removal(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos, moved_by_piston: bool) {
+        self.base.affect_neighbors_after_removal(state, world, pos, moved_by_piston);
+        if self.hooks.keeps {
+            world.update_neighbor_for_output_signal(pos, state.get_block());
+        }
+    }
+
     /// The base's, then `on_placed`.
     pub fn on_place(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos, old_state: BlockStateId, moved_by_piston: bool) {
         self.base.on_place(state, world, pos, old_state, moved_by_piston);
@@ -133,6 +167,7 @@ impl ModBlockBehavior {
 
     /// The base's, then `on_neighbor_changed`.
     pub fn handle_neighbor_changed(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos, source_block: BlockRef, moved_by_piston: bool) {
+        self.hooks.wake(world, pos);
         self.base.handle_neighbor_changed(state, world, pos, source_block, moved_by_piston);
         self.hooks.neighbor_changed(state, world, pos, source_block);
     }

@@ -607,6 +607,14 @@ pub fn convert_chunk(chunk: &mut PersistentChunk<'_>, names: &Names, min_y: i32)
             }
             continue;
         }
+        // Its block stays but stopped keeping things: the block entity goes, with what's in it.
+        if let Some(nbt) = read_nbt(&be.nbt_data)
+            && let Some((block, items)) = removal::stopped_keeping(&be, &nbt, names)
+        {
+            cleaner.taking(&NbtTag::Compound(nbt));
+            *cleaner.removed.entry(format!("{block}{}", removal::ITEMS_IN)).or_default() += items;
+            continue;
+        }
         let edited = clean_block_entity(&mut be, &mut cleaner);
         plan.kept_be.push((i, edited));
         kept.push(be);

@@ -34,7 +34,7 @@ use crate::player::Player;
 use crate::world::World as SteelWorld;
 
 use super::hooks::{Held, Hook, Limits, ModRef, Pos, World};
-use super::kept::{Kept, KeptBlock, KeptLayout, KeptStore};
+use super::kept::{Kept, KeptBlock, KeptLayout, KeptStore, Viewer};
 
 /// Button presses waiting in one menu; more are dropped (bug P1).
 pub const MAX_PENDING: usize = 8;
@@ -674,7 +674,8 @@ pub(crate) fn build(
     if kept.is_none() && !sections.is_empty() {
         b.drain(sections.clone());
     }
-    b.build(WeldMenuKind { def, storage, data, pending: Vec::new(), from, kept })
+    let viewer = kept.as_ref().map(Viewer::new);
+    b.build(WeldMenuKind { def, storage, data, pending: Vec::new(), from, kept, _viewer: viewer })
 }
 
 fn section_kind(accepts: &Accepts) -> SectionKind {
@@ -699,6 +700,8 @@ pub struct WeldMenuKind {
     from: Option<(BlockPos, BlockRef)>,
     /// The block that keeps the screen's slots and bars, if one does.
     kept: Option<Arc<KeptStore>>,
+    /// Counts this screen as one looking at the block, while it's open.
+    _viewer: Option<Viewer>,
 }
 
 // SAFETY: this Weld-owned key uniquely identifies `WeldMenuKind` in the process.
@@ -836,6 +839,7 @@ pub fn menu_removed(menu: &mut Menu, player: &mut &Player) -> Option<()> {
         pending: std::mem::take(&mut kind.pending),
         from: kind.from,
         kept: kind.kept.clone(),
+        _viewer: None,
     };
     runner.run(menu.behavior_mut(), player, false);
     None
@@ -935,6 +939,12 @@ impl MenuContext<'_> {
     /// fewer or `to` has no room for them.
     pub fn move_items(&self, from: &str, to: &str, n: i32) -> bool {
         self.kept.move_items(from, to, n)
+    }
+
+    /// Turns `n` items of one slot into `m` of `item` in another, both or neither: `false` (and nothing changed) when
+    /// `from` has fewer than `n` or `to` has no room for `m`.
+    pub fn convert(&self, from: &str, n: i32, to: &str, item: &str, m: i32) -> bool {
+        self.kept.convert(from, n, to, item, m)
     }
 
     /// A progress bar's value.

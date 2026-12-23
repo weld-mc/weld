@@ -82,6 +82,56 @@ pub(crate) fn register_test_blocks(reg: &mut Registrar<'_>) {
         })
         .register();
     reg.block_item(kept);
+    // Works: two items in, a diamond out, one a tick; asleep when it can't.
+    let _ = reg
+        .block("mill")
+        .copy_of("minecraft:stone")
+        .drops(Loot::nothing())
+        .slot("in")
+        .slot("out")
+        .take_only()
+        .number("ticks", 1_000_000)
+        .number("seen", 100)
+        .on_block_tick(|ctx| {
+            ctx.set_data("ticks", ctx.data("ticks") + 1);
+            ctx.set_data("seen", ctx.viewers());
+            if !ctx.convert("in", 2, "out", "minecraft:diamond", 1) {
+                ctx.sleep();
+            }
+        })
+        .register();
+    // Keeps nothing, so it has a block entity only to work: every third tick it adds to the block above.
+    let _ = reg
+        .block("clock")
+        .copy_of("minecraft:stone")
+        .drops(Loot::nothing())
+        .on_block_tick(|ctx| {
+            let mut above = ctx.pos();
+            above.y += 1;
+            let next = if ctx.block_at(above).is("minecraft:gold_block") { "minecraft:iron_block" } else { "minecraft:gold_block" };
+            ctx.world().set_block(above, State::of(next).expect("vanilla"));
+            ctx.sleep_for(3);
+        })
+        .register();
+    // Works every tick, with a screen that changes the same number: neither may lose a step.
+    let counter = reg
+        .menu("counter")
+        .slot("item", 20, 20)
+        .progress("count", 80, 20, 24, 17, "minecraft:container/furnace/burn_progress")
+        .max(30_000)
+        .button("add", 20, 50, 20, 20)
+        .on_button(|ctx, _| ctx.set_data("count", ctx.data("count") + 1))
+        .register();
+    let _ = reg
+        .block("counter")
+        .copy_of("minecraft:stone")
+        .drops(Loot::nothing())
+        .keeps(counter)
+        .on_block_tick(|ctx| {
+            ctx.set_data("count", ctx.data("count") + 1);
+            ctx.set_signal(Some(ctx.data("count") % 16));
+        })
+        .register();
     let _ = reg.block("other").copy_of("minecraft:stone").drops(Loot::nothing()).keeps(screen).register();
 }
 
@@ -469,4 +519,237 @@ fn mistakes_in_what_a_block_keeps_are_reported() {
     ] {
         assert!(errors.contains(expected), "missing {expected:?} in:\n{errors}");
     }
+}
+
+// ---- Working (bugs F3, F6, F7, F20) ----
+
+/// A block of the test mod beside the scene's box.
+fn put_block(s: &Scene, name: &'static str) -> (BlockPos, Arc<KeptStore>) {
+    let pos = s.pos.offset(0, 0, 2);
+    place(&s.world.world, pos, block(name));
+    (pos, KeptStore::at(&s.world.world, pos).expect("it has a block entity"))
+}
+
+fn run_ticks(world: &Arc<World>, ticks: usize) {
+    for _ in 0..ticks {
+        world.block_entity_tickers().tick(world, true);
+    }
+}
+
+fn mill_counts(store: &KeptStore) -> [i32; 2] {
+    let items = store.items.lock();
+    [0, 1].map(|i| items.get_item(i).count())
+}
+
+#[test]
+fn a_block_works_while_it_has_something_to_do_and_sleeps_after() {
+    let s = scene("weld_kept_work");
+    let world = &s.world.world;
+    let (pos, store) = put_block(&s, "mill");
+    run_ticks(world, 5);
+    assert_eq!(store.numbers(), [1, 0], "nothing to do: asleep after its first tick");
+
+    // Any change to its items by SteelMC (a hopper, a screen) wakes it (bug F6).
+    store.items.lock().set_item(0, ItemStack::with_count(&vanilla_items::STONE, 5));
+    run_ticks(world, 10);
+    assert_eq!((mill_counts(&store), store.numbers()), ([1, 2], vec![4, 0]), "two diamonds, then it slept");
+
+    // Looking isn't a change, not even through `items_mut`.
+    let _ = store.items.lock().items_mut();
+    run_ticks(world, 5);
+    assert_eq!(store.numbers(), [4, 0]);
+
+    // A neighbour's change, a use and a loaded chunk wake it, once each.
+    place(world, pos.offset(1, 0, 0), &vanilla_blocks::STONE);
+    run_ticks(world, 3);
+    assert_eq!(store.numbers(), [5, 0]);
+    use_at(world, pos, &s.player);
+    run_ticks(world, 3);
+    assert_eq!(store.numbers(), [6, 0]);
+    let entity = world.get_block_entity(pos).expect("there");
+    entity.load_with_owned_components(&entity.save_custom_only()).expect("reads back");
+    run_ticks(world, 3);
+    assert_eq!(store.numbers(), [7, 0]);
+
+    // Another hook's change to a number does too; its own, just before sleeping, don't.
+    let kept = Kept::lend(world, pos, None).expect("a mill");
+    kept.set_data("ticks", 100);
+    kept.finish();
+    run_ticks(world, 3);
+    assert_eq!(store.numbers(), [101, 0]);
+}
+
+/// Bug F7: a change between the hook's `sleep()` and the block falling asleep is seen.
+#[test]
+fn a_change_while_falling_asleep_isnt_missed() {
+    let s = scene("weld_kept_wake");
+    let (_, store) = put_block(&s, "mill");
+    let mut kept = Kept::lend_store(Arc::clone(&store), None).expect("a mill");
+    kept.working = true;
+    kept.sleep();
+    store.wake(); // a neighbour changed, on another thread
+    kept.finish();
+    assert!(store.due(), "woken while it ran");
+    let mut kept = Kept::lend_store(Arc::clone(&store), None).expect("a mill");
+    kept.working = true;
+    kept.sleep();
+    kept.finish();
+    assert!(!store.due());
+}
+
+#[test]
+fn a_block_that_keeps_nothing_can_work_and_wake_by_itself() {
+    let s = scene("weld_kept_clock");
+    let world = &s.world.world;
+    let (pos, _) = put_block(&s, "clock");
+    let above = pos.offset(0, 1, 0);
+    let mut seen = Vec::new();
+    for _ in 0..7 {
+        run_ticks(world, 1);
+        seen.push(world.get_block_state(above).get_block().key.path.to_string());
+    }
+    let (gold, iron) = ("gold_block", "iron_block");
+    assert_eq!(seen, [gold, gold, gold, iron, iron, iron, gold], "every third tick: its own change beside it doesn't wake it");
+}
+
+#[test]
+fn sleeping_for_some_ticks_ends_by_itself() {
+    let s = scene("weld_kept_nap");
+    let (_, store) = put_block(&s, "mill");
+    let mut kept = Kept::lend_store(Arc::clone(&store), None).expect("a mill");
+    kept.working = true;
+    kept.sleep_for(3);
+    kept.finish();
+    assert_eq!([(); 5].map(|()| store.due()), [false, false, true, true, true], "due on the third tick from then");
+}
+
+#[test]
+fn an_open_screen_counts_as_a_viewer_until_it_closes() {
+    let s = scene("weld_kept_viewers");
+    let (mine, theirs) = (s.menu(&s.player), s.menu(&s.player));
+    let viewers = || Kept::lend(&s.world.world, s.pos, None).expect("a box").viewers();
+    assert_eq!(viewers(), 2);
+    drop(mine);
+    assert_eq!(viewers(), 1);
+    drop(theirs);
+    assert_eq!(viewers(), 0);
+}
+
+#[test]
+fn comparators_read_the_signal_or_how_full_it_is() {
+    let s = scene("weld_kept_signal");
+    let world = &s.world.world;
+    let read = || {
+        let state = world.get_block_state(s.pos);
+        let behavior = BLOCK_BEHAVIORS.get_behavior(state.get_block());
+        assert!(behavior.has_analog_output_signal(state));
+        behavior.get_analog_output_signal(state, world, s.pos, Direction::North)
+    };
+    assert_eq!(read(), 0);
+    s.put(0, ItemStack::with_count(&vanilla_items::STONE, 64));
+    assert_eq!(read(), 5, "one full slot of three: 1 + 14/3, as a chest");
+    let set = |signal| {
+        let kept = Kept::lend(world, s.pos, None).expect("a box");
+        kept.set_signal(signal);
+        kept.finish();
+    };
+    s.clean();
+    set(Some(40));
+    assert!(s.dirty(), "saved");
+    assert_eq!(read(), 15);
+    let entity = s.entity();
+    entity.load_with_owned_components(&entity.save_custom_only()).expect("reads back");
+    assert_eq!(read(), 15, "after a restart too");
+    set(None);
+    assert_eq!(read(), 5);
+}
+
+#[test]
+fn converting_happens_whole_or_not_at_all() {
+    let s = scene("weld_kept_convert");
+    s.put(0, ItemStack::with_count(&vanilla_items::STONE, 5));
+    let convert = |from: &str, n, to: &str, item: &str, m| {
+        let kept = Kept::lend(&s.world.world, s.pos, None).expect("a box");
+        let done = kept.convert(from, n, to, item, m);
+        kept.finish();
+        done
+    };
+    assert!(convert("input", 2, "output", "minecraft:diamond", 60));
+    assert_eq!(s.counts(), [3, 60, 0]);
+    assert!(!convert("input", 2, "output", "minecraft:diamond", 5), "no room for all five");
+    assert!(!convert("input", 4, "buffer", "minecraft:diamond", 1), "too few");
+    assert!(!convert("input", 1, "output", "minecraft:emerald", 1), "another item is in the way");
+    assert!(!convert("input", -1, "output", "minecraft:diamond", 1));
+    assert_eq!(s.counts(), [3, 60, 0], "nothing changed");
+    assert!(!convert("input", 1, "input", "minecraft:diamond", 1), "stone is still in the slot");
+    assert!(convert("input", 3, "input", "minecraft:diamond", 2), "the same slot, emptied first");
+    assert_eq!(s.counts(), [2, 60, 0]);
+}
+
+/// Bug F20: blocks placed before their mod gave them something to keep.
+#[test]
+fn blocks_from_before_get_their_block_entity_when_the_chunk_loads() {
+    let s = scene("weld_kept_before");
+    let world = &s.world.world;
+    let (pos, _) = put_block(&s, "mill");
+    let chunk = ChunkPos::from_block_pos(pos);
+    let has = |pos| world.chunk_map.with_full_chunk(chunk, |c| c.get_block_entity(pos).is_some()).expect("loaded");
+    for p in [pos, s.pos] {
+        assert!(world.chunk_map.with_full_chunk(chunk, |c| c.remove_block_entity(p)).expect("loaded"));
+        assert!(!has(p));
+    }
+    world.chunk_map.with_full_chunk(chunk, |c| c.promote_pending_block_entities()).expect("loaded");
+    assert!(has(pos) && has(s.pos));
+    run_ticks(world, 1);
+    assert_eq!(KeptStore::at(world, pos).expect("there").numbers(), [1, 0], "and the mill works");
+}
+
+/// Bug F3: the block's tick and a player's screen, on two threads, each adding to the same number.
+#[test]
+fn a_tick_and_a_screen_dont_lose_each_others_changes() {
+    const TIMES: usize = 10_000;
+    let s = scene("weld_kept_race");
+    let (pos, store) = put_block(&s, "counter");
+    let menu = super::KeptBlock::of(block("counter")).and_then(|b| b.menu).expect("it keeps a screen");
+    let def = Arc::clone(&crate::mods::weld_api::registered().expect("registered").menus[menu]);
+    let mut menu = build(def, &s.player.inventory, 1, Some((pos, block("counter"))), Some(Arc::clone(&store)));
+    let (world, player) = (Arc::clone(&s.world.world), Arc::clone(&s.player));
+    let (done, finished) = mpsc::channel();
+    let ticking = std::thread::spawn({
+        let done = done.clone();
+        move || {
+            run_ticks(&world, TIMES);
+            let _ = done.send(());
+        }
+    });
+    let pressing = std::thread::spawn(move || {
+        for _ in 0..TIMES {
+            press(&mut menu, 0, &player);
+        }
+        let _ = done.send(());
+    });
+    for _ in 0..2 {
+        finished.recv_timeout(Duration::from_secs(60)).expect("bug F3: the tick and the screen wait for each other");
+    }
+    ticking.join().expect("the ticks ran");
+    pressing.join().expect("the presses ran");
+    assert_eq!(store.numbers(), [i32::try_from(TIMES * 2).expect("fits")]);
+}
+
+/// What 1,000 of them cost a tick. Run with `--ignored --nocapture` on an idle computer.
+#[test]
+#[ignore = "a measurement"]
+fn block_tick_timing() {
+    let s = scene("weld_kept_timing");
+    let world = &s.world.world;
+    let time = |name: &'static str| {
+        for i in 0..1000 {
+            place(world, BlockPos::new(i % 16, 70 + i / 256, (i / 16) % 16), block(name));
+        }
+        run_ticks(world, 20);
+        let start = std::time::Instant::now();
+        run_ticks(world, 1000);
+        start.elapsed().as_nanos() / 1_000_000
+    };
+    println!("a tick of one block: asleep {} ns, awake {} ns", time("mill"), time("counter"));
 }

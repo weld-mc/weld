@@ -50,6 +50,9 @@ pub struct BlockContent {
     pub looks_like: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, Vec<String>>,
+    /// It keeps items or numbers (`kept`): when it stops doing that, what's in it has to be asked about.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps: bool,
 }
 
 /// An item and its look-alike.
@@ -72,6 +75,8 @@ pub struct RemovedMod {
     pub missing: bool,
     pub blocks: BTreeSet<String>,
     pub items: BTreeSet<String>,
+    /// Blocks that are still there but keep nothing any more: what was in them goes.
+    pub unkept: BTreeSet<String>,
     /// The content list's pending folders for this mod (removal.md §1).
     pub pending: Vec<String>,
 }
@@ -92,6 +97,11 @@ impl Removed {
         self.mods.values().flat_map(|m| m.items.iter().map(String::as_str))
     }
 
+    /// Every block that stopped keeping things.
+    pub fn unkept(&self) -> impl Iterator<Item = &str> {
+        self.mods.values().flat_map(|m| m.unkept.iter().map(String::as_str))
+    }
+
     /// One line per removed mod or piece of content, as the start check has always said them.
     #[must_use]
     pub fn messages(&self) -> Vec<String> {
@@ -108,6 +118,7 @@ impl Removed {
             }
             out.extend(m.blocks.iter().map(|k| format!("block `{k}` (mod `{id}`) was removed")));
             out.extend(m.items.iter().map(|k| format!("item `{k}` (mod `{id}`) was removed")));
+            out.extend(m.unkept.iter().map(|k| format!("block `{k}` (mod `{id}`) doesn't keep items any more: the block stays, what's in it goes")));
         }
         out
     }
@@ -139,7 +150,7 @@ impl ContentList {
                             (p.get_name().to_owned(), p.get_possible_value_names().iter().map(|v| (*v).to_owned()).collect())
                         })
                         .collect();
-                    m.blocks.insert(key, BlockContent { looks_like: look.vanilla.to_string(), properties });
+                    m.blocks.insert(key, BlockContent { looks_like: look.vanilla.to_string(), properties, keeps: registered.kept.contains_key(&steel_registry::RegistryEntry::id(*block)) });
                 }
                 super::Kind::Item => {
                     m.items.insert(key, ItemContent { looks_like: look.vanilla.to_string() });
@@ -158,10 +169,14 @@ impl ContentList {
             if !m.version.is_empty() {
                 o.version.clone_from(&m.version);
             }
-            o.blocks.extend(m.blocks.iter().map(|(k, v)| (k.clone(), v.clone())));
+            for (k, v) in &m.blocks {
+                // Still set here only where items wait in a pending folder: a removal clears it (`drop_removed`).
+                let kept = o.blocks.get(k).is_some_and(|b| b.keeps);
+                o.blocks.insert(k.clone(), BlockContent { keeps: v.keeps || kept, ..v.clone() });
+            }
             o.items.extend(m.items.iter().map(|(k, v)| (k.clone(), v.clone())));
             // a pending removal whose names are all registered again is over (removal.md §1)
-            if o.blocks.keys().all(|k| m.blocks.contains_key(k)) && o.items.keys().all(|k| m.items.contains_key(k)) {
+            if o.blocks.iter().all(|(k, b)| m.blocks.get(k).is_some_and(|now| now.keeps || !b.keeps)) && o.items.keys().all(|k| m.items.contains_key(k)) {
                 o.pending.clear();
             }
         }
@@ -190,6 +205,11 @@ impl ContentList {
             }
             for i in &m.items {
                 entry.items.remove(i);
+            }
+            for b in &m.unkept {
+                if let Some(block) = entry.blocks.get_mut(b) {
+                    block.keeps = false;
+                }
             }
             entry.pending.clear();
         }
@@ -220,6 +240,7 @@ impl ContentList {
                         missing: true,
                         blocks: saved.blocks.keys().cloned().collect(),
                         items: saved.items.keys().cloned().collect(),
+                        unkept: BTreeSet::new(),
                         pending: saved.pending.clone(),
                     },
                 );
@@ -232,6 +253,9 @@ impl ContentList {
                     gone.blocks.insert(key.clone());
                     continue;
                 };
+                if block.keeps && !now_block.keeps {
+                    gone.unkept.insert(key.clone());
+                }
                 let defaults: Vec<String> = now_key
                     .parse::<Identifier>()
                     .map(|k| migrations.defaults_for(&k).map(|(p, _)| p.to_owned()).collect())
@@ -257,7 +281,7 @@ impl ContentList {
                 }
             }
             gone.items.extend(saved.items.keys().filter(|k| !current.items.contains_key(*k)).cloned());
-            if !gone.blocks.is_empty() || !gone.items.is_empty() {
+            if !gone.blocks.is_empty() || !gone.items.is_empty() || !gone.unkept.is_empty() {
                 removed.mods.insert(id.clone(), gone);
             }
         }
@@ -349,6 +373,7 @@ mod tests {
             BlockContent {
                 looks_like: "minecraft:redstone_ore".into(),
                 properties: properties.iter().map(|(p, v)| ((*p).into(), v.iter().map(|s| (*s).into()).collect())).collect(),
+                keeps: false,
             },
         );
         m.items.insert("gems:ruby".into(), ItemContent { looks_like: "minecraft:emerald".into() });
@@ -390,6 +415,34 @@ mod tests {
         let (removed, other) = saved.split(&gems(&[("lit", &["true"])]), &Migrations::default());
         assert!(removed.is_empty(), "a lost value isn't a removal");
         assert_eq!(other.len(), 1);
+    }
+
+    /// step9f.md, "Data lifecycle": a block that stops keeping things is asked about, once.
+    #[test]
+    fn a_block_that_stops_keeping_items_is_a_removal_of_whats_in_it() {
+        let now = gems(&[]);
+        let mut saved = now.clone();
+        saved.mods.get_mut("gems").unwrap().blocks.get_mut("gems:ruby_ore").unwrap().keeps = true;
+        assert!(now.split(&saved, &Migrations::default()).0.is_empty(), "starting to keep things is fine");
+        let (removed, other) = saved.split(&now, &Migrations::default());
+        assert!(other.is_empty());
+        assert_eq!((removed.unkept().collect::<Vec<_>>(), removed.blocks().count(), removed.items().count()), (vec!["gems:ruby_ore"], 0, 0));
+        assert!(removed.messages()[0].contains("doesn't keep items any more"));
+
+        let mark = [super::super::swap::MarkMod {
+            id: "gems".into(),
+            missing: false,
+            blocks: Vec::new(),
+            items: Vec::new(),
+            unkept: vec!["gems:ruby_ore".into()],
+        }];
+        let folder = ["minecraft/worlds/old".to_owned()];
+        let mut waiting = saved.clone();
+        waiting.drop_removed(&mark, &folder);
+        let waiting = waiting.union(&now);
+        assert_eq!((waiting.split(&now, &Migrations::default()).0.unkept().count(), &waiting.mods["gems"].pending[..]), (1, &folder[..]));
+        saved.drop_removed(&mark, &[]);
+        assert_eq!(saved, now, "asked once");
     }
 
     #[test]
