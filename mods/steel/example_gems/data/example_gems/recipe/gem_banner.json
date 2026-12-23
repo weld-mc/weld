@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "equipment",
+  "ingredients": [
+    "minecraft:white_banner",
+    "example_gems:ruby"
+  ],
+  "result": {
+    "id": "minecraft:white_banner",
+    "components": {
+      "minecraft:banner_patterns": [
+        {
+          "pattern": "example_gems:gem",
+          "color": "red"
+        }
+      ]
+    }
+  }
+}

@@ -1,5 +1,6 @@
 //! Registry entries from mods' data files (step9g.md, "The data files"): `data/<mod>/damage_type/<name>.json` and
-//! `data/<mod>/enchantment/<name>.json` (read by `enchantments`), in vanilla 26.3's formats.
+//! `data/<mod>/enchantment/<name>.json` (read by `enchantments`), in vanilla 26.3's formats; trims, songs and banner
+//! patterns in `decor`.
 //!
 //! They're read after every mod registered, as they name sounds, effects and attributes, and before the tags, which
 //! name them. Nothing goes to Weld Client: the server sends these registries to every game at login.
@@ -23,17 +24,32 @@ pub struct FromFiles {
     /// What clients get for an entry, where the file itself is sent: `(registry's folder, entry, data)`.
     nbt: Vec<(&'static str, Identifier, NbtTag)>,
     /// Names made up for entries whose mod gave none: `(mod, text key, text)`.
-    texts: Vec<(&'static str, String, String)>,
+    pub(super) texts: Vec<(&'static str, String, String)>,
     /// The death message each new damage type needs: `(mod, damage type, text key)`.
     deaths: Vec<(&'static str, Identifier, String)>,
+    /// The pictures trims and banner patterns need, and the trim patterns' own, for the file beside them.
+    pub(super) pictures: Vec<super::decor::Pictures>,
+    pub(super) trims: Vec<Identifier>,
 }
 
 /// The folders read here, in reading order: enchantments name damage types.
-const FOLDERS: &[(&str, Of)] = &[("damage_type", Of::DamageType), ("enchantment", Of::Enchantment)];
+const FOLDERS: &[(&str, Of)] = &[
+    ("damage_type", Of::DamageType),
+    ("trim_material", Of::TrimMaterial),
+    ("trim_pattern", Of::TrimPattern),
+    ("jukebox_song", Of::Song),
+    ("banner_pattern", Of::BannerPattern),
+    ("enchantment", Of::Enchantment),
+];
 
 /// The registry a data folder adds to.
 pub(super) fn of_folder(folder: &str) -> Option<Of> {
     FOLDERS.iter().find(|(f, _)| *f == folder).map(|(_, of)| *of)
+}
+
+/// The data folder of a registry, where it has one.
+pub(crate) fn folder_of(of: Of) -> Option<&'static str> {
+    FOLDERS.iter().find(|(_, o)| *o == of).map(|(folder, _)| *folder)
 }
 
 /// Reads the files into the registries, with the tags they need.
@@ -81,6 +97,14 @@ fn one(reg: &mut Registrar<'_>, mods: &[&str], f: &DataFile, of: Of, key: &Ident
         reg.out.entries.push((of, key.clone()));
         return Ok(());
     }
+    if of != Of::Enchantment {
+        if !own {
+            let (word, folder) = (of.word(), folder_of(of).unwrap_or_default());
+            return Err(format!("a {word} goes under the mod's own name (data/{}/{folder}/); SteelMC's items hold its own ones, so changing them wouldn't do everything", f.owner));
+        }
+        // An item named it already, and its file was read then.
+        return if there { Ok(()) } else { super::decor::make(reg, f.owner, of, key, map) };
+    }
     if !own && !there {
         return Err(format!("there's no enchantment \"{key}\" to replace (the mod's own go under data/{}/enchantment/)", f.owner));
     }
@@ -98,7 +122,7 @@ fn one(reg: &mut Registrar<'_>, mods: &[&str], f: &DataFile, of: Of, key: &Ident
     }
     for (folder, tag, names) in read.made {
         let values = names.iter().map(tags::Entry::id).collect();
-        reg.tags.add(folder, tag, tags::Source { owner: f.owner, file: Some(f.path.clone()), replace: true, values });
+        reg.tags.add(folder, tag, tags::Source { owner: f.owner, file: Some(f.path.clone()), replace: false, values });
     }
     let key_text = enchantments::text_key(key);
     let says = json.get("description").is_none() || json.pointer("/description/translate").and_then(Value::as_str) == Some(&key_text);
@@ -152,6 +176,7 @@ pub(crate) fn add_files(from: &FromFiles, files: &mut BTreeMap<String, Vec<u8>>)
     for (owner, key, text) in &from.texts {
         super::super::sounds::add_texts(files, owner, [(key.clone(), text.clone())]);
     }
+    super::decor::add_files(&from.trims, files);
 }
 
 /// Damage types whose death message no language file has: players would read the key.
@@ -165,6 +190,7 @@ pub fn warnings(from: &FromFiles, registry: &Registry, assets: &[(&str, &[u8])])
             out.push(format!("damage type \"{id}\" has no death message: put \"{key}\": \"%1$s was ..\" in {path} (and \"{key}.player\" with %2$s, who they fought)"));
         }
     }
+    out.extend(super::decor::warnings(&from.pictures, assets));
     out
 }
 

@@ -141,28 +141,35 @@ pub fn remove_recipe(recipes: &mut crate::recipe::RecipeRegistry, key: &Identifi
     true
 }
 
-/// A recipe result with suspicious stew effects, made as SteelMC's generated recipes make theirs.
-pub fn stew_result(
-    item: crate::items::ItemRef,
-    count: i32,
-    effects: crate::data_components::vanilla_components::SuspiciousStewEffects,
-) -> crate::item_stack_template::ItemStackTemplate {
-    use crate::data_components::{DataComponentPatch, vanilla_components};
-    let hash = DataComponentPatch::compute_single_extracted_hash(vanilla_components::SUSPICIOUS_STEW_EFFECTS.key(), &effects);
-    let mut components = DataComponentPatch::new();
-    components.set(vanilla_components::SUSPICIOUS_STEW_EFFECTS, effects);
-    crate::item_stack_template::ItemStackTemplate::from_extracted(item, count, components, hash)
+thread_local! {
+    /// The registry this thread looks names up in until `REGISTRY` is published.
+    static FILLING: std::cell::Cell<*const Registry> = const { std::cell::Cell::new(std::ptr::null()) };
 }
 
-/// A recipe result with potion contents, made as SteelMC's generated recipes make theirs.
-pub fn potion_result(
-    item: crate::items::ItemRef,
-    count: i32,
-    contents: crate::data_components::vanilla_components::PotionContents,
-) -> crate::item_stack_template::ItemStackTemplate {
-    use crate::data_components::{DataComponentPatch, vanilla_components};
-    let hash = DataComponentPatch::compute_single_extracted_hash(vanilla_components::POTION_CONTENTS.key(), &contents);
-    let mut components = DataComponentPatch::new();
-    components.set(vanilla_components::POTION_CONTENTS, contents);
-    crate::item_stack_template::ItemStackTemplate::from_extracted(item, count, components, hash)
+/// Runs `f`, a reader of SteelMC's that looks names up in `REGISTRY`, while `registry` is still being filled: until
+/// `REGISTRY` is there, this thread's look-ups go to `registry`.
+pub fn while_filling<R>(registry: &Registry, f: impl FnOnce() -> R) -> R {
+    struct Back(*const Registry);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            FILLING.set(self.0);
+        }
+    }
+    let _back = Back(FILLING.replace(registry));
+    f()
+}
+
+/// Hook (`after` the `get` in `RegistryLock::deref`). Once `REGISTRY` is there it's one check, which `deref` makes anyway.
+#[inline]
+pub fn filling(_lock: &crate::registry::RegistryLock, found: &mut Option<&Registry>) {
+    if found.is_none() {
+        *found = pending();
+    }
+}
+
+#[cold]
+fn pending<'r>() -> Option<&'r Registry> {
+    // SAFETY: not null only inside `while_filling`, which borrows the registry for as long. The readers called there look an
+    // entry up and keep that (a `&'static` of its own), not the registry.
+    unsafe { FILLING.get().as_ref() }
 }

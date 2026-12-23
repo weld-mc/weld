@@ -1,7 +1,7 @@
 # For Sjims: what to test after the holiday
 
 In order; each is a few minutes on the test server. Weld is on the branch `holiday`; nothing is merged or released.
-Weld Client: `weld-client/build/libs/weld-client-0.1.13.jar` (branch `holiday` there too).
+Weld Client: `weld-client/build/libs/weld-client-0.1.14.jar` (branch `holiday` there too).
 
 | # | Step | Try | Should happen |
 |---|---|---|---|
@@ -30,6 +30,9 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.13.jar` (branch `holiday` t
 | 23 | 9g-4 | Take the four Ruby Sight items from the creative inventory (search "ruby sight") and drink, throw and shoot them | "Potion of Ruby Sight", "Splash ..", "Lingering ..", "Arrow of ..", ruby red; the tooltip shows the time and +1 Gem Luck; each gives the effect |
 | 24 | 9g-5 | Enchant a few pickaxes at an enchanting table, or `/enchant @s example_gems:gem_finder 3` with one in hand; mine ruby ore | "Gem Finder" with its level in the tooltip; one more ruby per level. It doesn't go on a sword, nor together with Silk Touch |
 | 25 | 9g-5 | In survival, stand on a Ruby Polisher until you die | It hurts through armour, about twice a second; the death message is "<you> was polished to nothing" |
+| 26 | 9g-6 | Craft an iron helmet, chestplate, leggings or boots with a ruby (anywhere in the grid), look at the tooltip, wear it | Tooltip: "Bolt Armor Trim" and "Ruby Material"; on you the trim is ruby red (the item's icon stays plain) |
+| 27 | 9g-6 | Take the Ruby Disc from the creative inventory, play it in a jukebox, let it end; look at its tooltip | A slow tune of about 24 seconds; "Now Playing: Ruby Tune"; the tooltip says "Ruby Tune" |
+| 28 | 9g-6 | Craft a white banner with a ruby, place it | A red gem on it; the tooltip says "Red Gem" |
 
 ## Decided by Claude meanwhile (easy to change)
 
@@ -43,6 +46,9 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.13.jar` (branch `holiday` t
   disconnect players without Weld Client).
 - When a mod goes, an item that used its sound in `consumable`, `equippable` and the like goes back to vanilla's sound for
   that; the rest of the item's setting stays.
+- A mod's trim, song or banner pattern can't replace vanilla's (it would only half work), and a song Weld makes gives a
+  comparator signal of 15.
+- `set_components` in loot tables was added, as `set_enchantments`, `set_potion` and the others can all be written with it.
 - An enchantment's code runs from the events a mod already has, for players only, and hits by hand only (step9g.md, "As
   built: 9g-5").
 - A block's own `move_items` doesn't wake it, so `sleep_for(20)` really is "once a second".

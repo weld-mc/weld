@@ -371,6 +371,7 @@ impl Registered {
             (13, !self.particles.is_empty()),
             (14, !self.attributes.is_empty() || items(|e| e.components.iter().any(|c| &*c.path == "attribute_modifiers"))),
             (15, !self.effects.is_empty() || !self.potions.is_empty()),
+            (16, items(|e| e.components.iter().any(|c| ["provides_trim_material", "jukebox_playable", "provides_banner_patterns"].contains(&&*c.path)))),
         ])
     }
 
@@ -842,7 +843,7 @@ impl<'a> Registrar<'a> {
 
     /// The same for anything with a name in one of SteelMC's registries. `new` is a full name.
     pub(crate) fn rename_entry(&mut self, of: Of, old_name: &str, new: &str) {
-        if matches!(of, Of::Enchantment | Of::DamageType) && !self.files_read {
+        if data::entries::folder_of(of).is_some() && !self.files_read {
             self.renames.push((self.owner, of, old_name.to_owned(), new.to_owned()));
             return;
         }
@@ -1505,6 +1506,27 @@ impl ItemBuilder<'_, '_> {
         self
     }
 
+    /// It's an armor trim material: `.trim_material("example_gems:ruby")` for `data/example_gems/trim_material/ruby.json`,
+    /// which may be `{}`, with its eight colours in `textures/palettes/trim/ruby.png` (step9g.md).
+    pub fn trim_material(mut self, name: &str) -> Self {
+        self.settings.trim_material = Some(name.to_owned());
+        self
+    }
+
+    /// A jukebox plays it: `.plays(tune)` with a sound registered before is all it takes (Weld makes the song, as long as
+    /// the `.ogg`), or name a song of `data/<mod id>/jukebox_song`.
+    pub fn plays(mut self, song: impl AsRef<str>) -> Self {
+        self.settings.plays = Some(song.as_ref().to_owned());
+        self
+    }
+
+    /// The banner patterns it gives in a loom: a tag, `"#example_gems:pattern_item/gem"`, or one pattern of
+    /// `data/<mod id>/banner_pattern` by name.
+    pub fn banner_patterns(mut self, patterns: &str) -> Self {
+        self.settings.banner_patterns = Some(patterns.to_owned());
+        self
+    }
+
     /// All the settings at once (a package's, collected through its interface).
     pub(crate) fn settings(mut self, settings: settings::ItemSettings) -> Self {
         self.settings = settings;
@@ -1544,11 +1566,17 @@ impl ItemBuilder<'_, '_> {
         let display = self.display.unwrap_or_else(|| title_case(&self.name));
         let mut item = Item::new(key.clone(), translated_name("item", &key, &display), source.craft_remainder.clone());
         Registrar::copy_components(&mut item, source, shown);
+        let provides = data::decor::provides(reg, &key, &self.settings);
         let (items, vanilla_items) = (&reg.registry.items, reg.out.vanilla_items);
         let vanilla = |k: &str| k.parse::<Identifier>().ok().and_then(|k| items.by_key(&k)).filter(|i| i.id() < vanilla_items);
         let modifiers: Result<Vec<_>, String> =
             self.settings.modifiers.iter().enumerate().map(|(n, m)| attributes::item_modifier(reg, &key, n, m)).collect();
-        let components = match modifiers.and_then(|m| self.settings.apply(&mut item, m, vanilla)) {
+        let changed = modifiers.and_then(|m| {
+            let mut changed = self.settings.apply(&mut item, m, vanilla)?;
+            provides?.put(&mut item.components, &mut changed);
+            Ok(changed)
+        });
+        let components = match changed {
             Ok(c) => c,
             Err(why) => {
                 reg.error(format_args!("item \"{key}\": {why}"));

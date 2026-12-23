@@ -51,6 +51,15 @@ call = "Registry::new_vanilla"
 count = 1
 hook = "steel_registry::weld::run_register_hook"
 
+# Recipes and items read from files name entries before the registry is published (`while_filling`).
+[[inject]]
+file = "steel-registry/src/registry/mod.rs"
+target = "<RegistryLock as Deref>::deref"
+at = "after"
+call = "get"
+count = 1
+hook = "steel_registry::weld::filling"
+
 # A modded block's own light (`light`, `light_when`; client.md 8a): every light lookup goes through here.
 [[inject]]
 file = "steel-registry/src/blocks/mod.rs"

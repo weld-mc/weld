@@ -1,0 +1,11 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "equipment",
+  "ingredients": [
+    "#minecraft:creeper_drop_music_discs",
+    "example_gems:ruby"
+  ],
+  "result": {
+    "id": "example_gems:ruby_disc"
+  }
+}

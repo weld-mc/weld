@@ -35,7 +35,7 @@ pub fn register(reg: &mut Registrar) {
     // An ore like any other: its tags are data files (`data/c/tags/...`, as a Fabric mod ships them), so mods
     // that work on ores (Ore Pieces) find it in `c:ores`, which includes `#c:ores/ruby`.
     // Settings beyond the copy's (players with Weld Client get them too): rubies stack to 16 and survive lava.
-    reg.item("ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").stack_size(16).fire_resistant().register();
+    reg.item("ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").stack_size(16).fire_resistant().trim_material("example_gems:ruby").register();
 
     // A migration example: say an earlier version had `old_ruby_lamp`, a copy of glowstone (no properties).
     // Now it's `ruby_lamp`, a copy of the redstone lamp, which has `lit`: old saves still load, unlit.
@@ -327,6 +327,12 @@ pub fn register(reg: &mut Registrar) {
             ev.player().hurt("example_gems:polisher", 1.0);
         }
     });
+
+    // Step 9g-6: a music disc. The sound is all it needs: Weld makes the song from it. A ruby is a trim material (above), and
+    // recipes give iron armor with a ruby trim and a banner with the mod's own pattern (files; SteelMC has no smithing table
+    // or loom yet).
+    let tune = reg.sound("ruby_tune").register();
+    reg.item("ruby_disc").copy_of("minecraft:music_disc_cat").plays(tune).register();
 
     // Step 9c's saved data: each player's mined ruby ore, and everyone's, kept across restarts and told on
     // joining.

@@ -7,7 +7,7 @@ here. Versions before 0.2.1 weren't tagged per step; their history is in git and
 
 Design: `docs/design/step9g.md` (with its "As built" notes). Needs Weld Client 0.1.11 on servers with a mod's sounds or
 particles (bundle formats 12 and 13), 0.1.12 for attributes (14), 0.1.13 for
-effects and potions (15).
+effects and potions (15), 0.1.14 for music discs and trim materials (16).
 - **Sounds**: put `hum.ogg` in the mod's `sounds` folder, then `reg.sound("hum").register()`. Weld writes the `sounds.json`,
   picks between `hum_1`, `hum_2`, .. and warns about a file that's missing, stereo or not Ogg Vorbis. Play one with
   `ctx.world().sound(pos, hum).volume(0.5).play()`, or for one player with `ctx.play_sound(hum)`.
@@ -30,6 +30,11 @@ effects and potions (15).
   `data/<mod>/damage_type/polisher.json`; a file with vanilla's name replaces vanilla's. A part SteelMC doesn't do yet is
   refused, and named. What no file can say goes in code: `reg.enchantment_code("example_gems:gem_finder")
   .on_block_broken(|ev, level| ..)`, with `.on_hit` and `.every`. `entity.enchantment("minecraft:looting")` reads a level.
+- **Music discs, armor trims and banner patterns**: `reg.item("ruby_disc").copy_of("minecraft:music_disc_cat").plays(tune)`
+  is a whole disc. `.trim_material("example_gems:ruby")` and `.banner_patterns(..)` name files that may be `{}`:
+  `data/<mod>/trim_material`, `trim_pattern`, `banner_pattern` and `jukebox_song`.
+- **Recipe results take any component** (a trim, enchantments, a name, ..), several at once, and so does `set_components`
+  in loot tables.
 - `entity.tell(..)` and `entity.show_above_hotbar(..)` talk to a player.
 - **Names on items**: a chunk with an item that names a missing mod's attribute, sound, enchantment and so on stays on
   disk, and taking the mod out removes just that name from the item. Before, SteelMC dropped the whole item.
@@ -38,7 +43,7 @@ effects and potions (15).
 - Example Gems: the polisher hums and sparkles, walking on ruby blocks chimes, a **Ruby Charm** (new) in the off hand gives
   luck and hearts, and `/gems luck` and `/gems hearts` show and set them; using a polished ruby gives **Ruby Sight** (new), which
   also comes as a potion. **Gem Finder** (new), from the enchanting table on a pickaxe, gives a ruby more per level, and
-  standing on a polisher hurts.
+  standing on a polisher hurts. A **Ruby Disc** (new), iron armor with a ruby trim, and a banner with a gem on it.
 
 ## Next (branch `holiday`): Phase 2 step 9f, blocks that hold items and work
 

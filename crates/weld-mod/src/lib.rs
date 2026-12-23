@@ -2545,6 +2545,26 @@ pub mod migrate {
         pub const fn damage_type(name: &'n str) -> Self {
             Self("damage type", name)
         }
+        /// `data/<mod id>/trim_material/<name>.json`.
+        #[must_use]
+        pub const fn trim_material(name: &'n str) -> Self {
+            Self("trim material", name)
+        }
+        /// `data/<mod id>/trim_pattern/<name>.json`.
+        #[must_use]
+        pub const fn trim_pattern(name: &'n str) -> Self {
+            Self("trim pattern", name)
+        }
+        /// `data/<mod id>/jukebox_song/<name>.json`, or the song Weld made for a sound.
+        #[must_use]
+        pub const fn song(name: &'n str) -> Self {
+            Self("song", name)
+        }
+        /// `data/<mod id>/banner_pattern/<name>.json`.
+        #[must_use]
+        pub const fn banner_pattern(name: &'n str) -> Self {
+            Self("banner pattern", name)
+        }
     }
 
     impl super::Renamed for Entry<'_> {
@@ -4475,6 +4495,24 @@ impl ItemBuilder {
     /// The mod's own attribute, vanilla's, or another mod's by name. As often as needed, on top of `copy_of`'s own.
     pub fn modifier(self, attribute: impl AsRef<str>, how: attributes::Change, amount: f64, worn_in: attributes::WornIn) -> Self {
         self.inner.modifier(attribute.as_ref(), attributes::how(how), amount, attributes::worn_in(worn_in));
+        self
+    }
+    /// It's an armor trim material: `.trim_material("example_gems:ruby")` for `data/example_gems/trim_material/ruby.json`,
+    /// which may be `{}`, with its eight colours in `textures/palettes/trim/ruby.png` (step9g.md).
+    pub fn trim_material(self, name: &str) -> Self {
+        self.inner.trim_material(name);
+        self
+    }
+    /// A jukebox plays it: `.plays(tune)` with a sound registered before is all it takes (Weld makes the song, as long as
+    /// the `.ogg`), or name a song of `data/<mod id>/jukebox_song`.
+    pub fn plays(self, song: impl AsRef<str>) -> Self {
+        self.inner.plays(song.as_ref());
+        self
+    }
+    /// The banner patterns it gives in a loom: a tag, `"#example_gems:pattern_item/gem"`, or one pattern of
+    /// `data/<mod id>/banner_pattern` by name.
+    pub fn banner_patterns(self, patterns: &str) -> Self {
+        self.inner.banner_patterns(patterns);
         self
     }
     /// Adds the item.

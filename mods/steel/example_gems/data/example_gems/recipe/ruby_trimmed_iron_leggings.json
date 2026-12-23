@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "equipment",
+  "ingredients": [
+    "minecraft:iron_leggings",
+    "example_gems:ruby"
+  ],
+  "result": {
+    "id": "minecraft:iron_leggings",
+    "components": {
+      "minecraft:trim": {
+        "material": "example_gems:ruby",
+        "pattern": "minecraft:bolt"
+      }
+    }
+  }
+}

@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use serde_json::{Map, Value};
-use steel_registry::data_components::vanilla_components::{FireworkExplosionShape, PotionContents, SuspiciousStewEffect, SuspiciousStewEffects};
+use steel_registry::data_components::vanilla_components::FireworkExplosionShape;
 use steel_registry::item_stack_template::ItemStackTemplate;
 use steel_registry::items::ItemRef;
 use steel_registry::recipe::{
@@ -20,7 +20,7 @@ use steel_registry::recipe::{
     ShapedRecipe, ShapelessRecipe, ShieldDecorationRecipe, SingleItemRecipeInput, SmithingRecipe,
     SmithingTransformRecipe, SmithingTrimRecipe, StonecuttingRecipe, TransmuteRecipe, vanilla_recipe_types,
 };
-use steel_registry::{Registry, RegistryExt, RegistryReference, Tag, TaggedRegistryExt};
+use steel_registry::{Registry, RegistryExt, Tag, TaggedRegistryExt};
 use steel_utils::Identifier;
 
 use super::{DataFile, Kind, conditions};
@@ -444,7 +444,7 @@ impl Reader<'_, '_> {
         }
     }
 
-    /// `{"id", "count", "components"}`, with the components SteelMC's recipes carry.
+    /// `{"id", "count", "components"}`, with any components a saved item can have.
     fn result(&self, name: &str) -> Result<ItemStackTemplate, String> {
         let Value::Object(o) = self.field(name)? else { return Err(format!("\"{name}\" must be an object with an \"id\"")) };
         if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "id" | "count" | "components")) {
@@ -457,40 +457,8 @@ impl Reader<'_, '_> {
             Some(c) => c.as_i64().filter(|c| (1..=99).contains(c)).ok_or_else(|| format!("{name}.count must be 1 to 99"))? as i32,
         };
         let Some(components) = o.get("components") else { return Ok(ItemStackTemplate::with_count(item, count)) };
-        let Some(components) = components.as_object() else { return Err(format!("{name}.components must be an object")) };
-        let mut entries = components.iter();
-        let (Some((key, value)), None) = (entries.next(), entries.next()) else {
-            return Err(format!("{name}.components: Weld reads one component on a recipe result"));
-        };
-        match key.as_str() {
-            "minecraft:suspicious_stew_effects" => {
-                let list = value.as_array().ok_or_else(|| format!("{name}.components.{key} must be a list"))?;
-                let effects = list
-                    .iter()
-                    .enumerate()
-                    .map(|(i, e)| {
-                        let at = format!("{name}.components.{key}[{i}]");
-                        let eid = e.get("id").and_then(Value::as_str).ok_or_else(|| format!("{at}: it has no \"id\""))?;
-                        let eid: Identifier = eid.parse().map_err(|e| format!("{at}: {e}"))?;
-                        let effect = self.registry.mob_effects.by_key(&eid).ok_or_else(|| format!("{at}: \"{eid}\" is not an effect"))?;
-                        let duration = match e.get("duration") {
-                            None => 160,
-                            Some(d) => d.as_i64().and_then(|d| i32::try_from(d).ok()).ok_or_else(|| format!("{at}.duration must be a whole number"))?,
-                        };
-                        Ok(SuspiciousStewEffect::new(effect, duration))
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                Ok(steel_registry::weld::stew_result(item, count, SuspiciousStewEffects::new(effects)))
-            }
-            "minecraft:potion_contents" => {
-                let potion = value.get("potion").and_then(Value::as_str).filter(|_| value.as_object().is_some_and(|o| o.len() == 1));
-                let potion = potion.ok_or_else(|| format!("{name}.components.{key}: Weld reads {{\"potion\": ...}} only"))?;
-                let pid: Identifier = potion.parse().map_err(|e| format!("{name}.components.{key}: {e}"))?;
-                let potion = self.registry.potions.by_key(&pid).ok_or_else(|| format!("{name}.components.{key}: \"{pid}\" is not a potion"))?;
-                Ok(steel_registry::weld::potion_result(item, count, PotionContents::new(Some(RegistryReference::new(potion)), None, Vec::new(), None)))
-            }
-            other => Err(format!("{name}.components: \"{other}\" isn't supported on a recipe result yet")),
-        }
+        let patch = super::components::read(components, &format!("{name}.components"), self.registry)?;
+        steel_registry::weld::while_filling(self.registry, || ItemStackTemplate::try_with_count_and_patch(item, count, patch)).map_err(|e| format!("{name}: {e}"))
     }
 
     /// A shaped recipe's pattern and key: rows of one width, at most 3×3, every symbol in the key and every key
@@ -653,6 +621,7 @@ mod tests {
             (json!({"type": "minecraft:smelting", "ingredient": "minecraft:dirt", "result": {"id": "minecraft:stick", "count": 100}}), "1 to 99"),
             (json!({"type": "minecraft:smelting", "ingredient": "minecraft:dirt", "result": {"id": "minecraft:stick"}, "cookingtme": 5}), "unknown field \"cookingtme\""),
             (json!({"type": "minecraft:smelting", "ingredient": "minecraft:dirt", "result": {"id": "minecraft:stick"}, "category": "tools"}), "not a cooking category"),
+            (json!({"type": "minecraft:smelting", "ingredient": "minecraft:dirt", "result": {"id": "minecraft:stick", "components": {"minecraft:rarity": "odd"}}}), "result.components.minecraft:rarity: it doesn't take"),
             (json!({"type": "minecraft:brewing"}), "brewing recipes aren't supported"),
             (json!({"type": "create:mixing"}), "not a recipe type"),
         ] {

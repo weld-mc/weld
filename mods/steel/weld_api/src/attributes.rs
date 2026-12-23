@@ -524,7 +524,7 @@ pub(crate) fn register_test_attributes(reg: &mut Registrar<'_>) {
     reg.migrate_rename("old_weight", weight);
     let thud = reg.sound("thud").register();
     reg.migrate_rename("old_thud", thud);
-    reg.change_attribute("minecraft:max_health").on("minecraft:cow", 14.0).register();
+    reg.change_attribute("minecraft:max_health").on("minecraft:polar_bear", 14.0).register();
 }
 
 #[cfg(test)]
@@ -603,7 +603,7 @@ mod tests {
         let of = |t: EntityTypeRef| AttributeMap::new_for_entity(t);
         assert_eq!(of(&vanilla_entities::PIG).get_value(weight), Some(7.0));
         assert_eq!(of(&vanilla_entities::PLAYER).get_value(weight), Some(2.0));
-        assert_eq!(of(&vanilla_entities::COW).required_value(vanilla_attributes::MAX_HEALTH), 14.0);
+        assert_eq!(of(&vanilla_entities::POLAR_BEAR).required_value(vanilla_attributes::MAX_HEALTH), 14.0);
         assert_eq!(of(&vanilla_entities::PIG).required_value(vanilla_attributes::MAX_HEALTH), 10.0, "vanilla's");
         let luck = attribute("example_gems:gem_luck");
         assert_eq!((of(&vanilla_entities::PLAYER).get_value(luck), of(&vanilla_entities::PIG).get_value(luck)), (Some(0.0), None));

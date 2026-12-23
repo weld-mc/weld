@@ -26,6 +26,9 @@ pub const ALLOWED_COMPONENTS: &[&str] = &[
     "minecraft:consumable",
     "minecraft:damage_resistant",
     "minecraft:attribute_modifiers",
+    "minecraft:provides_trim_material",
+    "minecraft:jukebox_playable",
+    "minecraft:provides_banner_patterns",
 ];
 
 /// The largest stack vanilla allows.
@@ -38,6 +41,10 @@ pub struct ItemSettings {
     pub durability: Option<i32>,
     pub food: Option<(i32, f32)>,
     pub fire_resistant: bool,
+    /// Names, looked up when the item registers (`data::decor::provides`).
+    pub trim_material: Option<String>,
+    pub plays: Option<String>,
+    pub banner_patterns: Option<String>,
     /// Attribute, how, amount, where (`ItemBuilder::modifier`).
     pub modifiers: Vec<(String, super::attributes::Change, f64, super::attributes::WornIn)>,
 }

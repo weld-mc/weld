@@ -6,6 +6,8 @@
 //! the mod and the file named, so one start lists them all.
 
 pub mod conditions;
+pub(crate) mod components;
+pub(crate) mod decor;
 pub(crate) mod enchantments;
 pub mod entries;
 pub mod loot;
@@ -38,7 +40,7 @@ pub(crate) enum Kind {
     Recipe { key: String },
     /// `data/<ns>/loot_table/<path>.json`: the loot table `<ns>:<path>`.
     LootTable { key: String },
-    /// `data/<ns>/<enchantment or damage_type>/<path>.json`: an entry of that registry.
+    /// `data/<ns>/<enchantment, damage_type, trim_material, ..>/<path>.json`: an entry of that registry.
     Entry { of: Of, key: String },
     /// `data/<ns>/predicate/<path>.json`: the predicate `<ns>:<path>`, which loot tables may name.
     Predicate { key: String },
@@ -125,7 +127,7 @@ pub(crate) fn classify(path: &str) -> Result<Kind, String> {
             }
             Ok(Kind::Tag { folder, tag: format!("{ns}:{name}") })
         }
-        "recipe" | "loot_table" | "predicate" | "enchantment" | "damage_type" => {
+        "recipe" | "loot_table" | "predicate" | "enchantment" | "damage_type" | "trim_material" | "trim_pattern" | "jukebox_song" | "banner_pattern" => {
             let what = kind.replace('_', " ");
             let Some(name) = inner.strip_suffix(".json") else { return Err(format!("a {what} file must be a .json file")) };
             if name.is_empty() || !name.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/')) {

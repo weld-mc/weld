@@ -137,6 +137,8 @@ enum Modifier {
 
 #[derive(Debug)]
 enum Function {
+    /// `set_components`: these on top of the item's own.
+    SetComponents(steel_registry::data_components::DataComponentPatch),
     SetCount { count: IntP, add: bool },
     ExplosionDecay,
     Discard,
@@ -650,6 +652,11 @@ impl Function {
                 }
             }
             Self::Nothing => {}
+            Self::SetComponents(add) => {
+                let mut patch = item.components_patch().clone();
+                patch.apply(add);
+                *item = ItemStack::with_count_and_patch(item.item, item.count(), patch);
+            }
             Self::Sequence(m) => m.apply(ctx, item)?,
         }
         Ok(())
@@ -1176,9 +1183,10 @@ impl<'r> Reader<'r> {
                         }
                         Function::CopyState { block, properties }
                     }
-                    "set_components" | "set_name" | "set_stew_effect" | "enchant_randomly" | "enchant_with_levels" | "exploration_map" | "set_enchantments" | "set_damage"
+                    "set_components" => Function::SetComponents(super::components::read(o.need("components")?, &o.at("components"), self.registry)?),
+                    "set_name" | "set_stew_effect" | "enchant_randomly" | "enchant_with_levels" | "exploration_map" | "set_enchantments" | "set_damage"
                     | "set_potion" | "set_instrument" | "set_ominous_bottle_amplifier" => {
-                        return Err(format!("{}: \"minecraft:{t}\" isn't supported yet", o.at("type")));
+                        return Err(format!("{}: \"minecraft:{t}\" isn't supported yet (`set_components` gives an item any component)", o.at("type")));
                     }
                     other => return Err(format!("{}: \"{other}\" is not an item modifier", o.at("type"))),
                 };
@@ -1561,7 +1569,7 @@ pub(super) mod tests {
                             runs += 1;
                             let (ours, theirs) = (run(true), run(false));
                             // What SteelMC's own can't run (9f-5's pieces): checked by the tests below.
-                            if theirs.0.as_ref().is_err_and(|e| ["copy_components", "copy_state", "location_check"].iter().any(|w| e.contains(w))) {
+                            if theirs.0.as_ref().is_err_and(|e| ["copy_components", "copy_state", "location_check", "set_components"].iter().any(|w| e.contains(w))) {
                                 assert!(ours.0.is_ok(), "{key}: {ours:?}");
                                 only_here.insert(key);
                                 continue;

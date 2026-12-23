@@ -847,6 +847,11 @@ interface registrar {
         fire-resistant: func();
         /// Changes an attribute of whoever wears or holds it (0.1.19).
         modifier: func(attribute: string, how: change-how, amount: f64, where: worn-in);
+        /// An armor trim material, a song a jukebox plays (or a sound of the mod's) and banner patterns (a pattern, or `#` and
+        /// a tag), by name (0.1.19).
+        trim-material: func(name: string);
+        plays: func(song: string);
+        banner-patterns: func(patterns: string);
         register: func() -> u32;
     }
 
@@ -936,7 +941,7 @@ interface registrar {
     item-tag: func(tag: string, item: u32);
     migrate-property: func(block: u32, property: string, default: string);
     migrate-rename: func(old-name: string, block: u32);
-    /// The same for something else that has a name (0.1.19): `kind` is "attribute", "damage type", "effect", "enchantment", "potion" or "sound", `name` its full name now.
+    /// The same for something else that has a name (0.1.19): `kind` is "attribute", "banner pattern", "damage type", "effect", "enchantment", "potion", "song", "sound", "trim material" or "trim pattern", `name` its full name now.
     migrate-entry: func(kind: string, old-name: string, name: string);
     /// The mod's creative tab (0.1.8): the item on it (one of the mod's names, or a full id) and its name.
     creative-tab-icon: func(item: string);

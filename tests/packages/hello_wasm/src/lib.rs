@@ -133,7 +133,7 @@ pub fn register(reg: &mut Registrar) {
         .register();
     reg.block_item(block);
     reg.block_tag("minecraft:mineable/pickaxe", block);
-    reg.item("glow_dust").copy_of("minecraft:glowstone_dust").name("Glow Dust").register();
+    reg.item("glow_dust").copy_of("minecraft:glowstone_dust").name("Glow Dust").trim_material("hello_wasm:glow").plays("minecraft:cat").banner_patterns("minecraft:creeper").register();
 
     // A lamp chain (step 7a): a glow chain lamp next to a redstone block or a lit one lights two ticks later, so
     // a row of them lights one by one. A neighbour change asks for a tick (`schedule_tick`), the tick lights it

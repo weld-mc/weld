@@ -68,6 +68,26 @@ impl<'n> Entry<'n> {
     pub const fn damage_type(name: &'n str) -> Self {
         Self(Of::DamageType, name)
     }
+    /// `data/<mod id>/trim_material/<name>.json`.
+    #[must_use]
+    pub const fn trim_material(name: &'n str) -> Self {
+        Self(Of::TrimMaterial, name)
+    }
+    /// `data/<mod id>/trim_pattern/<name>.json`.
+    #[must_use]
+    pub const fn trim_pattern(name: &'n str) -> Self {
+        Self(Of::TrimPattern, name)
+    }
+    /// `data/<mod id>/jukebox_song/<name>.json`, or the song Weld made for a sound.
+    #[must_use]
+    pub const fn song(name: &'n str) -> Self {
+        Self(Of::Song, name)
+    }
+    /// `data/<mod id>/banner_pattern/<name>.json`.
+    #[must_use]
+    pub const fn banner_pattern(name: &'n str) -> Self {
+        Self(Of::BannerPattern, name)
+    }
 }
 
 impl Renamed for Entry<'_> {

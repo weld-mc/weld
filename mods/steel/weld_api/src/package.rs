@@ -915,6 +915,21 @@ impl weld::api::registrar::HostItemBuilder for State {
             s.settings.fire_resistant = true;
         }
     }
+    fn trim_material(&mut self, r: Resource<ItemSpec>, name: String) {
+        if let Some(s) = self.item_spec(&r) {
+            s.settings.trim_material = Some(name);
+        }
+    }
+    fn plays(&mut self, r: Resource<ItemSpec>, song: String) {
+        if let Some(s) = self.item_spec(&r) {
+            s.settings.plays = Some(song);
+        }
+    }
+    fn banner_patterns(&mut self, r: Resource<ItemSpec>, patterns: String) {
+        if let Some(s) = self.item_spec(&r) {
+            s.settings.banner_patterns = Some(patterns);
+        }
+    }
     fn modifier(&mut self, r: Resource<ItemSpec>, attribute: String, how: weld::api::hooks::ChangeHow, amount: f64, worn: weld::api::registrar::WornIn) {
         use super::attributes::WornIn as W;
         use weld::api::registrar::WornIn as I;
@@ -4162,10 +4177,6 @@ fn load_one(reg: &mut Registrar<'_>, package: Package) {
     };
     match ran {
         Ok((code, api_version)) => {
-            if let Some((ops, live)) = code {
-                replay(reg, ops);
-                super::hooks::ModRef::of(owner).keep_instance(live);
-            }
             reg.out.packages.push(PackageInfo {
                 id: owner,
                 name: Box::leak(package.manifest.name.clone().unwrap_or_else(|| owner.to_owned()).into_boxed_str()),
@@ -4178,6 +4189,11 @@ fn load_one(reg: &mut Registrar<'_>, package: Package) {
                 }),
                 data: package.data,
             });
+            // After its files are known: an item may name one of its trim materials.
+            if let Some((ops, live)) = code {
+                replay(reg, ops);
+                super::hooks::ModRef::of(owner).keep_instance(live);
+            }
         }
         Err(e) => reg.error(format_args!("(package {}) {e}", package.file)),
     }

@@ -419,3 +419,23 @@ formats 12 to
 - Code for an enchantment that doesn't exist stops the start, naming the file it looked for.
 - Renames of file entries wait until the files are read: `reg.migrate_rename("old", Entry::enchantment("new"))`.
 - Weld Client needs nothing new: enchantments and damage types go to every client at login.
+
+### As built: 9g-6, trims, songs, banner patterns, recipe results
+
+- As designed, plus **a default for every field**: `{}` in `data/<mod>/trim_material/ruby.json` is a whole trim material. Its
+  picture is `textures/palettes/trim/ruby.png` (8 by 1 pixels, light to dark), its text "Ruby Material". A trim pattern's are
+  `textures/trims/entity/humanoid/<name>.png` and `humanoid_leggings/<name>.png`, drawn in greys; the `.mcmeta` beside them,
+  which makes the game colour them, is Weld's. A missing picture is a warning that names the path.
+- **A music disc needs only its sound**: `reg.item("ruby_disc").copy_of("minecraft:music_disc_cat").plays(tune)`. Weld makes
+  the song: its length from the `.ogg`, its text from the name, a comparator signal of 15.
+- **An item may name such a file while it registers.** The files are read after every mod registered, but SteelMC's items
+  can't change later, so the one an item names is read at that moment. It can't have load conditions then.
+- **Files with vanilla's names are refused** for these four kinds, against the design: SteelMC's items hold its own
+  entries, so a replaced song would be sent to clients but not played by the server.
+- **Recipe results and loot's `set_components`** (new; loot had none) take any component a saved item can have, `!name` to
+  take one away. SteelMC's readers look names up in `REGISTRY`, which isn't there yet while mods register: a hook in its
+  `deref` hands them the registry being filled, on that thread only (`while_filling`). Afterwards it costs nothing: `deref`
+  makes that check anyway. A wrong value is refused with the component's name, not what's wrong inside: SteelMC's readers
+  don't say.
+- Bundle format 16: the three components on items. The entries themselves go to every client at login.
+- A trimmed item's icon stays untrimmed, as the design says.
