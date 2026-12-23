@@ -1129,6 +1129,11 @@ pub mod menus {
         pub fn move_items(&self, from: &str, to: &str, n: i32) -> bool {
             self.0.move_items(from, to, n)
         }
+        /// Turns `n` items of one slot into `m` of `item` in another, both or neither: `false` (and nothing changed)
+        /// when `from` has fewer than `n` or `to` has no room for `m`.
+        pub fn convert(&self, from: &str, n: i32, to: &str, item: &str, m: i32) -> bool {
+            self.0.convert(from, n, to, item, m)
+        }
         /// A progress bar's value.
         #[must_use]
         pub fn data(&self, name: &str) -> i32 {
@@ -2549,10 +2554,114 @@ pub mod hooks {
         host::Pos { x: p.x, y: p.y, z: p.z }
     }
 
+    /// The slots and numbers a block keeps, by name (`ctx.kept()`; a screen's `MenuContext` has the same calls). A name it
+    /// doesn't have fails the hook.
+    pub struct Kept(pub(crate) host::Kept);
+
+    impl Kept {
+        /// What's in a slot.
+        #[must_use]
+        pub fn item(&self, slot: &str) -> Held {
+            Held(self.0.item(slot))
+        }
+        /// How many items are in a slot.
+        #[must_use]
+        pub fn count(&self, slot: &str) -> i32 {
+            self.0.count(slot)
+        }
+        /// Removes up to `n` items from a slot; returns how many were removed (they're gone).
+        pub fn remove(&self, slot: &str, n: i32) -> i32 {
+            self.0.remove(slot, n)
+        }
+        /// Puts up to `n` of `item` in a slot; returns how many didn't fit.
+        pub fn insert(&self, slot: &str, item: &str, n: i32) -> i32 {
+            self.0.insert(slot, item, n)
+        }
+        /// Moves `n` items from one slot to another, all or nothing.
+        pub fn move_items(&self, from: &str, to: &str, n: i32) -> bool {
+            self.0.move_items(from, to, n)
+        }
+        /// Turns `n` items of one slot into `m` of `item` in another, both or neither: `false` (and nothing changed)
+        /// when `from` has fewer than `n` or `to` has no room for `m`. The one call a machine needs per product.
+        pub fn convert(&self, from: &str, n: i32, to: &str, item: &str, m: i32) -> bool {
+            self.0.convert(from, n, to, item, m)
+        }
+        /// A number's value (a progress bar's, or one of `.number`).
+        #[must_use]
+        pub fn data(&self, name: &str) -> i32 {
+            self.0.data(name)
+        }
+        /// Sets a number (kept within 0 and its max).
+        pub fn set_data(&self, name: &str, value: i32) {
+            self.0.set_data(name, value);
+        }
+        /// No more `on_block_tick` until something else changes a slot or number, the block is used, a neighbour
+        /// changes, a screen of it opens or closes, or its chunk loads again. What this very call changes doesn't count.
+        pub fn sleep(&self) {
+            self.0.sleep();
+        }
+        /// As `sleep`, but the next `on_block_tick` comes in `ticks` ticks at the latest: `sleep_for(20)` works once a
+        /// second.
+        pub fn sleep_for(&self, ticks: i32) {
+            self.0.sleep_for(ticks);
+        }
+        /// How many players have its screen open now.
+        #[must_use]
+        pub fn viewers(&self) -> i32 {
+            self.0.viewers()
+        }
+        /// What comparators read from now on, 0 to 15; `None`: how full it is, as a chest (that's also the default).
+        pub fn set_signal(&self, signal: Option<i32>) {
+            self.0.set_signal(signal);
+        }
+    }
+
+    /// What `on_block_tick` gets: the block's slots and numbers (the calls of `ctx.kept()`, straight on the context), and
+    /// the world. Runs every tick while the block is awake, with or without players near its screen.
+    pub struct BlockContext<'a> {
+        ctx: &'a host::BlockContext,
+        kept: Kept,
+    }
+
+    impl std::ops::Deref for BlockContext<'_> {
+        type Target = Kept;
+        fn deref(&self) -> &Kept {
+            &self.kept
+        }
+    }
+
+    impl BlockContext<'_> {
+        /// Where the block is.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.ctx.pos())
+        }
+        /// Its state.
+        #[must_use]
+        pub fn state(&self) -> State {
+            State(self.ctx.state())
+        }
+        /// The block at another position.
+        #[must_use]
+        pub fn block_at(&self, at: Pos) -> State {
+            State(self.ctx.block_at(host_pos(at)))
+        }
+        /// The world, to change it (applied when the hook returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.ctx.world())
+        }
+    }
+
     /// What an `on_used` hook gets.
     pub struct UseContext<'a>(&'a host::UseContext);
 
     impl UseContext<'_> {
+        /// The items and numbers the block keeps (`.keeps`, `.slot`, `.number`); none for a block that keeps nothing.
+        #[must_use]
+        pub fn kept(&self) -> Option<Kept> {
+            self.0.kept().map(Kept)
+        }
         /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
         /// dropped for a player whose game doesn't run it (`has_client_code`).
         pub fn send_to_client(&self, channel: &str, data: &[u8]) {
@@ -2680,6 +2789,11 @@ pub mod hooks {
     pub struct NeighborContext<'a>(&'a host::NeighborContext);
 
     impl NeighborContext<'_> {
+        /// The items and numbers the block keeps (`.keeps`, `.slot`, `.number`); none for a block that keeps nothing.
+        #[must_use]
+        pub fn kept(&self) -> Option<Kept> {
+            self.0.kept().map(Kept)
+        }
         /// Where the block is.
         #[must_use]
         pub fn pos(&self) -> Pos {
@@ -2711,6 +2825,11 @@ pub mod hooks {
     pub struct TickContext<'a>(&'a host::TickContext);
 
     impl TickContext<'_> {
+        /// The items and numbers the block keeps (`.keeps`, `.slot`, `.number`); none for a block that keeps nothing.
+        #[must_use]
+        pub fn kept(&self) -> Option<Kept> {
+            self.0.kept().map(Kept)
+        }
         /// Where the block is.
         #[must_use]
         pub fn pos(&self) -> Pos {
@@ -2769,6 +2888,7 @@ pub mod hooks {
     type PlacedHook = Box<dyn Fn(&PlacedContext<'_>) + Send + Sync>;
     type NeighborHook = Box<dyn Fn(&NeighborContext<'_>) + Send + Sync>;
     type TickHook = Box<dyn Fn(&TickContext<'_>) + Send + Sync>;
+    type BlockTickHook = Box<dyn Fn(&BlockContext<'_>) + Send + Sync>;
 
     thread_local! {
         /// The mod's hooks, by number (the server keeps only the number).
@@ -2778,6 +2898,7 @@ pub mod hooks {
         static NEIGHBOR: RefCell<Vec<NeighborHook>> = const { RefCell::new(Vec::new()) };
         static SCHEDULED: RefCell<Vec<TickHook>> = const { RefCell::new(Vec::new()) };
         static RANDOM: RefCell<Vec<TickHook>> = const { RefCell::new(Vec::new()) };
+        static BLOCK: RefCell<Vec<BlockTickHook>> = const { RefCell::new(Vec::new()) };
     }
 
     /// Adds a hook to its list, returning its number.
@@ -2824,6 +2945,20 @@ pub mod hooks {
                 let hook = v.get(n as usize).unwrap_or_else(|| panic!("the server asked for random tick hook {n}, which this mod never registered"));
                 hook(&TickContext(&ctx));
                 // `ctx` drops here: the server gets it back.
+            }
+        });
+    }
+
+    pub(super) fn add_block_tick(hook: BlockTickHook) -> u32 {
+        add(&BLOCK, hook)
+    }
+
+    #[doc(hidden)]
+    pub fn __call_block_ticks(ticks: Vec<(u32, host::BlockContext)>) {
+        BLOCK.with_borrow(|v| {
+            for (n, ctx) in ticks {
+                let hook = v.get(n as usize).unwrap_or_else(|| panic!("the server asked for block tick hook {n}, which this mod never registered"));
+                hook(&BlockContext { kept: Kept(ctx.kept()), ctx: &ctx });
             }
         });
     }
@@ -3194,6 +3329,38 @@ impl BlockBuilder {
     /// `Handled`. One screen per block; several blocks may keep the same screen, each its own items.
     pub fn keeps(self, menu: menus::ModMenu) -> Self {
         self.inner.keeps(menu.0);
+        self
+    }
+    /// A slot no screen shows (a pedestal's item, a buffer), for the mod's hooks (`ctx.kept()`). It takes anything until
+    /// `accepts`, `accepts_tag` or `take_only` say otherwise.
+    pub fn slot(self, name: &str) -> Self {
+        self.inner.slot(name);
+        self
+    }
+    /// The last `slot` takes only this item from players and other blocks.
+    pub fn accepts(self, item: &str) -> Self {
+        self.inner.accepts(item);
+        self
+    }
+    /// The last `slot` takes only items in this item tag from players and other blocks.
+    pub fn accepts_tag(self, tag: &str) -> Self {
+        self.inner.accepts_tag(tag);
+        self
+    }
+    /// The last `slot` takes nothing from players and other blocks (an output).
+    pub fn take_only(self) -> Self {
+        self.inner.take_only();
+        self
+    }
+    /// A number the block keeps, 0 to `max`, for the mod's hooks (`ctx.kept()`).
+    pub fn number(self, name: &str, max: i32) -> Self {
+        self.inner.number(name, max);
+        self
+    }
+    /// The block's own work: runs every tick while it's awake, whether or not anyone looks (`BlockContext`: its slots
+    /// and numbers, the world). Call `ctx.sleep()` when there's nothing to do; it wakes when something changes.
+    pub fn on_block_tick(self, hook: impl Fn(&hooks::BlockContext<'_>) + Send + Sync + 'static) -> Self {
+        self.inner.on_block_tick(hooks::add_block_tick(Box::new(hook)));
         self
     }
     /// Runs when a player right-clicks it (once per hand): `Used::Handled` ends it there, `Used::Pass` lets
@@ -3683,6 +3850,9 @@ macro_rules! export {
             }
             fn call_random_ticks(ticks: ::std::vec::Vec<(u32, $crate::bindings::weld::api::hooks::TickContext)>) {
                 $crate::hooks::__call_random_ticks(ticks)
+            }
+            fn call_block_ticks(ticks: ::std::vec::Vec<(u32, $crate::bindings::weld::api::hooks::BlockContext)>) {
+                $crate::hooks::__call_block_ticks(ticks)
             }
             fn call_block_break(hook: u32, ev: &$crate::bindings::weld::api::hooks::BreakEvent) -> $crate::bindings::weld::api::hooks::Verdict {
                 $crate::events::__call_block_break(hook, ev)

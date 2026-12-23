@@ -149,6 +149,50 @@ pub fn register(reg: &mut Registrar) {
         .register();
     reg.block_item(chain);
 
+    // Blocks that keep and work (step 9f-3), the same as Weld's own woven test blocks `mill` and `clock`, so a test can
+    // run both forms side by side. The mill's neighbour and random tick hooks reach what it keeps too.
+    let _ = reg
+        .block("mill")
+        .copy_of("minecraft:stone")
+        .drops(Loot::nothing())
+        .slot("in")
+        .slot("out")
+        .take_only()
+        .number("ticks", 1_000_000)
+        .number("seen", 100)
+        .on_block_tick(|ctx| {
+            ctx.set_data("ticks", ctx.data("ticks") + 1);
+            ctx.set_data("seen", ctx.viewers());
+            if !ctx.convert("in", 2, "out", "minecraft:diamond", 1) {
+                ctx.sleep();
+            }
+        })
+        .on_neighbor_changed(|ctx| {
+            ctx.kept().expect("it keeps something").insert("in", "minecraft:stone", 1);
+        })
+        .on_random_tick(|ctx| {
+            let kept = ctx.kept().expect("it keeps something");
+            kept.set_data("seen", kept.data("seen") + 1);
+            kept.set_signal(Some(7));
+        })
+        .register();
+    let _ = reg
+        .block("clock")
+        .copy_of("minecraft:stone")
+        .drops(Loot::nothing())
+        .on_block_tick(|ctx| {
+            let mut above = ctx.pos();
+            above.y += 1;
+            let next = if ctx.block_at(above).is("minecraft:gold_block") { "minecraft:iron_block" } else { "minecraft:gold_block" };
+            ctx.world().set_block(above, State::of(next).expect("vanilla"));
+            ctx.sleep_for(3);
+        })
+        .register();
+    // Asks for a number it doesn't have.
+    let _ = reg.block("broken").copy_of("minecraft:stone").drops(Loot::nothing()).slot("in").on_block_tick(|ctx| {
+        ctx.set_data("nothing", 1);
+    }).register();
+
     // Game events (step 7b). Glowstone and oak signs can't be broken (a kept sign keeps its text); a broken sea lantern leaves extra glowstone dust (an
     // after event changing the world); placing one is noted; joining gives a loaf of bread (it must stay in the
     // inventory); leaving leaves a little dust where the player stood.

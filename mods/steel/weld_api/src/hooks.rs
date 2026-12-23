@@ -623,6 +623,7 @@ pub(crate) struct WasmHooks {
     pub neighbor_changed: Option<u32>,
     pub scheduled_tick: Option<u32>,
     pub random_tick: Option<u32>,
+    pub block_tick: Option<u32>,
 }
 
 impl HookSet {
@@ -639,6 +640,7 @@ impl HookSet {
         set(&mut self.neighbor_changed, w.neighbor_changed);
         set(&mut self.scheduled_tick, w.scheduled_tick);
         set(&mut self.random_tick, w.random_tick);
+        set(&mut self.block_tick, w.block_tick);
     }
 }
 
@@ -1025,18 +1027,19 @@ pub(crate) fn run_random_ticks(world: &Arc<SteelWorld>) {
         let owner = first.owner;
         let (mine, rest): (Vec<_>, Vec<_>) = picked.into_iter().partition(|p| std::ptr::eq(p.owner.0, owner.0));
         picked = rest;
-        let ticks: Vec<_> = mine
-            .iter()
-            .filter_map(|p| {
-                let now = BlockHooks::still_there(p.state, world, p.pos)?;
-                Some((p.hook, TickContext { world, owner: owner.id(), pos: p.pos.into(), state: now, kept: None }))
-            })
-            .collect();
-        if ticks.is_empty() {
+        let there: Vec<_> = mine.iter().filter_map(|p| Some((p, BlockHooks::still_there(p.state, world, p.pos)?))).collect();
+        if there.is_empty() {
             continue;
         }
+        let stores = there.iter().filter_map(|(p, _)| super::kept::KeptStore::at(world, p.pos)).collect();
+        let batch = super::kept::Batch::lend(stores, false);
+        let ticks: Vec<_> = there
+            .into_iter()
+            .map(|(p, state)| (p.hook, TickContext { world, owner: owner.id(), pos: p.pos.into(), state, kept: None }, batch.copy(p.pos)))
+            .collect();
         let cap = super::writes::MAX_WRITES.saturating_mul(ticks.len());
         let done = owner.enter_writing_up_to("on_random_tick", Limits::from_settings(), cap, |live| super::package::call_random_ticks(live, &ticks));
+        batch.finish(done.is_some());
         if let Some(((), writes)) = done {
             writes.apply(owner);
         }
@@ -1078,6 +1081,11 @@ impl Drop for Inside {
 }
 
 impl ModRef {
+    /// Whether both are the same mod.
+    pub(crate) fn is(self, other: Self) -> bool {
+        std::ptr::eq(self.0, other.0)
+    }
+
     /// The handle for mod `id` (one per mod for the run).
     pub(crate) fn of(id: &'static str) -> Self {
         let mut mods = super::lock(MODS.get_or_init(Mutex::default));
@@ -1093,6 +1101,12 @@ impl ModRef {
     /// Keeps a WebAssembly mod's instance for its hooks (after its `register`).
     pub(crate) fn keep_instance(&self, live: super::package::Live) {
         self.0.lock.lock().wasm = Some(live);
+    }
+
+    /// Undoes a failure a test caused on purpose: the mod is shared by every test in the run.
+    #[cfg(test)]
+    pub(crate) fn switch_on_again(&self) {
+        self.0.off.store(false, Ordering::Release);
     }
 
     /// Whether the mod has a running WebAssembly instance.

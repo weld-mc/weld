@@ -21,7 +21,8 @@
 //!   no update tag. An unknown type number would disconnect them.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -86,12 +87,20 @@ impl KeptLayout {
         }
     }
 
+    fn find_slot(&self, name: &str) -> Result<usize, String> {
+        self.slots.iter().position(|s| s.name == name).ok_or_else(|| format!("{} has no slot \"{name}\"", self.what))
+    }
+
+    fn find_number(&self, name: &str) -> Result<usize, String> {
+        self.numbers.iter().position(|n| n.name == name).ok_or_else(|| format!("{} has no {} \"{name}\"", self.what, self.number))
+    }
+
     fn slot(&self, name: &str) -> usize {
-        self.slots.iter().position(|s| s.name == name).unwrap_or_else(|| panic!("{} has no slot \"{name}\"", self.what))
+        self.find_slot(name).unwrap_or_else(|e| panic!("{e}"))
     }
 
     fn number(&self, name: &str) -> usize {
-        self.numbers.iter().position(|n| n.name == name).unwrap_or_else(|| panic!("{} has no {} \"{name}\"", self.what, self.number))
+        self.find_number(name).unwrap_or_else(|e| panic!("{e}"))
     }
 }
 
@@ -342,6 +351,11 @@ impl Drop for Viewer {
 }
 
 impl KeptStore {
+    #[cfg(test)]
+    pub(crate) fn items(&self) -> &SyncMutex<KeptContainer> {
+        &self.items
+    }
+
     /// Its `on_block_tick` runs again from the next tick on.
     pub(crate) fn wake(&self) {
         self.wakes.fetch_add(1, Ordering::SeqCst);
@@ -552,7 +566,8 @@ pub struct Kept {
     /// The block, for a block's; `None` for a screen's own container.
     store: Option<Arc<KeptStore>>,
     storage: ContainerId,
-    guard: RefCell<ContainerLockGuard>,
+    /// Shared in a `Batch`.
+    guard: Rc<RefCell<ContainerLockGuard>>,
     /// Written back when the hook is done.
     numbers: Vec<Cell<i32>>,
     /// What comparators read, as the numbers (below 0: how full it is).
@@ -569,13 +584,17 @@ pub struct Kept {
 impl Kept {
     /// Over containers already locked; `None` when the block has gone meanwhile.
     pub(crate) fn new(layout: Arc<KeptLayout>, store: Option<Arc<KeptStore>>, storage: ContainerId, guard: ContainerLockGuard, numbers: &[i32]) -> Option<Self> {
+        Self::over(layout, store, storage, Rc::new(RefCell::new(guard)), numbers)
+    }
+
+    fn over(layout: Arc<KeptLayout>, store: Option<Arc<KeptStore>>, storage: ContainerId, guard: Rc<RefCell<ContainerLockGuard>>, numbers: &[i32]) -> Option<Self> {
         if store.as_ref().is_some_and(|s| s.is_gone()) {
             return None;
         }
         let numbers = numbers.iter().map(|&n| Cell::new(n)).collect();
         let signal = Cell::new(store.as_ref().map_or(-1, |s| s.signal.load(Ordering::Relaxed)));
         let wakes = store.as_ref().map_or(0, |s| s.wakes.load(Ordering::SeqCst));
-        let (guard, changed, sleep) = (RefCell::new(guard), Cell::new(false), Cell::new(None));
+        let (changed, sleep) = (Cell::new(false), Cell::new(None));
         Some(Self { layout, store, storage, guard, numbers, signal, changed, sleep, wakes, working: false })
     }
 
@@ -601,11 +620,19 @@ impl Kept {
     /// The hook is done (or failed: its slot changes stay, each is whole): writes the numbers, lets go of the locks,
     /// then tells the block. Returns the numbers.
     pub(crate) fn finish(self) -> Vec<i32> {
-        let numbers: Vec<i32> = self.numbers.iter().map(Cell::get).collect();
-        let Some(store) = self.store.clone() else { return numbers };
+        let numbers = self.numbers.iter().map(Cell::get).collect();
+        if let Some(news) = self.settle() {
+            news.tell();
+        }
+        numbers
+    }
+
+    /// `finish` up to letting go of the locks (in a `Batch`, the last one does).
+    fn settle(self) -> Option<News> {
+        let store = self.store.clone()?;
         let mut moved = false;
-        for (kept, &now) in store.numbers.iter().zip(&numbers) {
-            moved |= kept.swap(now, Ordering::Relaxed) != now;
+        for (kept, now) in store.numbers.iter().zip(&self.numbers) {
+            moved |= kept.swap(now.get(), Ordering::Relaxed) != now.get();
         }
         let signalled = store.signal.swap(self.signal.get(), Ordering::Relaxed) != self.signal.get();
         let changed = self.changed.get() || signalled;
@@ -618,15 +645,7 @@ impl Kept {
         } else if !self.working && (changed || moved) {
             store.wake();
         }
-        drop(self.guard);
-        if changed {
-            // Unsaved, and comparators read it again.
-            store.base.set_changed();
-        } else if moved && let Some(world) = store.level.upgrade() {
-            // Only unsaved: a working machine changes a number every tick.
-            world.mark_chunk_dirty(ChunkPos::from_block_pos(store.pos));
-        }
-        numbers
+        Some(News { store, changed, moved })
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut dyn Container) -> R) -> R {
@@ -700,25 +719,16 @@ impl Kept {
     /// `from` has fewer than `n` or `to` has no room for `m`. The one call a machine needs per product.
     pub fn convert(&self, from: &str, n: i32, to: &str, item: &str, m: i32) -> bool {
         let (a, b) = (self.layout.slot(from), self.layout.slot(to));
-        if n < 0 || m < 0 {
-            return false;
-        }
         let done = self.with(|c| {
-            let mut source = c.get_item(a).clone();
-            if source.count() < n {
-                return Ok(false);
-            }
-            source.split(n);
-            // The same slot twice: the product goes on what's left.
-            let mut target = if a == b { source.clone() } else { c.get_item(b).clone() };
-            if insert_into(&mut target, item, m)? > 0 {
-                return Ok(false);
-            }
-            if a != b {
+            let (mut source, mut target) = (c.get_item(a).clone(), c.get_item(b).clone());
+            let done = convert_between(&mut source, (a != b).then_some(&mut target), n, item, m)?;
+            if done {
                 c.set_item(a, source);
+                if a != b {
+                    c.set_item(b, target);
+                }
             }
-            c.set_item(b, target);
-            Ok::<bool, String>(true)
+            Ok::<bool, String>(done)
         });
         let done = done.unwrap_or_else(|e| panic!("{e}"));
         self.changed.set(self.changed.get() || (done && n + m > 0));
@@ -734,7 +744,7 @@ impl Kept {
     /// As `sleep`, but the next `on_block_tick` comes in `ticks` ticks at the latest: `sleep_for(20)` works once a
     /// second.
     pub fn sleep_for(&self, ticks: i32) {
-        self.sleep.set(u32::try_from(ticks).ok().filter(|&t| t > 0));
+        self.sleep.set(nap(ticks));
     }
 
     /// How many players have its screen open now.
@@ -745,19 +755,27 @@ impl Kept {
 
     /// What comparators read from now on, 0 to 15; `None`: how full it is, as a chest (that's also the default).
     pub fn set_signal(&self, signal: Option<i32>) {
-        self.signal.set(signal.map_or(-1, |s| s.clamp(0, 15)));
+        self.signal.set(kept_signal(signal));
     }
 
-    /// The slots and numbers, for a WebAssembly hook to work on (`write_back` after).
-    pub(crate) fn snapshot(&self) -> (Vec<ItemStack>, Vec<i32>) {
-        (self.with(|c| c.items().to_vec()), self.numbers.iter().map(Cell::get).collect())
+    /// A copy for a WebAssembly hook to work on (`put_back` after).
+    pub(crate) fn copy(&self) -> SharedCopy {
+        Arc::new(SyncMutex::new(KeptCopy {
+            layout: Arc::clone(&self.layout),
+            slots: self.with(|c| c.items().to_vec()),
+            numbers: self.numbers.iter().map(Cell::get).collect(),
+            signal: self.signal.get(),
+            sleep: None,
+            viewers: self.viewers(),
+        }))
     }
 
-    /// Puts back what a WebAssembly hook changed in its `snapshot`.
-    pub(crate) fn write_back(&self, slots: Vec<ItemStack>, numbers: &[i32]) {
+    /// Puts back what a WebAssembly hook changed in its `copy`.
+    pub(crate) fn put_back(&self, copy: &SharedCopy) {
+        let mut copy = copy.lock();
         let changed = self.with(|c| {
             let mut changed = false;
-            for (i, s) in slots.into_iter().enumerate() {
+            for (i, s) in std::mem::take(&mut copy.slots).into_iter().enumerate() {
                 let old = c.get_item(i);
                 if !same_stack(old, &s) {
                     c.set_item(i, s);
@@ -767,10 +785,174 @@ impl Kept {
             changed
         });
         self.changed.set(self.changed.get() || changed);
-        for (cell, &n) in self.numbers.iter().zip(numbers) {
+        for (cell, &n) in self.numbers.iter().zip(&copy.numbers) {
             cell.set(n);
         }
+        self.signal.set(copy.signal);
+        self.sleep.set(copy.sleep);
     }
+}
+
+/// What a lent block's owner still has to hear once every lock is let go.
+struct News {
+    store: Arc<KeptStore>,
+    changed: bool,
+    moved: bool,
+}
+
+impl News {
+    fn tell(self) {
+        if self.changed {
+            // Unsaved, and comparators read it again.
+            self.store.base.set_changed();
+        } else if self.moved && let Some(world) = self.store.level.upgrade() {
+            // Only unsaved: a working machine changes a number every tick.
+            world.mark_chunk_dirty(ChunkPos::from_block_pos(self.store.pos));
+        }
+    }
+}
+
+/// Takes `n` from `source` and makes `m` of `item` in `target` (none: in `source` again), both or neither.
+fn convert_between(source: &mut ItemStack, target: Option<&mut ItemStack>, n: i32, item: &str, m: i32) -> Result<bool, String> {
+    if n < 0 || m < 0 || source.count() < n {
+        return Ok(false);
+    }
+    let mut left = source.clone();
+    left.split(n);
+    let Some(target) = target else {
+        if insert_into(&mut left, item, m)? > 0 {
+            return Ok(false);
+        }
+        *source = left;
+        return Ok(true);
+    };
+    let mut made = target.clone();
+    if insert_into(&mut made, item, m)? > 0 {
+        return Ok(false);
+    }
+    (*source, *target) = (left, made);
+    Ok(true)
+}
+
+/// What a WebAssembly hook works on: a copy of the slots and numbers, put back when the hook returns without failing.
+/// `Kept`'s calls, with a wrong name as an `Err`.
+pub(crate) struct KeptCopy {
+    layout: Arc<KeptLayout>,
+    slots: Vec<ItemStack>,
+    numbers: Vec<i32>,
+    signal: i32,
+    sleep: Option<u32>,
+    viewers: i32,
+}
+
+/// Shared between the call and the handles the package holds to it.
+pub(crate) type SharedCopy = Arc<SyncMutex<KeptCopy>>;
+
+impl KeptCopy {
+    pub(crate) fn item(&self, slot: &str) -> Result<ItemStack, String> {
+        Ok(self.slots[self.layout.find_slot(slot)?].clone())
+    }
+    pub(crate) fn count(&self, slot: &str) -> Result<i32, String> {
+        Ok(self.slots[self.layout.find_slot(slot)?].count())
+    }
+    pub(crate) fn remove(&mut self, slot: &str, n: i32) -> Result<i32, String> {
+        let i = self.layout.find_slot(slot)?;
+        Ok(self.slots[i].split(n.max(0)).count())
+    }
+    pub(crate) fn insert(&mut self, slot: &str, item: &str, n: i32) -> Result<i32, String> {
+        let i = self.layout.find_slot(slot)?;
+        insert_into(&mut self.slots[i], item, n)
+    }
+    pub(crate) fn move_items(&mut self, from: &str, to: &str, n: i32) -> Result<bool, String> {
+        let (a, b) = (self.layout.find_slot(from)?, self.layout.find_slot(to)?);
+        let Ok([source, target]) = self.slots.get_disjoint_mut([a, b]) else { return Ok(n == 0) };
+        Ok(if n <= 0 { n == 0 } else { move_between(source, target, n) })
+    }
+    pub(crate) fn convert(&mut self, from: &str, n: i32, to: &str, item: &str, m: i32) -> Result<bool, String> {
+        let (a, b) = (self.layout.find_slot(from)?, self.layout.find_slot(to)?);
+        match self.slots.get_disjoint_mut([a, b]) {
+            Ok([source, target]) => convert_between(source, Some(target), n, item, m),
+            Err(_) => convert_between(&mut self.slots[a], None, n, item, m),
+        }
+    }
+    pub(crate) fn data(&self, name: &str) -> Result<i32, String> {
+        Ok(self.numbers[self.layout.find_number(name)?])
+    }
+    pub(crate) fn set_data(&mut self, name: &str, value: i32) -> Result<(), String> {
+        let i = self.layout.find_number(name)?;
+        self.numbers[i] = value.clamp(0, self.layout.numbers[i].max);
+        Ok(())
+    }
+    pub(crate) fn sleep(&mut self) {
+        self.sleep = Some(ASLEEP);
+    }
+    pub(crate) fn sleep_for(&mut self, ticks: i32) {
+        self.sleep = nap(ticks);
+    }
+    pub(crate) const fn viewers(&self) -> i32 {
+        self.viewers
+    }
+    pub(crate) fn set_signal(&mut self, signal: Option<i32>) {
+        self.signal = kept_signal(signal);
+    }
+}
+
+/// What several blocks keep, locked together for one call into a package (SteelMC's own order, so no two calls wait for
+/// each other). A block listed twice is lent once: both of its hooks work on the same copy.
+pub(crate) struct Batch {
+    kept: Vec<Kept>,
+    copies: HashMap<BlockPos, SharedCopy>,
+}
+
+impl Batch {
+    /// `working`: for the blocks' own `on_block_tick`.
+    pub(crate) fn lend(stores: Vec<Arc<KeptStore>>, working: bool) -> Self {
+        let mut batch = Self { kept: Vec::with_capacity(stores.len()), copies: HashMap::new() };
+        if stores.is_empty() || super::hooks::inside_mod() {
+            return batch;
+        }
+        let containers: Vec<ContainerRef> = stores.iter().map(|s| s.container.clone()).collect();
+        let guard = Rc::new(RefCell::new(ContainerLockGuard::lock_storage(&containers)));
+        for store in stores {
+            let pos = store.pos;
+            if batch.copies.contains_key(&pos) {
+                continue;
+            }
+            let (numbers, storage) = (store.numbers(), store.container.container_id());
+            let Some(mut kept) = Kept::over(Arc::clone(&store.layout), Some(store), storage, Rc::clone(&guard), &numbers) else { continue };
+            kept.working = working;
+            batch.copies.insert(pos, kept.copy());
+            batch.kept.push(kept);
+        }
+        batch
+    }
+
+    /// The copy for the block at `pos`; none when it's gone.
+    pub(crate) fn copy(&self, pos: BlockPos) -> Option<SharedCopy> {
+        self.copies.get(&pos).cloned()
+    }
+
+    /// The call is done: puts the copies back (`ran`; a failed call changes nothing), lets go of every lock, then tells
+    /// the blocks.
+    pub(crate) fn finish(self, ran: bool) {
+        let Self { kept, copies } = self;
+        let mut news = Vec::with_capacity(kept.len());
+        for kept in kept {
+            if ran && let Some(copy) = kept.store.as_ref().and_then(|s| copies.get(&s.pos)) {
+                kept.put_back(copy);
+            }
+            news.extend(kept.settle());
+        }
+        news.into_iter().for_each(News::tell);
+    }
+}
+
+fn nap(ticks: i32) -> Option<u32> {
+    u32::try_from(ticks).ok().filter(|&t| t > 0)
+}
+
+fn kept_signal(signal: Option<i32>) -> i32 {
+    signal.map_or(-1, |s| s.clamp(0, 15))
 }
 
 // ---- Working ----
@@ -825,15 +1007,26 @@ pub(crate) fn ticker(state: BlockStateId, entity_type: BlockEntityTypeRef) -> Op
 }
 
 thread_local! {
-    /// The block whose tick's world changes are being applied: those don't wake it, or a block that changes the one
-    /// beside it could never sleep.
-    static WORKING: Cell<Option<BlockPos>> = const { Cell::new(None) };
+    /// The packages' block ticks of this world tick, in order (a world ticks on its own thread).
+    static TICKED: RefCell<Vec<Ticked>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A package's block that works this tick, waiting for `flush_block_ticks`.
+struct Ticked {
+    owner: ModRef,
+    hook: u32,
+    store: Arc<KeptStore>,
 }
 
 /// One block's tick, from SteelMC's list.
 fn tick(world: &Arc<World>, pos: BlockPos, state: BlockStateId, entity: &dyn BlockEntity) {
     let Some(entity) = entity.downcast_ref::<WeldBlockEntity>() else { return };
-    let (Some(hook), owner) = (&entity.kept.tick, entity.kept.owner) else { return };
+    if let Some(hook) = &entity.kept.tick {
+        work(world, pos, state, entity, entity.kept.owner, hook);
+    }
+}
+
+fn work(world: &Arc<World>, pos: BlockPos, state: BlockStateId, entity: &WeldBlockEntity, owner: ModRef, hook: &Hook<BlockTickHook>) {
     if owner.is_off() || !entity.store.due() {
         return;
     }
@@ -843,24 +1036,70 @@ fn tick(world: &Arc<World>, pos: BlockPos, state: BlockStateId, entity: &dyn Blo
             kept.working = true;
             let ctx = BlockContext { world, owner: owner.id(), pos: pos.into(), state: State { state }, kept };
             let done = owner.enter_writing("on_block_tick", Limits::from_settings(), |_| {
+                super::writes::queueing_for(pos);
                 f(&ctx);
                 Ok(())
             });
             ctx.kept.finish();
             if let Some(((), writes)) = done {
-                WORKING.set(Some(pos));
                 writes.apply(owner);
-                WORKING.set(None);
             }
         }
-        // Packages get `on_block_tick` with 9f-3; none can ask for it yet.
-        Hook::Wasm(_) => {}
+        Hook::Wasm(n) => TICKED.with_borrow_mut(|t| t.push(Ticked { owner, hook: *n, store: Arc::clone(&entity.store) })),
+    }
+}
+
+/// One tick of the block at `pos`, as its own mod's or with a package's hook in its place, for the tests of both forms.
+#[cfg(test)]
+pub(crate) fn work_as(world: &Arc<World>, pos: BlockPos, package: Option<(ModRef, u32)>) {
+    let entity = world.get_block_entity(pos).expect("a block entity");
+    let state = world.get_block_state(pos);
+    match package {
+        Some((owner, hook)) => work(world, pos, state, entity.downcast_ref().expect("a kept block"), owner, &Hook::Wasm(hook)),
+        None => tick(world, pos, state, &*entity),
+    }
+}
+
+/// Hook (`after` the world's block entity ticks): the packages' blocks work, one call per mod with its list, mods in the
+/// order of their first block (as `hooks::flush_random_ticks`).
+pub fn flush_block_ticks(world: &Arc<World>, _ticked: &mut ()) {
+    run_block_ticks(world);
+}
+
+/// `flush_block_ticks`' work (also for tests, which run the tickers alone).
+pub(crate) fn run_block_ticks(world: &Arc<World>) {
+    let mut ticked = TICKED.with_borrow_mut(std::mem::take);
+    while let Some(first) = ticked.first() {
+        let owner = first.owner;
+        let (mine, rest): (Vec<_>, Vec<_>) = ticked.into_iter().partition(|t| t.owner.is(owner));
+        ticked = rest;
+        // A block removed since is left out here (`Kept::over`).
+        let batch = Batch::lend(mine.iter().map(|t| Arc::clone(&t.store)).collect(), true);
+        let ticks: Vec<_> = mine
+            .iter()
+            .filter_map(|t| {
+                let pos = Pos::from(t.store.pos);
+                Some((t.hook, pos, State::at(world, pos), batch.copy(t.store.pos)?))
+            })
+            .collect();
+        let done = if ticks.is_empty() {
+            None
+        } else {
+            let cap = super::writes::MAX_WRITES.saturating_mul(ticks.len());
+            owner.enter_writing_up_to("on_block_tick", Limits::from_settings(), cap, |live| {
+                super::package::call_block_ticks(live, world, owner.id(), ticks)
+            })
+        };
+        batch.finish(done.is_some());
+        if let Some(((), writes)) = done {
+            writes.apply(owner);
+        }
     }
 }
 
 /// The block at `pos` was used, or a neighbour of it changed: a sleeping one works again.
 pub(crate) fn wake(world: &Arc<World>, pos: BlockPos) {
-    if WORKING.get() != Some(pos)
+    if super::writes::applying_for() != Some(pos)
         && let Some(store) = KeptStore::at(world, pos)
     {
         store.wake();

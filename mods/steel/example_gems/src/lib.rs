@@ -75,7 +75,7 @@ pub fn register(reg: &mut Registrar) {
 
     // The Ruby Polisher (steps 8c and 9f): a screen described by data, drawn by Weld Client, whose slots and arrow the
     // block keeps: rubies stay in it when the screen closes and across restarts, and drop when it's broken. Shift-clicks
-    // go where vanilla's furnace sends them. The polishing itself comes back with 9f-2, as the block's own work.
+    // go where vanilla's furnace sends them. The polishing is the block's own work, so it goes on with the screen closed.
     reg.item("polished_ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").stack_size(16).fire_resistant().register();
     // Step 9c-2's block data: each polisher counts the rubies it polished; breaking it loses the count.
     let polished = reg.block_data::<u32>("polished");
@@ -95,7 +95,7 @@ pub fn register(reg: &mut Registrar) {
         .button("polish", 52, 58, 72, 20)
         .label("Polish")
         .on_button(|ctx, button| {
-            if button == "polish" && ctx.data("progress") == 0 && ctx.count("input") > 0 && output_has_room(ctx) {
+            if button == "polish" && ctx.data("progress") == 0 && ctx.count("input") > 0 {
                 ctx.set_data("progress", 1);
             }
         })
@@ -115,6 +115,19 @@ pub fn register(reg: &mut Registrar) {
                 ctx.tell_player(&format!("This polisher has polished {n} rubies."));
             }
             Used::Pass // the screen it keeps opens by itself
+        })
+        // Its work, whether or not anyone looks: the button starts a ruby, and it's polished when the bar is full.
+        .on_block_tick(move |ctx| match ctx.data("progress") {
+            0 => ctx.sleep(), // nothing to do until something changes
+            _ if ctx.count("input") == 0 => ctx.set_data("progress", 0), // the ruby was taken out
+            n if n < polish_ticks => ctx.set_data("progress", n + 1),
+            _ => {
+                // With a full output it waits here, the bar full.
+                if ctx.convert("input", 1, "output", "example_gems:polished_ruby", 1) {
+                    ctx.set_data("progress", 0);
+                    polished.update(&ctx.world(), ctx.pos(), |n| *n.get_or_insert(0) += 1);
+                }
+            }
         })
         .register();
     reg.block_item(station);
@@ -274,12 +287,6 @@ fn sense(ctx: &KeyContext<'_>, r: i32) -> (u32, Option<f32>) {
         }
     }
     (found, nearest)
-}
-
-/// Whether one more polished ruby fits in the output (they stack to 16).
-fn output_has_room(ctx: &MenuContext<'_>) -> bool {
-    let out = ctx.item("output");
-    out.is_empty() || (out.is("example_gems:polished_ruby") && out.count() < 16)
 }
 
 weld_mod::export!(register);

@@ -117,6 +117,15 @@ target = "FullChunkRef::promote_pending_block_entities"
 at = "head"
 hook = "make_missing_entities"
 
+# Packages' `on_block_tick`s run once a world tick, one call per mod, right after the block entities' own ticks.
+[[inject]]
+file = "steel-core/src/world/mod.rs"
+target = "World::tick_game"
+at = "after"
+call = "tick"
+count = 1
+hook = "flush_block_ticks"
+
 # World writes from hooks (src/writes.rs, design events.md part A): a write applied inside a `set_block` (from a
 # `placed` hook) carries that call's remaining update limit on, so nesting through mods counts against vanilla's
 # own limit. Both set paths: the plain one and the compare-and-set one.

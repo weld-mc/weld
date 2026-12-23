@@ -119,6 +119,42 @@ interface hooks {
     /// they're in; none when nothing sets it (the mod's default holds). An undeclared one is refused.
     player-allowed: func(player-id: string, name: string) -> option<bool>;
 
+    /// The slots and numbers a block keeps (0.1.18), by name, for one hook call: changes are put back when the hook
+    /// returns, none of them when it fails. A name the block doesn't have fails the hook.
+    resource kept {
+        item: func(slot: string) -> held-item;
+        count: func(slot: string) -> s32;
+        /// Removes up to `n`; returns how many went.
+        remove: func(slot: string, n: s32) -> s32;
+        /// Puts up to `n` of `item` in; returns how many didn't fit.
+        insert: func(slot: string, item: string, n: s32) -> s32;
+        /// Moves `n`, all or nothing.
+        move-items: func(%from: string, to: string, n: s32) -> bool;
+        /// Turns `n` of one slot into `m` of `item` in another, both or neither.
+        convert: func(%from: string, n: s32, to: string, item: string, m: s32) -> bool;
+        data: func(name: string) -> s32;
+        /// Kept within 0 and the number's max.
+        set-data: func(name: string, value: s32);
+        /// No more `on-block-tick` until something else changes a slot or number, the block is used, a neighbour changes,
+        /// a screen of it opens or closes, or its chunk loads again.
+        sleep: func();
+        /// The same, for `ticks` ticks at the most.
+        sleep-for: func(ticks: s32);
+        /// How many players have its screen open.
+        viewers: func() -> s32;
+        /// What comparators read from now on, 0 to 15; none: how full it is.
+        set-signal: func(signal: option<s32>);
+    }
+
+    /// What `on-block-tick` gets (0.1.18): one of the mod's blocks, working.
+    resource block-context {
+        pos: func() -> pos;
+        state: func() -> block-state;
+        block-at: func(pos: pos) -> block-state;
+        %world: func() -> %world;
+        kept: func() -> kept;
+    }
+
     /// What `on-used` gets: a player right-clicked one of the mod's blocks (once per hand).
     resource use-context {
         player-name: func() -> string;
@@ -144,6 +180,8 @@ interface hooks {
         send-to-client: func(channel: string, data: list<u8>);
         /// Whether the mod's client code runs in this player's game (0.1.12).
         has-client-code: func() -> bool;
+        /// What the block keeps (0.1.18); none for a block that keeps nothing.
+        kept: func() -> option<kept>;
     }
 
     /// A HUD element's new value (0.1.10): hidden, a bar's fill (0 to 1), a text, or an icon shown. The
@@ -202,6 +240,8 @@ interface hooks {
         insert: func(slot: string, item: string, n: s32) -> s32;
         /// Moves `n`, all or nothing.
         move-items: func(%from: string, to: string, n: s32) -> bool;
+        /// Turns `n` of one slot into `m` of `item` in another, both or neither (0.1.18).
+        convert: func(%from: string, n: s32, to: string, item: string, m: s32) -> bool;
         data: func(name: string) -> s32;
         /// Kept within 0 and the bar's max.
         set-data: func(name: string, value: s32);
@@ -232,6 +272,8 @@ interface hooks {
         from-block: func() -> string;
         block-at: func(pos: pos) -> block-state;
         %world: func() -> %world;
+        /// What the block keeps (0.1.18); none for a block that keeps nothing.
+        kept: func() -> option<kept>;
     }
 
     /// What `on-scheduled-tick` and `on-random-tick` get (0.1.2).
@@ -240,6 +282,8 @@ interface hooks {
         state: func() -> block-state;
         block-at: func(pos: pos) -> block-state;
         %world: func() -> %world;
+        /// What the block keeps (0.1.18); none for a block that keeps nothing.
+        kept: func() -> option<kept>;
     }
 
     /// A before event's answer (0.1.3): `cancel` stops it, and later mods aren't asked.
@@ -584,6 +628,15 @@ interface registrar {
         on-random-tick: func(hook: u32);
         /// Keeps a screen's slots and bars in the block (0.1.18), by the screen's number.
         keeps: func(menu: u32);
+        /// A slot no screen shows (0.1.18). `accepts`, `accepts-tag` and `take-only` apply to the last one.
+        slot: func(name: string);
+        accepts: func(item: string);
+        accepts-tag: func(tag: string);
+        take-only: func();
+        /// A number the block keeps, 0 to `max` (0.1.18).
+        number: func(name: string, max: s32);
+        /// The block's own work, every tick while it's awake (0.1.18), run through `call-block-ticks`.
+        on-block-tick: func(hook: u32);
         /// The light it gives in every state (0.1.7), and in states where a property has a value.
         light: func(level: u8);
         light-when: func(property: string, value: string, level: u8);
@@ -781,7 +834,7 @@ world weld-mod {
     import registrar;
     import log;
     import hooks;
-    use hooks.{use-context, drops-context, placed-context, neighbor-context, tick-context, used, drops};
+    use hooks.{use-context, drops-context, placed-context, neighbor-context, tick-context, block-context, used, drops};
     use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event, menu-context, key-context, message-context};
     use hooks.{damage-event, hurt-event, server-event, use-event, use-verdict, chat-event, player-event};
     use hooks.{command-event, suggest-context};
@@ -802,6 +855,8 @@ world weld-mod {
     /// hook number and its context, in the order the ticks were picked. Without it, `call-tick` runs each. The
     /// contexts are owned (wit-bindgen can't take borrows inside a list): dropping one gives it back.
     export call-random-ticks: func(ticks: list<tuple<u32, tick-context>>);
+    /// A world tick's `on-block-tick`s of this mod's blocks, in one call (0.1.18), as `call-random-ticks`.
+    export call-block-ticks: func(ticks: list<tuple<u32, block-context>>);
     /// The game events' handlers (0.1.3), by number.
     export call-block-break: func(hook: u32, ev: borrow<break-event>) -> verdict;
     export call-block-broken: func(hook: u32, ev: borrow<broken-event>);

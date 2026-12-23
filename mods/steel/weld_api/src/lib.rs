@@ -96,7 +96,7 @@ pub use hooks::{next_tick, player_joined};
 /// The drops' hooks (see `loot`).
 pub use loot::{destroy_block_ended, drop_block_loot, requires_correct_tool, tool_judged, unless_wrong_tool};
 pub use hooks::{flush_random_ticks, no_container_inside_a_mod, no_inventory_inside_a_mod};
-pub use kept::{block_entity_factory, hide_from_clients, make_missing_entities};
+pub use kept::{block_entity_factory, hide_from_clients, flush_block_ticks, make_missing_entities};
 pub use changes::{changed_defaults, wrap_changed_behavior};
 pub use loot_event::loot_generated;
 pub use menus::{forget_player, mark_with_client, menu_removed};

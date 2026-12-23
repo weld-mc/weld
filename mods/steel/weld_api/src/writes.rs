@@ -45,6 +45,8 @@ pub(crate) enum Change {
 pub(crate) struct Write {
     world: Arc<World>,
     change: Change,
+    /// The block whose `on_block_tick` asked for it.
+    by: Option<BlockPos>,
 }
 
 /// The changes one call queued, in order.
@@ -60,6 +62,10 @@ thread_local! {
     /// SteelMC's remaining update limit for each `set_block` running on this thread, innermost last. Empty
     /// outside any: a tick, a join, an event after the action.
     static LIMITS: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+    /// The block whose `on_block_tick` is queueing now (a package's ticks run many in one call), and the one whose
+    /// change is being applied.
+    static QUEUEING_FOR: Cell<Option<BlockPos>> = const { Cell::new(None) };
+    static APPLYING_FOR: Cell<Option<BlockPos>> = const { Cell::new(None) };
     /// The mods whose writes are being applied on this thread, outermost first.
     static APPLYING: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
 }
@@ -72,7 +78,7 @@ pub(crate) fn queue(world: &Arc<World>, change: Change) {
             if q.len() >= CAP.with(Cell::get) {
                 OVERFLOW.with(|o| o.set(true));
             } else {
-                q.push(Write { world: Arc::clone(world), change });
+                q.push(Write { world: Arc::clone(world), change, by: QUEUEING_FOR.get() });
             }
         }
     });
@@ -94,6 +100,17 @@ pub(crate) fn pending_data(slot: &super::saved::Slot, key: &str) -> Option<Optio
     })
 }
 
+/// From here on, changes the running call queues are from the tick of the block at `pos`.
+pub(crate) fn queueing_for(pos: BlockPos) {
+    QUEUEING_FOR.set(Some(pos));
+}
+
+/// The block whose tick asked for the change being applied on this thread. That change doesn't wake it, or a block that
+/// changes the one beside it could never sleep.
+pub(crate) fn applying_for() -> Option<BlockPos> {
+    APPLYING_FOR.get()
+}
+
 /// Opens the queue for a call (`hooks::ModRef::enter_writing`) that may queue up to `cap` changes.
 pub(crate) fn open(cap: usize) {
     QUEUE.with_borrow_mut(|q| *q = Some(Vec::new()));
@@ -103,6 +120,7 @@ pub(crate) fn open(cap: usize) {
 
 /// Closes the queue after a call: its changes, or why the call failed.
 pub(crate) fn close() -> Result<Writes, String> {
+    QUEUEING_FOR.set(None);
     let list = QUEUE.with_borrow_mut(Option::take).unwrap_or_default();
     if OVERFLOW.with(|o| o.replace(false)) {
         return Err(format!("it queued more than {} world changes in one call", CAP.with(Cell::get)));
@@ -135,6 +153,8 @@ impl Writes {
             if owner.is_off() {
                 return;
             }
+            // A nested change is another hook's, which may well concern the block.
+            let outer = APPLYING_FOR.replace(w.by);
             match w.change {
                 Change::Block { pos, state } => {
                     w.world.set_block_with_limit(pos, state, UpdateFlags::UPDATE_ALL, limit - 1);
@@ -147,6 +167,7 @@ impl Writes {
                 }
                 Change::Data { slot, key, value } => super::saved::apply(Some(&w.world), slot, key, value),
             }
+            APPLYING_FOR.set(outer);
         }
     }
 }

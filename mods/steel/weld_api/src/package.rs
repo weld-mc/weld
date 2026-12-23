@@ -43,6 +43,8 @@ wasmtime::component::bindgen!({
         "weld:api/hooks.placed-context": PlacedCall,
         "weld:api/hooks.neighbor-context": NeighborCall,
         "weld:api/hooks.tick-context": TickCall,
+        "weld:api/hooks.block-context": BlockCall,
+        "weld:api/hooks.kept": KeptCall,
         "weld:api/hooks.break-event": BreakCall,
         "weld:api/hooks.broken-event": BrokenCall,
         "weld:api/hooks.placed-event": PlacedEventCall,
@@ -65,6 +67,7 @@ wasmtime::component::bindgen!({
 });
 
 pub use super::hooks::{Held, State as BlockView};
+use super::kept::SharedCopy;
 
 use weld::api::log::Level;
 
@@ -545,8 +548,19 @@ pub struct BlockSpec {
     mined: Option<(super::loot::Tool, super::loot::Tier)>,
     vanilla: bool,
     hooks: super::hooks::WasmHooks,
-    /// The screens it keeps (0.1.18), by number.
-    keeps: Vec<u32>,
+    /// What it keeps (0.1.18), in the order the package said it.
+    keeps: Vec<KeepsCall>,
+}
+
+/// One `keeps`, `slot` (or rule of one) or `number` call.
+#[derive(Debug, Clone)]
+enum KeepsCall {
+    Menu(u32),
+    Slot(String),
+    Accepts(String),
+    AcceptsTag(String),
+    TakeOnly,
+    Number(String, i32),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -738,7 +752,37 @@ impl weld::api::registrar::HostBlockBuilder for State {
     }
     fn keeps(&mut self, r: Resource<BlockSpec>, menu: u32) {
         if let Some(s) = self.block_spec(&r) {
-            s.keeps.push(menu);
+            s.keeps.push(KeepsCall::Menu(menu));
+        }
+    }
+    fn slot(&mut self, r: Resource<BlockSpec>, name: String) {
+        if let Some(s) = self.block_spec(&r) {
+            s.keeps.push(KeepsCall::Slot(name));
+        }
+    }
+    fn accepts(&mut self, r: Resource<BlockSpec>, item: String) {
+        if let Some(s) = self.block_spec(&r) {
+            s.keeps.push(KeepsCall::Accepts(item));
+        }
+    }
+    fn accepts_tag(&mut self, r: Resource<BlockSpec>, tag: String) {
+        if let Some(s) = self.block_spec(&r) {
+            s.keeps.push(KeepsCall::AcceptsTag(tag));
+        }
+    }
+    fn take_only(&mut self, r: Resource<BlockSpec>) {
+        if let Some(s) = self.block_spec(&r) {
+            s.keeps.push(KeepsCall::TakeOnly);
+        }
+    }
+    fn number(&mut self, r: Resource<BlockSpec>, name: String, max: i32) {
+        if let Some(s) = self.block_spec(&r) {
+            s.keeps.push(KeepsCall::Number(name, max));
+        }
+    }
+    fn on_block_tick(&mut self, r: Resource<BlockSpec>, hook: u32) {
+        if let Some(s) = self.block_spec(&r) {
+            s.hooks.block_tick = Some(hook);
         }
     }
     fn requires_tool(&mut self, r: Resource<BlockSpec>, value: bool) {
@@ -1747,6 +1791,19 @@ pub struct UseCall {
     /// HUD changes for the player (0.1.10), applied after.
     hud: Vec<(super::hud::ModHud, super::hud::Change)>,
     client: ClientLink,
+    kept: Option<SharedCopy>,
+}
+
+/// A handle to the copy of what a block keeps (the `kept` resource): the call that lent it puts the copy back.
+pub struct KeptCall(SharedCopy);
+
+/// What a WebAssembly `on_block_tick` hook is handed.
+pub struct BlockCall {
+    world: Arc<crate::world::World>,
+    owner: &'static str,
+    pos: super::hooks::Pos,
+    state: BlockView,
+    kept: SharedCopy,
 }
 
 /// A hook's link to the mod's client part (0.1.12): whether it runs for the player, and the messages to send
@@ -1790,12 +1847,10 @@ pub struct MenuCall {
     world: Arc<crate::world::World>,
     owner: &'static str,
     block: Option<steel_registry::blocks::BlockRef>,
-    def: Arc<super::menus::MenuDef>,
     player_name: String,
     player_id: String,
     pos: Option<super::hooks::Pos>,
-    slots: Vec<steel_registry::item_stack::ItemStack>,
-    data: Vec<i32>,
+    kept: SharedCopy,
     messages: Vec<String>,
     hud: Vec<(super::hud::ModHud, super::hud::Change)>,
     client: ClientLink,
@@ -1891,6 +1946,7 @@ pub struct NeighborCall {
     pos: super::hooks::Pos,
     state: BlockView,
     from_block: String,
+    kept: Option<SharedCopy>,
 }
 
 /// What a WebAssembly tick hook is lent.
@@ -1899,6 +1955,7 @@ pub struct TickCall {
     owner: &'static str,
     pos: super::hooks::Pos,
     state: BlockView,
+    kept: Option<SharedCopy>,
 }
 
 /// What a WebAssembly `on_drops` hook is lent (the `drops-context` resource).
@@ -2099,6 +2156,10 @@ impl weld::api::hooks::HostNeighborContext for State {
     fn world(&mut self, r: Resource<NeighborCall>) -> Resource<WorldCall> {
         lend_world!(self, r)
     }
+    fn kept(&mut self, r: Resource<NeighborCall>) -> Option<Resource<KeptCall>> {
+        let kept = self.lent(&r)?.kept.clone()?;
+        Some(self.lend(KeptCall(kept)))
+    }
     fn drop(&mut self, _r: Resource<NeighborCall>) -> wasmtime::Result<()> {
         Ok(())
     }
@@ -2118,6 +2179,10 @@ impl weld::api::hooks::HostTickContext for State {
     }
     fn world(&mut self, r: Resource<TickCall>) -> Resource<WorldCall> {
         lend_world!(self, r)
+    }
+    fn kept(&mut self, r: Resource<TickCall>) -> Option<Resource<KeptCall>> {
+        let kept = self.lent(&r)?.kept.clone()?;
+        Some(self.lend(KeptCall(kept)))
     }
     /// Only owned contexts are dropped by the guest (a batch's, `call_random_ticks`); a lent one is taken back
     /// by `call_hook`.
@@ -2166,7 +2231,118 @@ impl weld::api::hooks::HostBlockState for State {
     }
 }
 
+impl weld::api::hooks::HostBlockContext for State {
+    fn pos(&mut self, r: Resource<BlockCall>) -> weld::api::hooks::Pos {
+        hook_wire::pos(self.lent(&r).map_or(super::hooks::Pos { x: 0, y: 0, z: 0 }, |c| c.pos))
+    }
+    fn state(&mut self, r: Resource<BlockCall>) -> Resource<BlockView> {
+        let state = self.lent(&r).map_or_else(BlockView::air, |c| c.state);
+        self.lend(state)
+    }
+    fn block_at(&mut self, r: Resource<BlockCall>, pos: weld::api::hooks::Pos) -> Resource<BlockView> {
+        let state = self.lent(&r).map_or_else(BlockView::air, |c| BlockView::at(&c.world, hook_wire::from_pos(pos)));
+        self.lend(state)
+    }
+    fn world(&mut self, r: Resource<BlockCall>) -> Resource<WorldCall> {
+        // The changes that follow are this block's: they don't wake it (`writes::applying_for`).
+        if let Some(c) = self.lent(&r) {
+            super::writes::queueing_for(c.pos.into());
+        }
+        lend_world!(self, r)
+    }
+    fn kept(&mut self, r: Resource<BlockCall>) -> Resource<KeptCall> {
+        let kept = self.lent(&r).map(|c| Arc::clone(&c.kept)).expect("a context the server lent");
+        self.lend(KeptCall(kept))
+    }
+    /// Owned by the guest, as a batch's `tick-context`.
+    fn drop(&mut self, r: Resource<BlockCall>) -> wasmtime::Result<()> {
+        self.table.delete(r)?;
+        Ok(())
+    }
+}
+
+impl State {
+    /// Runs `f` on a copy of what a block or screen keeps; a wrong name or item is noted, and fails the hook.
+    fn on_kept<R>(&mut self, kept: Option<SharedCopy>, otherwise: R, f: impl FnOnce(&mut super::kept::KeptCopy) -> Result<R, String>) -> R {
+        let Some(kept) = kept else { return otherwise };
+        let result = f(&mut kept.lock());
+        result.unwrap_or_else(|e| {
+            self.misuse.push(e);
+            otherwise
+        })
+    }
+}
+
+/// The calls by slot and number that `kept` and `menu-context` share.
+macro_rules! kept_calls {
+    ($ty:ident, $kept:expr) => {
+        fn item(&mut self, r: Resource<$ty>, slot: String) -> Resource<Held> {
+            let kept = self.lent(&r).map($kept);
+            let stack = self.on_kept(kept, steel_registry::item_stack::ItemStack::empty(), |k| k.item(&slot));
+            self.lend(Held::new(stack))
+        }
+        fn count(&mut self, r: Resource<$ty>, slot: String) -> i32 {
+            let kept = self.lent(&r).map($kept);
+            self.on_kept(kept, 0, |k| k.count(&slot))
+        }
+        fn remove(&mut self, r: Resource<$ty>, slot: String, n: i32) -> i32 {
+            let kept = self.lent(&r).map($kept);
+            self.on_kept(kept, 0, |k| k.remove(&slot, n))
+        }
+        fn insert(&mut self, r: Resource<$ty>, slot: String, item: String, n: i32) -> i32 {
+            let kept = self.lent(&r).map($kept);
+            self.on_kept(kept, n, |k| k.insert(&slot, &item, n))
+        }
+        fn move_items(&mut self, r: Resource<$ty>, from: String, to: String, n: i32) -> bool {
+            let kept = self.lent(&r).map($kept);
+            self.on_kept(kept, false, |k| k.move_items(&from, &to, n))
+        }
+        fn convert(&mut self, r: Resource<$ty>, from: String, n: i32, to: String, item: String, m: i32) -> bool {
+            let kept = self.lent(&r).map($kept);
+            self.on_kept(kept, false, |k| k.convert(&from, n, &to, &item, m))
+        }
+        fn data(&mut self, r: Resource<$ty>, name: String) -> i32 {
+            let kept = self.lent(&r).map($kept);
+            self.on_kept(kept, 0, |k| k.data(&name))
+        }
+        fn set_data(&mut self, r: Resource<$ty>, name: String, value: i32) {
+            let kept = self.lent(&r).map($kept);
+            self.on_kept(kept, (), |k| k.set_data(&name, value));
+        }
+    };
+}
+
+impl weld::api::hooks::HostKept for State {
+    kept_calls!(KeptCall, |c| Arc::clone(&c.0));
+    fn sleep(&mut self, r: Resource<KeptCall>) {
+        if let Some(c) = self.lent(&r) {
+            c.0.lock().sleep();
+        }
+    }
+    fn sleep_for(&mut self, r: Resource<KeptCall>, ticks: i32) {
+        if let Some(c) = self.lent(&r) {
+            c.0.lock().sleep_for(ticks);
+        }
+    }
+    fn viewers(&mut self, r: Resource<KeptCall>) -> i32 {
+        self.lent(&r).map_or(0, |c| c.0.lock().viewers())
+    }
+    fn set_signal(&mut self, r: Resource<KeptCall>, signal: Option<i32>) {
+        if let Some(c) = self.lent(&r) {
+            c.0.lock().set_signal(signal);
+        }
+    }
+    fn drop(&mut self, r: Resource<KeptCall>) -> wasmtime::Result<()> {
+        self.table.delete(r)?;
+        Ok(())
+    }
+}
+
 impl weld::api::hooks::HostUseContext for State {
+    fn kept(&mut self, r: Resource<UseCall>) -> Option<Resource<KeptCall>> {
+        let kept = self.lent(&r)?.kept.clone()?;
+        Some(self.lend(KeptCall(kept)))
+    }
     fn player_id(&mut self, r: Resource<UseCall>) -> String {
         self.lent(&r).map(|c| c.player_id.clone()).unwrap_or_default()
     }
@@ -2324,6 +2500,13 @@ pub(crate) fn call_apply_settings(live: Option<&mut Live>, values: Vec<(u32, Str
     if read.len() == sent { Ok(read) } else { Err(format!("it answered {} of {sent} new settings", read.len())) }
 }
 
+/// Puts a finished hook's copy of what its block keeps back.
+fn put_back(kept: Option<&super::kept::Kept>, copy: Option<&SharedCopy>) {
+    if let (Some(kept), Some(copy)) = (kept, copy) {
+        kept.put_back(copy);
+    }
+}
+
 /// A WebAssembly mod's `on_used` hook number `n`.
 pub(crate) fn call_used(live: Option<&mut Live>, n: u32, ctx: &super::hooks::UseContext<'_>) -> Result<super::hooks::Used, String> {
     let call = UseCall {
@@ -2341,8 +2524,10 @@ pub(crate) fn call_used(live: Option<&mut Live>, n: u32, ctx: &super::hooks::Use
         open: None,
         hud: Vec::new(),
         client: ClientLink::of(ctx.player, ctx.owner),
+        kept: ctx.kept().map(super::kept::Kept::copy),
     };
     let ((used,), call): ((weld::api::hooks::Used,), UseCall) = call_hook(live, "call-used", call, |c| (n, c))?;
+    put_back(ctx.kept(), call.kept.as_ref());
     for m in &call.messages {
         ctx.tell_player(m);
     }
@@ -2359,17 +2544,14 @@ pub(crate) fn call_used(live: Option<&mut Live>, n: u32, ctx: &super::hooks::Use
 /// A WebAssembly mod's screen hook number `n`: `on_button` with the button's name, or `on_tick`.
 pub(crate) fn call_menu(live: Option<&mut Live>, n: u32, button: Option<&str>, ctx: &super::menus::MenuContext<'_>) -> Result<(), String> {
     let def = ctx.def();
-    let (slots, data) = ctx.kept().snapshot();
     let call = MenuCall {
         world: Arc::clone(ctx.world_arc()),
         owner: def.owner.id(),
         block: ctx.from_block(),
-        def: Arc::clone(def),
         player_name: ctx.player_name(),
         player_id: ctx.player_id(),
         pos: ctx.pos(),
-        slots,
-        data,
+        kept: ctx.kept().copy(),
         messages: Vec::new(),
         hud: Vec::new(),
         client: ClientLink::of(ctx.player(), def.owner.id()),
@@ -2378,7 +2560,7 @@ pub(crate) fn call_menu(live: Option<&mut Live>, n: u32, button: Option<&str>, c
         Some(b) => call_hook(live, "call-menu-button", call, |c| (n, b.to_owned(), c))?,
         None => call_hook(live, "call-menu-tick", call, |c| (n, c))?,
     };
-    ctx.kept().write_back(call.slots, &call.data);
+    ctx.kept().put_back(&call.kept);
     for m in &call.messages {
         ctx.tell_player(m);
     }
@@ -2387,27 +2569,6 @@ pub(crate) fn call_menu(live: Option<&mut Live>, n: u32, button: Option<&str>, c
     }
     call.client.deliver(ctx.player(), def.owner.id());
     Ok(())
-}
-
-impl State {
-    /// A screen slot's index in a menu call, or the misuse noted.
-    fn menu_slot(&mut self, r: &Resource<MenuCall>, slot: &str) -> Option<usize> {
-        let i = self.lent(r)?.def.layout.slot(slot);
-        if i.is_none() {
-            let id = self.lent(r).map(|c| c.def.layout.id.to_string()).unwrap_or_default();
-            self.misuse.push(format!("menu {id} has no slot \"{slot}\""));
-        }
-        i
-    }
-    fn menu_bar(&mut self, r: &Resource<MenuCall>, name: &str) -> Option<(usize, i32)> {
-        let c = self.lent(r)?;
-        let found = c.def.layout.progress.iter().position(|p| p.name == name).map(|i| (i, c.def.layout.progress[i].max));
-        if found.is_none() {
-            let id = c.def.layout.id.to_string();
-            self.misuse.push(format!("menu {id} has no progress \"{name}\""));
-        }
-        found
-    }
 }
 
 impl weld::api::hooks::HostMenuContext for State {
@@ -2442,52 +2603,7 @@ impl weld::api::hooks::HostMenuContext for State {
         let world = self.lent(&r).map(|c| (Arc::clone(&c.world), c.owner, c.block));
         self.lend(WorldCall(world))
     }
-    fn item(&mut self, r: Resource<MenuCall>, slot: String) -> Resource<Held> {
-        let stack = self.menu_slot(&r, &slot).and_then(|i| self.lent(&r).map(|c| c.slots[i].clone()));
-        self.lend(Held::new(stack.unwrap_or_else(steel_registry::item_stack::ItemStack::empty)))
-    }
-    fn count(&mut self, r: Resource<MenuCall>, slot: String) -> i32 {
-        self.menu_slot(&r, &slot).and_then(|i| self.lent(&r).map(|c| c.slots[i].count())).unwrap_or(0)
-    }
-    fn remove(&mut self, r: Resource<MenuCall>, slot: String, n: i32) -> i32 {
-        let Some(i) = self.menu_slot(&r, &slot) else { return 0 };
-        self.table.get_mut(&r).map_or(0, |c| c.slots[i].split(n.max(0)).count())
-    }
-    fn insert(&mut self, r: Resource<MenuCall>, slot: String, item: String, n: i32) -> i32 {
-        let Some(i) = self.menu_slot(&r, &slot) else { return n };
-        let Ok(c) = self.table.get_mut(&r) else { return n };
-        match super::menus::insert_into(&mut c.slots[i], &item, n) {
-            Ok(left) => left,
-            Err(e) => {
-                self.misuse.push(e);
-                n
-            }
-        }
-    }
-    fn move_items(&mut self, r: Resource<MenuCall>, from: String, to: String, n: i32) -> bool {
-        let (Some(a), Some(b)) = (self.menu_slot(&r, &from), self.menu_slot(&r, &to)) else { return false };
-        if a == b || n <= 0 {
-            return n == 0;
-        }
-        let Ok(c) = self.table.get_mut(&r) else { return false };
-        let (mut source, mut target) = (c.slots[a].clone(), c.slots[b].clone());
-        if !super::menus::move_between(&mut source, &mut target, n) {
-            return false;
-        }
-        c.slots[a] = source;
-        c.slots[b] = target;
-        true
-    }
-    fn data(&mut self, r: Resource<MenuCall>, name: String) -> i32 {
-        self.menu_bar(&r, &name).and_then(|(i, _)| self.lent(&r).map(|c| c.data[i])).unwrap_or(0)
-    }
-    fn set_data(&mut self, r: Resource<MenuCall>, name: String, value: i32) {
-        if let Some((i, max)) = self.menu_bar(&r, &name)
-            && let Ok(c) = self.table.get_mut(&r)
-        {
-            c.data[i] = value.clamp(0, max);
-        }
-    }
+    kept_calls!(MenuCall, |c| Arc::clone(&c.kept));
     fn drop(&mut self, r: Resource<MenuCall>) -> wasmtime::Result<()> {
         // Lent for the call; Weld deletes it after (`call_menu`).
         let _ = r;
@@ -2518,26 +2634,30 @@ pub(crate) fn call_placed(live: Option<&mut Live>, n: u32, ctx: &super::hooks::P
 
 /// A WebAssembly mod's `on_neighbor_changed` hook number `n`.
 pub(crate) fn call_neighbor_changed(live: Option<&mut Live>, n: u32, ctx: &super::hooks::NeighborContext<'_>) -> Result<(), String> {
-    let call = NeighborCall { world: Arc::clone(ctx.world), owner: ctx.owner, pos: ctx.pos, state: ctx.state, from_block: ctx.from_block() };
-    let ((), _): ((), NeighborCall) = call_hook(live, "call-neighbor-changed", call, |c| (n, c))?;
+    let call = NeighborCall { world: Arc::clone(ctx.world), owner: ctx.owner, pos: ctx.pos, state: ctx.state, from_block: ctx.from_block(), kept: ctx.kept().map(super::kept::Kept::copy) };
+    let ((), call): ((), NeighborCall) = call_hook(live, "call-neighbor-changed", call, |c| (n, c))?;
+    put_back(ctx.kept(), call.kept.as_ref());
     Ok(())
 }
 
 /// A WebAssembly mod's `on_scheduled_tick` (or, `random`, `on_random_tick`) hook number `n`.
 pub(crate) fn call_tick(live: Option<&mut Live>, random: bool, n: u32, ctx: &super::hooks::TickContext<'_>) -> Result<(), String> {
-    let call = TickCall { world: Arc::clone(ctx.world), owner: ctx.owner, pos: ctx.pos, state: ctx.state };
-    let ((), _): ((), TickCall) = call_hook(live, "call-tick", call, |c| (n, random, c))?;
+    let kept = ctx.kept().map(super::kept::Kept::copy);
+    let call = TickCall { world: Arc::clone(ctx.world), owner: ctx.owner, pos: ctx.pos, state: ctx.state, kept };
+    let ((), call): ((), TickCall) = call_hook(live, "call-tick", call, |c| (n, random, c))?;
+    put_back(ctx.kept(), call.kept.as_ref());
     Ok(())
 }
 
 /// A world tick's random ticks on one package's blocks, in one call (`hooks::run_random_ticks`). The contexts are
 /// handed over owned; the guest drops each after its hook. A package built before 0.1.3 has no
 /// `call-random-ticks`: each runs through `call-tick` instead.
-pub(crate) fn call_random_ticks(live: Option<&mut Live>, ticks: &[(u32, super::hooks::TickContext<'_>)]) -> Result<(), String> {
+pub(crate) fn call_random_ticks(live: Option<&mut Live>, ticks: &[(u32, super::hooks::TickContext<'_>, Option<SharedCopy>)]) -> Result<(), String> {
     let live = live.ok_or("it has no running WebAssembly instance")?;
     let func = *live.random_ticks.get_or_insert_with(|| live.instance.get_typed_func(&mut live.store, "call-random-ticks").ok());
     let Some(func) = func else {
-        for (n, ctx) in ticks {
+        // Such a package can't ask for what its blocks keep either.
+        for (n, ctx, _) in ticks {
             call_tick(Some(&mut *live), true, *n, ctx)?;
         }
         return Ok(());
@@ -2545,7 +2665,7 @@ pub(crate) fn call_random_ticks(live: Option<&mut Live>, ticks: &[(u32, super::h
     let state = live.store.data_mut();
     let list: Vec<_> = ticks
         .iter()
-        .map(|(n, c)| (*n, state.lend(TickCall { world: Arc::clone(c.world), owner: c.owner, pos: c.pos, state: c.state })))
+        .map(|(n, c, kept)| (*n, state.lend(TickCall { world: Arc::clone(c.world), owner: c.owner, pos: c.pos, state: c.state, kept: kept.clone() })))
         .collect();
     state.stdout.start_call();
     state.stderr.start_call();
@@ -2561,6 +2681,21 @@ pub(crate) fn call_random_ticks(live: Option<&mut Live>, ticks: &[(u32, super::h
         return Err(m);
     }
     result.map_err(|e| failure(&e, &live.store.data().stderr.recent()))
+}
+
+/// A world tick's `on_block_tick`s of one package's blocks, in one call (`kept::run_block_ticks`): each hook's number, its
+/// block, and the copy of what that keeps. The guest drops each context after its hook.
+pub(crate) fn call_block_ticks(
+    live: Option<&mut Live>,
+    world: &Arc<crate::world::World>,
+    owner: &'static str,
+    ticks: Vec<(u32, super::hooks::Pos, BlockView, SharedCopy)>,
+) -> Result<(), String> {
+    let live = live.ok_or("it has no running WebAssembly instance")?;
+    let state = live.store.data_mut();
+    let list: Vec<(u32, Resource<BlockCall>)> =
+        ticks.into_iter().map(|(n, pos, block, kept)| (n, state.lend(BlockCall { world: Arc::clone(world), owner, pos, state: block, kept }))).collect();
+    call_export(live, "call-block-ticks", (list,))
 }
 
 /// The event resources' methods: each is a wrapper around `EventCall`.
@@ -3468,9 +3603,16 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                     b = b.vanilla_behavior();
                 }
                 b = b.wasm_hooks(spec.hooks);
-                for n in spec.keeps {
-                    // A screen that failed to register has reported that itself.
-                    b = b.keeps(menus.get(n as usize).copied().unwrap_or(super::menus::ModMenu(None)));
+                for call in spec.keeps {
+                    b = match call {
+                        // A screen that failed to register has reported that itself.
+                        KeepsCall::Menu(n) => b.keeps(menus.get(n as usize).copied().unwrap_or(super::menus::ModMenu(None))),
+                        KeepsCall::Slot(name) => b.slot(&name),
+                        KeepsCall::Accepts(item) => b.accepts(&item),
+                        KeepsCall::AcceptsTag(tag) => b.accepts_tag(&tag),
+                        KeepsCall::TakeOnly => b.take_only(),
+                        KeepsCall::Number(name, max) => b.number(&name, max),
+                    };
                 }
                 b = match spec.drops {
                     Some(DeclaredDrops::Like(k)) => b.drops(super::loot::Loot::like(&k)),
@@ -3897,7 +4039,7 @@ mod tests {
         load_packages(&mut reg, vec![package], &[]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         let keys: Vec<_> = reg.out.client.iter().map(|c| c.id.to_string()).collect();
-        assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain"]);
+        assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
         assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.18"));
@@ -4167,6 +4309,94 @@ mod tests {
         adapter.on_place(lamp, world, placed, steel_registry::vanilla_blocks::AIR.default_state(), false);
         assert_eq!(world.get_block_state(placed).get_property_str("lit"), Some("true"), "on_placed lit it");
         assert!(!ModRef::of("hello_wasm").is_off());
+    }
+
+    /// step9f.md, bug F9: blocks that work are the same in both forms, tick for tick. The woven ones are Weld's own test
+    /// blocks; the package's run on blocks of the same kind, with hello_wasm's hooks (0 its mill's, 1 its clock's).
+    #[test]
+    fn a_packages_blocks_work_as_woven_ones_do() {
+        use steel_registry::blocks::block_state_ext::BlockStateExt as _;
+        use steel_registry::item_stack::ItemStack;
+        use steel_registry::{REGISTRY, RegistryExt as _, vanilla_blocks, vanilla_items};
+        use steel_utils::types::UpdateFlags;
+        use steel_utils::{BlockPos, ChunkPos, Identifier};
+
+        use crate::behavior::DefaultBlockBehavior;
+        use crate::inventory::container::Container as _;
+        use crate::mods::weld_api::adapter::ModBlockBehavior;
+        use crate::mods::weld_api::hooks::{BlockHooks, Hook, HookSet, ModRef, run_random_ticks};
+        use crate::mods::weld_api::kept::{KeptStore, analog_signal, run_block_ticks, work_as};
+
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        crate::behavior::init_behaviors();
+        crate::block_entity::init_block_entities();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let owner = ModRef::of("hello_wasm");
+        let fixture = crate::test_support::fresh_test_world("wasm_block_ticks");
+        let world = &fixture.world;
+        crate::test_support::insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let put = |pos: BlockPos, name: &'static str| {
+            let block = REGISTRY.blocks.by_key(&Identifier::new_static("weld_test_kept", name)).expect("a test block");
+            assert!(world.set_block(pos, block.default_state(), UpdateFlags::UPDATE_ALL));
+        };
+        let (woven, packaged) = (BlockPos::new(2, 64, 2), BlockPos::new(10, 64, 2));
+        let (woven_clock, clock) = (BlockPos::new(2, 64, 10), BlockPos::new(10, 64, 10));
+        for (pos, name) in [(woven, "mill"), (packaged, "mill"), (woven_clock, "clock"), (clock, "clock")] {
+            put(pos, name);
+        }
+        let store = |pos| KeptStore::at(world, pos).expect("a block entity");
+        for i in 0..200 {
+            if i % 37 == 5 {
+                for pos in [woven, packaged] {
+                    store(pos).items().lock().set_item(0, ItemStack::with_count(&vanilla_items::STONE, 2 + i % 11));
+                }
+            }
+            work_as(world, woven, None);
+            work_as(world, woven_clock, None);
+            work_as(world, packaged, Some((owner, 0)));
+            work_as(world, clock, Some((owner, 1)));
+            run_block_ticks(world);
+            let seen = |pos| {
+                let store = store(pos);
+                let items = store.items().lock();
+                (store.numbers(), items.get_item(0).count(), items.get_item(1).count())
+            };
+            assert_eq!(seen(woven), seen(packaged), "tick {i}");
+            let above = |pos: BlockPos| world.get_block_state(pos.offset(0, 1, 0)).get_block().key.clone();
+            assert_eq!(above(woven_clock), above(clock), "tick {i}");
+        }
+        assert!(store(packaged).numbers()[0] > 10, "it did work");
+
+        // Its other hooks reach what it keeps: hello_wasm's second of each kind are the mill's.
+        let on = HookSet { neighbor_changed: Some(Hook::Wasm(1)), random_tick: Some(Hook::Wasm(1)), ..HookSet::default() };
+        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&vanilla_blocks::STONE)), BlockHooks { owner, on, keeps: true });
+        let state = world.get_block_state(packaged);
+        store(packaged).items().lock().set_item(0, ItemStack::empty());
+        adapter.handle_neighbor_changed(state, world, packaged, &vanilla_blocks::STONE, false);
+        assert_eq!(store(packaged).items().lock().get_item(0).count(), 1);
+        let before = store(packaged).numbers()[1];
+        // Picked twice in one world tick: both count.
+        adapter.random_tick(state, world, packaged);
+        adapter.random_tick(state, world, packaged);
+        run_random_ticks(world);
+        assert_eq!((store(packaged).numbers()[1], analog_signal(world, packaged)), (before + 2, 7));
+
+        // A block removed between its tick and the batch is left out; a wrong name fails the hook, as woven.
+        store(packaged).wake();
+        work_as(world, packaged, Some((owner, 0)));
+        assert!(world.set_block(packaged, vanilla_blocks::AIR.default_state(), UpdateFlags::UPDATE_ALL));
+        run_block_ticks(world);
+        assert!(!owner.is_off());
+        store(woven).wake();
+        work_as(world, woven, Some((owner, 2)));
+        run_block_ticks(world);
+        assert!(owner.is_off(), "`broken` asked for a number it doesn't have");
+        owner.switch_on_again();
     }
 
     /// A package's screen (8c-3): registered with the woven builder, its button and tick hooks run in the
