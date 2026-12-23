@@ -2544,6 +2544,30 @@ pub mod features {
         }
     }
 
+    #[path = "../../../../mods/steel/weld_api/src/building.rs"]
+    mod building;
+    pub use building::BuildingSpec;
+
+    /// A building being added (`Registrar::building`).
+    #[must_use = "finish the building with .register()"]
+    pub struct BuildingBuilder {
+        name: String,
+        spec: BuildingSpec,
+    }
+    impl BuildingBuilder {
+        pub(crate) fn new(name: &str) -> Self {
+            Self { name: name.to_owned(), spec: BuildingSpec::default() }
+        }
+
+        building::building_words!();
+
+        /// Adds the building: the world generates it from now on, in new chunks.
+        pub fn register(self) {
+            let s = self.spec;
+            host::building(&self.name, &host::BuildingParts { biomes: s.biomes, every: s.every, underground: s.underground, sunk: s.sunk, processors: s.processors });
+        }
+    }
+
     pub(crate) const fn step(step: Step) -> host::Step {
         match step {
             Step::RawGeneration => host::Step::RawGeneration,
@@ -4073,6 +4097,31 @@ impl Registrar {
     /// The other features stay where they were for the same seed.
     pub fn dont_generate(&mut self, feature: &str, biomes: &str) {
         host::generate(feature, None, biomes);
+    }
+
+    /// Starts a building the world generates (step9h.md), from a structure file, what a structure block saves:
+    /// `reg.building("ruby_shrine").in_biomes("#minecraft:is_forest").every(24).register()` for
+    /// `data/<mod id>/structure/ruby_shrine.nbt`. It's in chunks made from then on. A chest in it with a loot table is filled at
+    /// first opening. For more than one part, give it jigsaw blocks and write their pools (`worldgen/template_pool/`).
+    pub fn building(&mut self, name: &str) -> features::BuildingBuilder {
+        features::BuildingBuilder::new(name)
+    }
+
+    /// Adds a building to one of the pools vanilla (or a mod) builds from: a new house in villages is
+    /// `reg.add_to_pool("minecraft:village/plains/houses", "gem_stall", 3)`, with the weight against the others there (most have 1
+    /// to 5). It needs a jigsaw block at its door. Mods' additions add up; a seed's villages change with them.
+    pub fn add_to_pool(&mut self, pool: &str, building: &str, weight: u32) {
+        host::add_to_pool(pool, building, weight);
+    }
+
+    /// Lets a structure stand where one of a set would: `reg.add_to_set("minecraft:villages", "desert_town", 1)`.
+    pub fn add_to_set(&mut self, set: &str, structure: &str, weight: u32) {
+        host::add_to_set(set, structure, weight);
+    }
+
+    /// Stops a structure from being built, in new chunks: `reg.dont_generate_structure("minecraft:mansion")`.
+    pub fn dont_generate_structure(&mut self, structure: &str) {
+        host::dont_generate_structure(structure);
     }
 
     /// What an enchantment does in code, for a player who wears or holds it:

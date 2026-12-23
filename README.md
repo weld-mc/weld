@@ -30,6 +30,7 @@ mods stay as fast as the server's own code. The goal: the modpacks you like, on 
 - ✅ New blocks and items, with their own textures, models and names
 - ✅ Recipes, tags and loot tables (blocks, chests, mobs, fishing) in the same files Fabric mods use
 - ✅ Ores, trees and other things the world generates, without moving what vanilla puts there
+- ✅ Buildings of their own, and new houses in vanilla's villages
 - ✅ Their own screens, HUD elements and key bindings (with Weld Client)
 - ✅ Gameplay: reacting to breaking, placing, using, damage, death, chat, respawning and more
 - ✅ Saving their own data per player, world, chunk and block

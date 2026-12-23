@@ -275,8 +275,8 @@ Measured with SteelMC's chunk generation test (`chunk_stage_hashes.rs`), on a qu
    every vanilla feature, placed feature and processor list reads as SteelMC compiled it.
 1. ✅ **9h-1 Features**: the reader, the two files, `ore`, `generate`, `dont_generate`. Example Gems: ruby ore generates.
 2. ✅ **9h-2 Loot tables of every kind**: reading, `emit_raw`, `change_loot`, `roll_loot`. Before structures, as their chests need it.
-3. ⏭️ **9h-3 Structures**: files, `building`, `add_to_pool`, the check at start. Example Gems: a small ruby shrine with a chest.
-4. ⬜ **9h-4 Advancements**: the file, the first triggers, `award`. Example Gems: "First ruby", "Shrine finder".
+3. ✅ **9h-3 Structures**: files, `building`, `add_to_pool`, the check at start. Example Gems: a small ruby shrine with a chest.
+4. ⏭️ **9h-4 Advancements**: the file, the first triggers, `award`. Example Gems: "First ruby", "Shrine finder".
 5. ⬜ **9h-5 The other triggers.**
 
 Each: both forms, tests, Example Gems, docs, commit.
@@ -287,7 +287,7 @@ Each: both forms, tests, Example Gems, docs, commit.
   turns its values into the runtime ones. When SteelMC changes a field, the build stops there.
 - The reader's own words for a mistake deep in a file are "no variant fits". Weld then looks for the innermost part that
   can't be read, and names its place: `placement[1]: SteelMC has no "minecraft:in_circle" here`.
-- Processor lists are read already (9h-3 uses them). A `minecraft:template` feature can only name vanilla's templates until 9h-3.
+- Processor lists are read already (9h-3 uses them). A `minecraft:template` feature can name mods' templates since 9h-3.
 - Measured on SteelMC's own samples: without mods' features every one of its 2,500 overworld chunks (and the other
   dimensions') is still vanilla's. In a cluster of 100 chunks with ruby ore, 1,562 blocks became ruby ore and 22 others changed,
   from later steps that met an ore. Not measured yet: the time an ore costs (budget above), for a quiet PC.
@@ -307,6 +307,22 @@ Each: both forms, tests, Example Gems, docs, commit.
 - `roll_loot` became `world.drop_loot(pos, table)`: a list of names and counts would have lost the enchantments.
 - SteelMC has no `/loot` command, so Example Gems has `/gems treasure`.
 - The functions SteelMC does have are SteelMC's own here too (`modifiers.rs`, `predicates.rs`, widened), not copies.
+
+### As built: 9h-3
+
+- **`building` is a builder that ends in `.register()`**, as `ore` is, not a closure *(Claude's)*. Its set's separation is a
+  quarter of `every`; its size is 7, so a building with jigsaw blocks grows from them. The three files it stands for can each be
+  replaced by a file of the mod's own with that name.
+- **A house added to a pool needs a jigsaw block** whose target its street has; without one it's an error, as it would never
+  be built. A jigsaw's `final_state` must be a block (SteelMC would silently place air).
+- `project_start_to_heightmap` can only be `WORLD_SURFACE_WG`: SteelMC takes that one whatever is written. Also refused:
+  `override_liquid_settings`, and processors written inside a pool (put them in a file).
+- Taking every structure out of a set takes the set out too; a flat world whose settings name it then doesn't start.
+- **Vanilla's own files are the test of the reader**: every pool, jigsaw structure, set and template, read by ours, is equal
+  to what SteelMC's build made of it. Another test plans a real world (seed 13579): 51 shrines at 278 places, and the stall in 24 of
+  40 plains villages. The slow one builds shrines in a real forest. It needs `STEEL_HASH_DEBUG_STAGE=minecraft:features`: a building
+  shapes the land, so SteelMC's test otherwise stops at the terrain, before any block of a building is placed.
+- SteelMC has `/locate structure`, but no `/place`.
 
 ### Changes to other documents when built
 

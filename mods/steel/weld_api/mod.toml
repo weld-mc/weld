@@ -1306,6 +1306,93 @@ target = "FeatureDecorationRunner::place_placed_feature_data"
 at = "head"
 hook = "replaced_placed"
 
+# Mods' structures (step9h.md, 9h-3). Pools, templates and sets are asked for by each world's generator, in a crate that can't
+# see the mods: a module there keeps them.
+[[insert]]
+crate = "steel-worldgen"
+module = "weld"
+source = "insert/steel_worldgen.rs"
+
+[[inject]]
+file = "steel-worldgen/src/structure/generator.rs"
+target = "StructureGeneratorAssets::vanilla"
+at = "tail"
+hook = "crate::weld::more_assets"
+
+[[inject]]
+file = "steel-worldgen/src/structure/placement.rs"
+target = "load_vanilla_structure_sets"
+at = "tail"
+hook = "crate::weld::more_sets"
+
+[[inject]]
+file = "steel-core/src/worldgen/template/loading.rs"
+target = "StructureTemplate::load_vanilla"
+at = "head"
+hook = "mods_template"
+
+# What a removed mod built, still named in a saved chunk: SteelMC would stop there.
+[[inject]]
+file = "steel-core/src/worldgen/structure/piece_placer/pool_element.rs"
+target = "StructurePiecePlacer::pool_processors"
+at = "head"
+hook = "processors_gone"
+
+[[inject]]
+file = "steel-core/src/worldgen/feature/placed.rs"
+target = "FeatureDecorationRunner::place_structure_pool_feature"
+at = "head"
+hook = "feature_gone"
+
+[[widen]]
+file = "steel-worldgen/src/structure/generator.rs"
+visibility = "crate"
+target = "StructureGeneratorAssets::template_pools"
+[[widen]]
+file = "steel-worldgen/src/structure/generator.rs"
+visibility = "crate"
+target = "StructureGeneratorAssets::templates"
+[[widen]]
+file = "steel-worldgen/src/structure/placement.rs"
+visibility = "crate"
+target = "convert_structure_set"
+[[widen]]
+file = "steel-registry/src/structure/mod.rs"
+visibility = "crate"
+target = "StructureRegistry::structures_by_id"
+[[widen]]
+file = "steel-registry/src/structure/mod.rs"
+visibility = "crate"
+target = "StructureRegistry::structures_by_key"
+[[widen]]
+file = "steel-core/src/worldgen/mod.rs"
+visibility = "crate"
+target = "template"
+[[widen]]
+file = "steel-core/src/worldgen/template/mod.rs"
+visibility = "crate"
+target = "StructureTemplate::size"
+[[widen]]
+file = "steel-core/src/worldgen/template/mod.rs"
+visibility = "crate"
+target = "StructureTemplate::palettes"
+[[widen]]
+file = "steel-core/src/worldgen/template/mod.rs"
+visibility = "crate"
+target = "StructureTemplate::entities"
+[[widen]]
+file = "steel-core/src/worldgen/template/mod.rs"
+visibility = "crate"
+target = "StructureTemplatePalette"
+[[widen]]
+file = "steel-core/src/worldgen/template/mod.rs"
+visibility = "crate"
+target = "StructureEntityInfo"
+[[widen]]
+file = "steel-core/src/worldgen/template/loading.rs"
+visibility = "crate"
+target = "StructureTemplate::load_gzip_nbt"
+
 # SteelMC's test that compares chunks with a vanilla server's: without the mods' features; ours reads the blocks there.
 [[inject]]
 file = "steel-core/src/worldgen/chunk_stage_hashes.rs"
@@ -1323,6 +1410,11 @@ hook = "watch_blocks"
 file = "steel-core/src/worldgen/chunk_stage_hashes.rs"
 visibility = "crate"
 target = "chunk_stage_hashes_inner"
+
+[[widen]]
+file = "steel-core/src/worldgen/chunk_stage_hashes.rs"
+visibility = "crate"
+target = "empty_proto_chunk"
 
 [[widen]]
 file = "steel-core/src/worldgen/mod.rs"

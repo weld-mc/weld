@@ -72,6 +72,7 @@ pub mod hud;
 pub mod kept;
 pub mod keys;
 pub mod messages;
+pub mod structures;
 pub mod state;
 pub mod load;
 pub mod loot;
@@ -118,6 +119,7 @@ pub use data::entries::packets;
 pub use effects::{effect_behaviors, effects_changed, effects_loaded, effects_tick, player_effects_restored, respawning};
 pub use features::{biome_allows, replaced_kind, replaced_placed};
 pub(crate) use features::more_features;
+pub(crate) use structures::{feature_gone, mods_template, processors_gone};
 #[cfg(test)]
 pub(crate) use features::tests::{only_vanilla, watch_blocks};
 pub use keys::{tick_keys, weld_payload};
@@ -297,6 +299,8 @@ pub struct Registered {
     pub effects: Vec<std::sync::Arc<effects::EffectDef>>,
     pub vanilla_potions: usize,
     pub potions: Vec<effects::PotionDef>,
+    /// The mods' buildings and other structures (`structures`).
+    pub structures: structures::Structures,
     /// The features mods replaced, and what biomes got and lost (`Registrar::ore`, `::generate`).
     pub features: features::Features,
     /// The blocks that sound different from the block they copy.
@@ -453,6 +457,8 @@ pub struct Registrar<'a> {
     pub(crate) settings: settings_file::Settings,
     /// The ores, and which biomes get or lose what (`features`).
     asked: features::Asked,
+    /// The buildings, and what's added to pools and sets (`structures`).
+    asked_structures: structures::Asked,
     /// While it exists, a setting's `get` on this thread marks it as read at start.
     _registering: setting::Registering,
 }
@@ -497,6 +503,7 @@ impl<'a> Registrar<'a> {
             commands: Vec::new(),
             settings: settings_file::Settings::new(),
             asked: features::Asked::default(),
+            asked_structures: structures::Asked::default(),
             _registering: setting::Registering::start(),
         }
     }
@@ -965,6 +972,31 @@ impl<'a> Registrar<'a> {
     /// The other features stay where they were for the same seed.
     pub fn dont_generate(&mut self, feature: &str, biomes: &str) {
         self.ask_generate(feature, None, biomes);
+    }
+
+    /// Starts a building the world generates (step9h.md), from a structure file, what a structure block saves:
+    /// `reg.building("ruby_shrine").in_biomes("#minecraft:is_forest").every(24).register()` for
+    /// `data/<mod id>/structure/ruby_shrine.nbt`. It's in chunks made from then on. A chest in it with a loot table is filled at
+    /// first opening. For more than one part, give it jigsaw blocks and write their pools (`worldgen/template_pool/`).
+    pub fn building(&mut self, name: &str) -> structures::BuildingBuilder<'_, 'a> {
+        structures::BuildingBuilder::new(self, name)
+    }
+
+    /// Adds a building to one of the pools vanilla (or a mod) builds from: a new house in villages is
+    /// `reg.add_to_pool("minecraft:village/plains/houses", "gem_stall", 3)`, with the weight against the others there (most have 1
+    /// to 5). It needs a jigsaw block at its door. Mods' additions add up; a seed's villages change with them.
+    pub fn add_to_pool(&mut self, pool: &str, building: &str, weight: u32) {
+        self.ask_pool(pool, building, weight);
+    }
+
+    /// Lets a structure stand where one of a set would: `reg.add_to_set("minecraft:villages", "desert_town", 1)`.
+    pub fn add_to_set(&mut self, set: &str, structure: &str, weight: u32) {
+        self.ask_set(set, structure, weight);
+    }
+
+    /// Stops a structure from being built, in new chunks: `reg.dont_generate_structure("minecraft:mansion")`.
+    pub fn dont_generate_structure(&mut self, structure: &str) {
+        self.ask_no_structure(structure);
     }
 
     /// What an enchantment does in code, for a player who wears or holds it:
@@ -1773,6 +1805,7 @@ fn register_all(registry: &mut Registry) {
     commands::freeze(std::mem::take(&mut reg.commands));
     std::mem::take(&mut reg.settings).publish();
     steel_registry::weld::set_light_overrides(&reg.out.light);
+    steel_worldgen::weld::set(std::mem::take(&mut reg.out.structures.generators));
     let _ = REGISTERED.set(reg.out);
     data::loot::check_order();
 }
@@ -1788,6 +1821,8 @@ pub(crate) fn data_and_late_pass(reg: &mut Registrar<'_>, woven: &[&str]) {
     reg.resolve_tags(false);
     // Loot files before the late pass: an override is the base every `change_drops` builds on.
     data::loot::apply(reg, &files);
+    // Their chests name loot tables, and tags may name them.
+    structures::apply(reg, &files);
     changes::run_late(reg);
     reg.resolve_tags(true);
     features::biomes(reg);

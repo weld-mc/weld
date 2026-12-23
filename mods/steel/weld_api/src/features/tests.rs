@@ -19,7 +19,17 @@ static WATCHED: Mutex<Option<Vec<Vec<BlockStateId>>>> = Mutex::new(None);
 /// Hook (`head` on that test): it compares with a vanilla server.
 pub fn only_vanilla() -> Option<()> {
     ONLY_VANILLA.store(true, Ordering::Relaxed);
+    steel_worldgen::weld::only_vanilla(true);
     None
+}
+
+/// The chunks of SteelMC's own test (`STEEL_HASH_DEBUG_CLUSTER`), with the mods' features and structures.
+pub(crate) fn chunks() -> Vec<Vec<BlockStateId>> {
+    use crate::worldgen::chunk_stage_hashes::chunk_stage_hashes_inner;
+    *WATCHED.lock().unwrap() = Some(Vec::new());
+    // It ends with the hashes that differ, as they should.
+    let _ = std::thread::Builder::new().stack_size(16 << 20).spawn(chunk_stage_hashes_inner).unwrap().join();
+    WATCHED.lock().unwrap().take().unwrap()
 }
 
 /// Hook (`head` on its `compute_block_hash`).
@@ -208,6 +218,8 @@ fn mistakes_are_named_at_start() {
 #[ignore = "makes chunks twice; run by name"]
 fn the_ore_only_adds_itself() {
     use crate::worldgen::chunk_stage_hashes::chunk_stage_hashes_inner;
+    // A building of a mod's would be blocks too.
+    steel_worldgen::weld::only_vanilla(true);
     let run = |vanilla: bool| {
         ONLY_VANILLA.store(vanilla, Ordering::Relaxed);
         *WATCHED.lock().unwrap() = Some(Vec::new());

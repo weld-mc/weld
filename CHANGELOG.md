@@ -20,11 +20,19 @@ Design: `docs/design/step9h.md`. Nothing new in Weld Client.
   of damage killed a mob. A condition that can't work in that kind of table is an error at start.
 - `reg.change_loot("minecraft:chests/village/village_weaponsmith", Loot::current().chance(0.5, |l| l.item("example_gems:ruby")))`
   adds to a table (or replaces it) without a file; mods' changes add up. `ctx.world().drop_loot(pos, table)` drops one roll.
+- **Buildings**: save one with a structure block, put it in `data/<mod>/structure/`, and
+  `reg.building("ruby_shrine").in_biomes("#minecraft:is_forest").every(24).register()` lets the world generate it, with `.underground(..)`,
+  `.sunk(..)` and `.processors(..)`. Chests in it are filled from their loot table. Files saved by older versions work.
+- `reg.add_to_pool("minecraft:village/plains/houses", "gem_stall", 3)` adds a house to vanilla's villages (mods' houses add up),
+  `reg.add_to_set(..)` a whole structure to a set, and `reg.dont_generate_structure("minecraft:mansion")` takes one out.
+- **Structures in vanilla's format**: `worldgen/structure/` (jigsaw ones), `template_pool/` and `structure_set/`, with everything they
+  name checked at start. A changed biome tag (`#minecraft:has_structure/village_plains`) works for vanilla's structures too.
+- What a removed mod had planned in chunks that aren't finished is left out, where SteelMC would stop.
 - The weaver: `[[insert]]` can copy a file of the server's (`copy`, `rename`), and a hook's target can be a `static` set up by
   a `LazyLock`.
 - WebAssembly mods: WIT `weld:api@0.1.19`; `weld-mod` gains the same calls.
 - Example Gems: **ruby ore generates**, about six small veins in each chunk; rubies in village weaponsmiths' chests and now and
-  then on a blaze; `/gems treasure`.
+  then on a blaze; `/gems treasure`; a **ruby shrine** in forests and a **gem stall** in plains villages.
 
 ## Next (branch `holiday`): Phase 2 step 9g, sounds, particles, effects and more
 

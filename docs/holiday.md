@@ -36,6 +36,8 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.14.jar` (branch `holiday` t
 | 29 | 9h-1 | Fly to land nobody has been to (or `/tp` 5000 blocks away) and look for ruby ore between y -48 and 32, in spectator | About six small veins in each chunk, most around y -8; in deepslate too. None in chunks made before |
 | 30 | 9h-2 | `/gems treasure` a few times | Rubies, gold, bread and now and then an enchanted book, an enchanted worn pickaxe or a polished ruby at your feet |
 | 31 | 9h-2 | `/summon minecraft:blaze` and kill some, best with a Looting sword (SteelMC has no zombies yet); open a new village weaponsmith's chest | A ruby from about one blaze in twenty (one in five with Looting 3); one to three rubies in every second chest, with vanilla's own loot |
+| 32 | 9h-3 | `/locate structure example_gems:ruby_shrine`, go there (on the test world it's at -1088 -1024) | A stone brick floor level with the ground, four pillars with lanterns, a ruby block on a pedestal, and a chest with rubies and other loot |
+| 33 | 9h-3 | `/locate structure minecraft:village_plains`, look round a few new villages | More than half of them have an open stall with a red roof, a ruby polisher that works, a ruby block and a barrel with loot, its step at the street |
 
 ## Decided by Claude meanwhile (easy to change)
 
@@ -59,6 +61,10 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.14.jar` (branch `holiday` t
 - `change_loot` takes a `Loot` to give, with `Loot::current()` for what the table gives now, not a function; and there's only
   `drop_loot`, no way to roll a table without dropping it.
 - Vanilla's chests that SteelMC leaves empty stay empty for now (step9h.md, question 4: I'd have Weld fill them).
+- A building without `.in_biomes(..)` is in all of the overworld; `.every(24)` has at least 6 chunks between two. If a mod
+  takes out every structure of a set, the set is gone.
+- Only jigsaw structures can be written as files; vanilla's buildings made in code (a mansion, a monument) can't be copied or changed,
+  only taken out or used in another set.
 - A loot file that uses a treasure map, a frog's, slime's or raider's kind, an item modifier file, or the time or weather is
   refused at start, naming the part.
 - A block's own `move_items` doesn't wake it, so `sleep_for(20)` really is "once a second".

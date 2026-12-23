@@ -421,6 +421,11 @@ pub fn register(reg: &mut Registrar) {
     reg.ore("tin").replaces("minecraft:stone", "minecraft:iron_ore").vein(4).one_in(2).between(0, 40).even().in_biomes("minecraft:plains").register();
     reg.generate("lamp_post", Step::VegetalDecoration, "minecraft:plains");
     reg.dont_generate("minecraft:ore_dirt", "minecraft:plains");
+    // A building of its own, which villages may have too, and which stands where a witch's hut would.
+    reg.building("hut").in_biomes("minecraft:plains").every(40).sunk(1).register();
+    reg.add_to_pool("minecraft:village/plains/houses", "hut", 1);
+    reg.add_to_set("minecraft:swamp_huts", "hut", 1);
+    reg.dont_generate_structure("minecraft:swamp_hut");
     // Other loot than blocks' (step 9h-2): a changed table, and one of its own.
     reg.change_loot("minecraft:chests/simple_dungeon", Loot::current().item("minecraft:stick").count(7));
 }

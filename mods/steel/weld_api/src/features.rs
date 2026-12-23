@@ -140,7 +140,7 @@ impl Registrar<'_> {
 }
 
 /// `ruby_ore` is `<owner>:ruby_ore`.
-fn full(owner: &str, name: &str) -> Option<Identifier> {
+pub(super) fn full(owner: &str, name: &str) -> Option<Identifier> {
     if name.contains(':') { name.parse().ok() } else { format!("{owner}:{name}").parse().ok() }
 }
 
@@ -180,16 +180,16 @@ fn ore_files(owner: &str, name: &str, spec: &OreSpec) -> (Value, Value) {
 // ---- Reading ----
 
 /// A feature or processor list to read.
-struct Source {
-    owner: &'static str,
+pub(super) struct Source {
+    pub owner: &'static str,
     /// Which mod's what, for messages.
-    whose: String,
-    json: Value,
+    pub whose: String,
+    pub json: Value,
     /// Its name is another mod's or vanilla's.
-    replaces: bool,
+    pub replaces: bool,
 }
 
-type Sources = BTreeMap<String, Source>;
+pub(super) type Sources = BTreeMap<String, Source>;
 
 /// Reads each feature once, those another names first.
 struct Maker<'r> {
@@ -207,6 +207,8 @@ struct Maker<'r> {
     tags: Vec<(String, Identifier)>,
     /// Processor lists mods' files make: read before, so features may name them.
     lists: HashSet<Identifier>,
+    /// The mods' structure files.
+    templates: HashSet<Identifier>,
 }
 
 impl Maker<'_> {
@@ -290,12 +292,12 @@ impl Look for Maker<'_> {
     }
 
     fn template(&mut self, key: &Identifier) -> bool {
-        steel_registry::vanilla_template_pools::vanilla_template_nbt_bytes(key).is_some()
+        self.templates.contains(key) || steel_registry::vanilla_template_pools::vanilla_template_nbt_bytes(key).is_some()
     }
 }
 
 /// The files of one folder, by name. A mod's own come first; one other mod may replace each.
-fn collect(reg: &mut Registrar<'_>, mods: &[&str], data: &[DataFile], folder: World, exists: impl Fn(&Registry, &Identifier) -> bool) -> Sources {
+pub(super) fn collect(reg: &mut Registrar<'_>, mods: &[&str], data: &[DataFile], folder: World, exists: impl Fn(&Registry, &Identifier) -> bool) -> Sources {
     let mut out = Sources::new();
     let wanted = |f: &DataFile| match classify(&f.path) {
         Ok(Kind::World { folder: of, key }) if of == folder => Some(key),
@@ -375,6 +377,13 @@ pub(crate) fn apply(reg: &mut Registrar<'_>, data: &[DataFile]) {
         errors: Vec::new(),
         tags: Vec::new(),
         lists: keys(&lists).into_iter().collect(),
+        templates: data
+            .iter()
+            .filter_map(|f| match classify(&f.path) {
+                Ok(Kind::Template { key }) => key.parse().ok(),
+                _ => None,
+            })
+            .collect(),
     };
     let mut made_lists: Vec<StructureProcessorList> = Vec::new();
     for (key, source) in lists {

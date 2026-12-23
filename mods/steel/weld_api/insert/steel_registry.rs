@@ -148,6 +148,8 @@ put! {
     put_placed_feature(crate::feature::PlacedFeature) placed_features features_by_id features_by_key;
     /// The same for a processor list.
     put_processors(crate::structure_processor::StructureProcessorList) structure_processors lists_by_id lists_by_key;
+    /// The same for a structure.
+    put_structure(crate::structure::StructureData) structures structures_by_id structures_by_key;
 }
 
 // ---- Recipes from mods' data files (api.md 9a-2) ----

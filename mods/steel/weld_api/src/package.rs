@@ -427,6 +427,10 @@ enum Op {
     ChangeAttribute(String, super::attributes::AttributeSpec),
     /// An ore (0.1.19).
     Ore(String, super::features::OreSpec),
+    Building(String, super::structures::BuildingSpec),
+    AddToPool(String, String, u32),
+    AddToSet(String, String, u32),
+    DontGenerateStructure(String),
     /// A placed feature for biomes, in this step, or out of them (0.1.19).
     Generate(String, Option<super::features::Step>, String),
     /// An enchantment the package has code for (0.1.19).
@@ -1440,6 +1444,19 @@ impl weld::api::registrar::Host for State {
             W::TopLayerModification => Step::TopLayerModification,
         });
         self.ops.push(Op::Generate(feature, step, biomes));
+    }
+    fn building(&mut self, name: String, p: weld::api::registrar::BuildingParts) {
+        let spec = super::structures::BuildingSpec { biomes: p.biomes, every: p.every, underground: p.underground, sunk: p.sunk, processors: p.processors };
+        self.ops.push(Op::Building(name, spec));
+    }
+    fn add_to_pool(&mut self, pool: String, building: String, weight: u32) {
+        self.ops.push(Op::AddToPool(pool, building, weight));
+    }
+    fn add_to_set(&mut self, set: String, structure: String, weight: u32) {
+        self.ops.push(Op::AddToSet(set, structure, weight));
+    }
+    fn dont_generate_structure(&mut self, structure: String) {
+        self.ops.push(Op::DontGenerateStructure(structure));
     }
     fn enchantment_code(&mut self, name: String) {
         self.ops.push(Op::EnchantmentCode(name));
@@ -4130,6 +4147,10 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             }
             Op::ChangeAttribute(name, spec) => reg.change_attribute(&name).spec(spec).register(),
             Op::Ore(name, spec) => reg.ore(&name).spec(spec).register(),
+            Op::Building(name, spec) => reg.building(&name).spec(spec).register(),
+            Op::AddToPool(pool, building, weight) => reg.add_to_pool(&pool, &building, weight),
+            Op::AddToSet(set, structure, weight) => reg.add_to_set(&set, &structure, weight),
+            Op::DontGenerateStructure(structure) => reg.dont_generate_structure(&structure),
             Op::Generate(feature, step, biomes) => reg.ask_generate(&feature, step, &biomes),
             Op::EnchantmentCode(name) => reg.needs_enchantment(&name),
             Op::Effect(name, spec, hooks) => {
@@ -5398,6 +5419,15 @@ mod tests {
         let plains = reg.registry.biomes.id_from_key(&Identifier::vanilla_static("plains")).unwrap();
         let allowed = |name: &str| reg.out.features.allowed(plains, &name.parse().unwrap());
         assert_eq!((allowed("hello_wasm:tin"), allowed("hello_wasm:lamp_post"), allowed("minecraft:ore_dirt")), (Some(true), Some(true), Some(false)));
+
+        reg.errors.clear();
+        crate::mods::weld_api::structures::apply(&mut reg, &files);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let made = &reg.out.structures.generators;
+        let of = |set: &str| made.sets.as_ref().unwrap().iter().find(|(k, _)| k.to_string() == set).map(|(_, s)| s.structures.iter().map(|e| e.structure.to_string()).collect::<Vec<_>>());
+        assert_eq!(of("hello_wasm:hut").as_deref(), Some(&["hello_wasm:hut".to_owned()][..]));
+        assert_eq!(of("minecraft:swamp_huts").as_deref(), Some(&["hello_wasm:hut".to_owned()][..]), "in the place of the witch's");
+        assert!(made.pools.iter().any(|p| p.key.path == "village/plains/houses"));
         let tin = reg.registry.placed_features.by_key(&"hello_wasm:tin".parse().unwrap()).expect("the ore");
         let text = format!("{:?}", tin.data);
         assert!(text.contains("RarityFilter { chance: 2 }") && text.contains("Uniform"), "{text}");

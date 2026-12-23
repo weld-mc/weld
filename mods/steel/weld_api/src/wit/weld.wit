@@ -728,6 +728,21 @@ interface registrar {
     ore: func(name: string, parts: ore-parts);
     /// Lets a biome (or a `#tag` of them) generate a placed feature in a step, or stops it with none (0.1.19).
     generate: func(feature: string, step: option<step>, biomes: string);
+    /// A building the world generates (0.1.19), from the package's `structure/<name>.nbt`: its biomes (none: the overworld's),
+    /// about how many chunks from one to the next, between which heights it lies underground (none: on the ground), how many
+    /// layers are below the ground, and a processor list.
+    record building-parts {
+        biomes: list<string>,
+        every: u32,
+        underground: option<tuple<s32, s32>>,
+        sunk: s32,
+        processors: option<string>,
+    }
+    building: func(name: string, parts: building-parts);
+    /// A structure file more in a template pool, a structure more in a structure set, or none of a structure (0.1.19).
+    add-to-pool: func(pool: string, building: string, weight: u32);
+    add-to-set: func(set: string, structure: string, weight: u32);
+    dont-generate-structure: func(structure: string);
 
     /// Code was written for this enchantment (0.1.19): an error when there is none.
     enchantment-code: func(name: string);

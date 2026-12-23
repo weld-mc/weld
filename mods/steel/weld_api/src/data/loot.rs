@@ -316,6 +316,11 @@ impl FileTables {
         self.tables.contains_key(key) || self.changed.contains_key(key)
     }
 
+    /// Whether there is such a table, a mod's or vanilla's.
+    pub(crate) fn exists(&self, key: &Identifier) -> bool {
+        self.has(key) || vanilla_tables().by_key(key).is_some()
+    }
+
     fn emit(&self, key: &Identifier, ctx: &mut LootContext<'_>, out: &mut LootOutput<'_>) -> LootResult<()> {
         if ctx.visited.contains(key) {
             log::warn!("Detected infinite loop in loot table {key}");
@@ -1917,7 +1922,7 @@ fn read_vanillas(reg: &mut super::super::Registrar<'_>, predicates: &HashMap<Ide
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(in super::super) mod tests {
     use steel_registry::item_stack::ItemStack;
     use steel_registry::{REGISTRY, vanilla_items};
     use steel_utils::BlockStateId;

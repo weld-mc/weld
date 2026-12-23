@@ -42,6 +42,10 @@ pub fn register(reg: &mut Registrar) {
         .per_chunk(6)
         .between(-48, 32)
         .register();
+    // Step 9h-3: two buildings saved with a structure block (`data/example_gems/structure/`). A shrine in forests, about one
+    // in 24 by 24 chunks, its chest filled from `chests/ruby_shrine`; and a stall that plains villages may build as a house.
+    reg.building("ruby_shrine").in_biomes("#minecraft:is_forest").every(24).register();
+    reg.add_to_pool("minecraft:village/plains/houses", "gem_stall", 10);
     // Settings beyond the copy's (players with Weld Client get them too): rubies stack to 16 and survive lava.
     reg.item("ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").stack_size(16).fire_resistant().trim_material("example_gems:ruby").register();
 

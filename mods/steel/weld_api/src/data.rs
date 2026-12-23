@@ -13,6 +13,7 @@ pub mod entries;
 pub(crate) mod features;
 pub mod loot;
 pub mod recipes;
+pub(crate) mod structures;
 pub mod tags;
 
 use std::borrow::Cow;
@@ -43,7 +44,9 @@ pub(crate) enum Kind {
     LootTable { key: String },
     /// `data/<ns>/<enchantment, damage_type, trim_material, ..>/<path>.json`: an entry of that registry.
     Entry { of: Of, key: String },
-    /// `data/<ns>/worldgen/<feature, placed_feature, processor_list>/<path>.json`.
+    /// `data/<ns>/structure/<path>.nbt`: what a structure block saves.
+    Template { key: String },
+    /// `data/<ns>/worldgen/<feature, placed_feature, processor_list, template_pool, structure, structure_set>/<path>.json`.
     World { folder: World, key: String },
     /// `data/<ns>/predicate/<path>.json`: the predicate `<ns>:<path>`, which loot tables may name.
     Predicate { key: String },
@@ -55,6 +58,9 @@ pub(crate) enum World {
     Feature,
     PlacedFeature,
     ProcessorList,
+    TemplatePool,
+    Structure,
+    StructureSet,
 }
 
 impl World {
@@ -64,6 +70,9 @@ impl World {
             Self::Feature => "feature",
             Self::PlacedFeature => "placed feature",
             Self::ProcessorList => "processor list",
+            Self::TemplatePool => "template pool",
+            Self::Structure => "structure",
+            Self::StructureSet => "structure set",
         }
     }
 }
@@ -169,6 +178,9 @@ pub(crate) fn classify(path: &str) -> Result<Kind, String> {
                 "feature" => World::Feature,
                 "placed_feature" => World::PlacedFeature,
                 "processor_list" => World::ProcessorList,
+                "template_pool" => World::TemplatePool,
+                "structure" => World::Structure,
+                "structure_set" => World::StructureSet,
                 "configured_feature" => return Err("`worldgen/configured_feature/` is the folder's old name; in 26.3 it's `worldgen/feature/`".into()),
                 _ => return Err(format!("Weld doesn't read `worldgen/{sub}` data files")),
             };
@@ -179,7 +191,14 @@ pub(crate) fn classify(path: &str) -> Result<Kind, String> {
             }
             Ok(Kind::World { folder, key: format!("{ns}:{name}") })
         }
-        "recipes" | "loot_tables" => Err(format!("`{kind}/` is the folder's old name; since 1.21 it's `{}/`", kind.trim_end_matches('s'))),
+        "structure" => {
+            let Some(name) = inner.strip_suffix(".nbt") else { return Err("a structure file must be a .nbt file, what a structure block saves (what is built where goes in `worldgen/structure/`)".into()) };
+            if name.is_empty() || !name.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/')) {
+                return Err(format!("\"{name}\" is not a valid structure file name (a-z, 0-9, _, -, . and /)"));
+            }
+            Ok(Kind::Template { key: format!("{ns}:{name}") })
+        }
+        "recipes" | "loot_tables" | "structures" => Err(format!("`{kind}/` is the folder's old name; since 1.21 it's `{}/`", kind.trim_end_matches('s'))),
         _ => Err(format!("Weld doesn't read `{kind}` data files")),
     }
 }
