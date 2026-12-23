@@ -69,9 +69,12 @@ pub fn register(reg: &mut Registrar) {
             }
         })
         .register();
+    let ring = reg.sound("ring").subtitle("Glow rings").range(12.0).register();
+    let _ = reg.particle("glint").glows().rises().tint(0x123456).register();
     let block = reg
         .block("glow_block")
         .copy_of("minecraft:glowstone")
+        .sounds(BlockSounds::of("minecraft:amethyst_block").step(ring).pitch(0.5))
         .looks_like("minecraft:sea_lantern")
         .strength(1.0)
         .mined_with(Tool::Pickaxe, Tier::Wood)
@@ -144,6 +147,12 @@ pub fn register(reg: &mut Registrar) {
             if is_lit(&ctx.state()) {
                 let p = ctx.pos();
                 ctx.world().drop_items(Pos { y: p.y + 1, ..p }, [("minecraft:glowstone_dust", 1)]);
+                ctx.world().sound(p, "minecraft:block.bell.use").volume(0.5).pitch(2.0).kind(SoundKind::Records).play();
+                ctx.world().particles(p, "minecraft:heart").at(0.5, 1.25, 0.5).send();
+                ctx.world().particles(p, Particle::dust(0xFF0000, 1.0)).count(3).spread(0.5).speed(0.1).send();
+                ctx.world().particles(p, Particle::block("minecraft:stone")).send();
+                ctx.world().particles(p, "minecraft:dust").send(); // it takes a colour: an error in the log
+                ctx.world().sound(p, "minecraft:block.bell.usd").play(); // no such sound: an error in the log
             }
         })
         .register();
@@ -223,6 +232,7 @@ pub fn register(reg: &mut Registrar) {
             let cooked = kept.cooked("smelting", "items").map_or(0, |c| c.ticks + c.count + c.item.len() as i32);
             kept.set_data("heat", 1000 * moved + cooked + kept.fuel_ticks("items") + kept.slots("items").len() as i32);
             kept.send_to_viewers("used", b"x");
+            ctx.play_sound("minecraft:ui.button.click");
             Used::Handled
         })
         .on_block_tick(|ctx| {

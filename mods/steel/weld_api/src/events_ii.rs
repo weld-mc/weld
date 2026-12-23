@@ -508,6 +508,10 @@ impl PlayerEvent<'_> {
     pub fn break_block_as_player(&self, pos: Pos) {
         self.asked.break_block(self.player, pos.into());
     }
+    /// Plays a sound only this player hears: the mod's own (`Registrar::sound`) or a name.
+    pub fn play_sound(&self, sound: impl AsRef<str>) {
+        super::sounds::play_to(self.player, self.owner, sound.as_ref());
+    }
     /// Sends `data` to the mod's client part in this player's game, on `channel`; dropped for a player whose
     /// game doesn't run it (`has_client_code`).
     pub fn send_to_client(&self, channel: &str, data: &[u8]) {

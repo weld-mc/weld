@@ -3,7 +3,7 @@
 // Versions (wasm.md §1): additions go in a patch version while on 0.1 (a mod built for 0.1.0 runs on a
 // 0.1.1 server); the server reads a mod's version from its imports. Builders and contexts are resources,
 // not records, so they can grow without breaking older mods.
-package weld:api@0.1.18;
+package weld:api@0.1.19;
 
 /// Declared drops (`loot_model.rs`): a mod's `Loot` as a flat list of nodes. Children come before their
 /// parent, the root is last, and a node only points back (the server refuses a list that doesn't). Added in
@@ -85,6 +85,23 @@ interface hooks {
     /// A block's default state, as "minecraft:redstone_lamp"; none if there's no such block (0.1.2).
     state-of: func(block: string) -> option<block-state>;
 
+    /// Which of the game's volume sliders a sound is under (0.1.19).
+    enum sound-kind { master, music, records, weather, blocks, hostile, neutral, players, ambient, voice, ui }
+
+    /// Plays a sound, by its full name, that only this player (by id) hears (0.1.19); nothing when they're offline.
+    play-sound-to: func(player-id: string, sound: string);
+
+    /// What some of vanilla's particles take with them (0.1.19): colours are 0xRRGGBB, dust has a size too, and one can
+    /// fade from the first colour to the second; a block or item by its full name.
+    variant particle-with {
+        nothing,
+        dust(tuple<u32, f32>),
+        dust-fade(tuple<u32, u32, f32>),
+        block(string),
+        item(string),
+        color(u32),
+    }
+
     /// The world, for hooks that may change it (0.1.2). Reads are immediate; changes are applied when the
     /// hook returns, in order.
     resource %world {
@@ -101,6 +118,12 @@ interface hooks {
         number: func(pos: pos, name: string) -> option<s32>;
         /// Moves up to `n` of a number both blocks keep, as far as there is and fits (0.1.18).
         move-number: func(%from: pos, to: pos, name: string, n: s32);
+        /// Plays a sound, by its full name, at a block for everyone near (0.1.19), applied with the hook's changes. A name
+        /// that isn't a sound is an error in the server's log.
+        play-sound: func(pos: pos, sound: string, kind: sound-kind, volume: f32, pitch: f32);
+        /// Shows particles to everyone near (0.1.19), applied with the hook's changes: `at` is the place in the block, from
+        /// its corner. A name that isn't a particle is an error in the server's log.
+        send-particles: func(pos: pos, at: tuple<f64, f64, f64>, particle: string, takes: particle-with, count: u32, spread: f32, speed: f32);
         /// The world's saved value for a declared key (`declare-data`), as JSON bytes (0.1.15).
         data: func(key: string) -> option<list<u8>>;
         /// Sets (`some`) or removes (`none`) the world's value, applied with the hook's changes.
@@ -632,6 +655,39 @@ interface hooks {
 interface registrar {
     use loot.{loot-node, tool, tier};
 
+    /// Adds a sound, `<mod id>:<name>` (0.1.19): the text for players who have subtitles on, and how far it's heard in
+    /// blocks if that's fixed. Returns its full name.
+    sound: func(name: string, subtitle: option<string>, range: option<f32>) -> string;
+
+    /// How a mod's particle looks and moves (0.1.19): its size in blocks, its time in ticks, its gravity (below 0 it
+    /// rises), a colour to multiply its picture with (0xRRGGBB).
+    record particle-look {
+        size: f32,
+        lasts: u32,
+        gravity: f32,
+        glows: bool,
+        fades: bool,
+        tint: u32,
+        collides: bool,
+        always-shown: bool,
+    }
+
+    /// Adds a particle, `<mod id>:<name>` (0.1.19). Returns its full name.
+    particle: func(name: string, look: particle-look) -> string;
+
+    /// A block's sounds (0.1.19), by their full names: another block's first (`like`), then these; what's left out stays
+    /// the copied block's.
+    record block-sounds {
+        like: option<string>,
+        %break: option<string>,
+        step: option<string>,
+        place: option<string>,
+        hit: option<string>,
+        fall: option<string>,
+        volume: option<f32>,
+        pitch: option<f32>,
+    }
+
     /// A block being built; finish with `register`.
     resource block-builder {
         /// `<mod id>:<name>`.
@@ -649,6 +705,8 @@ interface registrar {
         friction: func(value: f32);
         /// Which tool, of which tier, it needs to drop anything (0.1.1).
         mined-with: func(tool: tool, tier: tier);
+        /// Its own sounds (0.1.19).
+        sounds: func(sounds: block-sounds);
         /// Its base behaviour is the copied block's own (0.1.1).
         vanilla-behavior: func();
         /// What it drops (0.1.1).

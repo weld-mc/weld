@@ -70,6 +70,7 @@ pub mod loot;
 pub mod menus;
 pub mod migrate;
 pub mod package;
+pub mod particles;
 pub mod permissions;
 pub mod player_breaks;
 pub mod convert;
@@ -82,6 +83,7 @@ pub mod settings;
 pub mod settings_command;
 pub mod settings_file;
 pub mod settings_live;
+pub mod sounds;
 pub(crate) use settings_live::settings_reload;
 pub mod swap;
 pub mod world;
@@ -258,6 +260,15 @@ pub struct Registered {
     pub vanilla_menu_types: usize,
     /// How many block entity types there are before `weld:block`: its number, on clients too.
     pub vanilla_block_entity_types: usize,
+    /// How many sounds vanilla has: the mods' follow, by number.
+    pub vanilla_sound_events: usize,
+    /// The mods' sounds, in registration order (`Registrar::sound`).
+    pub sounds: Vec<sounds::ModSound>,
+    /// How many particle types vanilla has, and the mods', in registration order (`Registrar::particle`).
+    pub vanilla_particle_types: usize,
+    pub particles: Vec<particles::ParticleKind>,
+    /// The blocks that sound different from the block they copy.
+    pub block_sounds: Vec<(Identifier, SoundType)>,
     /// The mod screens, in registration order (`Registrar::menu`).
     pub menus: Vec<std::sync::Arc<menus::MenuDef>>,
     /// The blocks that keep items or numbers, by block id (`kept`).
@@ -330,6 +341,8 @@ impl Registered {
             self.client.iter().any(|e| e.block.is_some_and(|b| b.immovable)),
             self.client.iter().any(|e| e.block.is_some_and(|b| b.holds_items)) || self.menus.iter().any(|m| !m.layout.groups.is_empty()),
             self.kept.values().any(|k| !k.layout.shows.is_empty()),
+            !self.sounds.is_empty() || !self.block_sounds.is_empty(),
+            !self.particles.is_empty(),
         )
     }
 
@@ -406,6 +419,8 @@ impl<'a> Registrar<'a> {
             vanilla_items: registry.items.len(),
             vanilla_menu_types: registry.menu_types.len(),
             vanilla_block_entity_types: registry.block_entity_types.len(),
+            vanilla_sound_events: registry.sound_events.len(),
+            vanilla_particle_types: registry.particle_types.len(),
             ..Registered::default()
         };
         Self {
@@ -666,6 +681,7 @@ impl<'a> Registrar<'a> {
             vanilla: false,
             hooks: hooks::HookSet::default(),
             light: None,
+            sounds: None,
             keeps: kept::Keeps::default(),
         }
     }
@@ -806,6 +822,19 @@ impl<'a> Registrar<'a> {
         menus::MenuBuilder::new(self, name)
     }
 
+    /// Starts a sound, `<mod id>:<name>`, for the mod's `assets/<mod id>/sounds/<name>.ogg` (step9g.md); with `<name>_1.ogg`,
+    /// `<name>_2.ogg`, .. one is picked each time. Finish with `register()`, and play it with `ctx.world().sound(pos, it)`.
+    pub fn sound(&mut self, name: &str) -> sounds::SoundBuilder<'_, 'a> {
+        sounds::SoundBuilder::new(self, name)
+    }
+
+    /// Starts a particle, `<mod id>:<name>`, for the mod's `assets/<mod id>/textures/particle/<name>.png` (step9g.md); with
+    /// `<name>_0.png`, `<name>_1.png`, .. they're shown one after another. Finish with `register()`, and show it with
+    /// `ctx.world().particles(pos, it)`.
+    pub fn particle(&mut self, name: &str) -> particles::ParticleBuilder<'_, 'a> {
+        particles::ParticleBuilder::new(self, name)
+    }
+
     /// Starts a HUD element, `<mod id>:<name>` (client.md 8d): a bar, a line of text or an icon, placed on the
     /// screen. A hook with a player sets it for them: `ctx.hud().set(bar, 0.4)`. Weld Client draws it.
     pub fn hud(&mut self, name: &str) -> hud::HudBuilder<'_, 'a> {
@@ -908,6 +937,7 @@ pub struct BlockBuilder<'r, 'a> {
     vanilla: bool,
     hooks: hooks::HookSet,
     light: Option<settings::Light>,
+    sounds: Option<sounds::BlockSounds>,
     keeps: kept::Keeps,
 }
 
@@ -1119,7 +1149,14 @@ impl BlockBuilder<'_, '_> {
         self
     }
 
-    /// Its sounds (one of `steel_registry::sound_types`).
+    /// Its sounds, by name or a mod's own: `.sounds(BlockSounds::new().step(chime))` changes one,
+    /// `BlockSounds::of("minecraft:amethyst_block")` takes another block's.
+    pub fn sounds(mut self, sounds: sounds::BlockSounds) -> Self {
+        self.sounds = Some(sounds);
+        self
+    }
+
+    /// Its sounds (one of `steel_registry::sound_types`; native mods only).
     pub fn sound(self, sound: SoundType) -> Self {
         self.configure(move |c| c.sound_type = sound)
     }
@@ -1204,6 +1241,18 @@ impl BlockBuilder<'_, '_> {
         config.requires_correct_tool_for_drops = self.mined.is_some();
         for change in self.changes {
             change(&mut config);
+        }
+        if let Some(set) = &self.sounds {
+            match sounds::of_block(reg, config.sound_type, set) {
+                Ok(s) => config.sound_type = s,
+                Err(why) => {
+                    reg.error(format_args!("block \"{key}\": {why}"));
+                    return ModBlock(None);
+                }
+            }
+        }
+        if !sounds::same(&config.sound_type, &source.config.sound_type) {
+            reg.out.block_sounds.push((key.clone(), config.sound_type));
         }
         if keeps.is_some() {
             // SteelMC's pistons leave blocks with a block entity alone; the client must agree.
@@ -1649,6 +1698,12 @@ pub fn start_check(
         let missing = registered().map(|r| bundle::missing_sprites(r, &bundle::asset_paths(r))).unwrap_or_default();
         if missing.is_empty() { Ok(()) } else { Err(format!("Weld: the content bundle can't be built: {}", missing.join("; "))) }
     });
+    if let (Ok(()), Some(r)) = (&outcome, registered()) {
+        let assets = bundle::assets(r);
+        for why in sounds::warnings(r, &assets).into_iter().chain(particles::warnings(r, &assets)) {
+            log::warn!("[Weld API] {why}");
+        }
+    }
     match outcome {
         Ok(()) => log::info!("[Weld API] start check passed ({})", root.join(content::FILE).display()),
         Err(message) => *result = Err(message),

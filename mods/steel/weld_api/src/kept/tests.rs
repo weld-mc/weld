@@ -166,6 +166,7 @@ pub(crate) fn register_test_blocks(reg: &mut Registrar<'_>) {
             let cooked = kept.cooked("smelting", "items").map_or(0, |c| c.ticks + c.count + c.item.len() as i32);
             kept.set_data("heat", 1000 * moved + cooked + kept.fuel_ticks("items") + kept.slots("items").len() as i32);
             kept.send_to_viewers("used", b"x");
+            ctx.play_sound("minecraft:ui.button.click");
             Used::Handled
         })
         .on_block_tick(|ctx| {
@@ -1254,7 +1255,7 @@ fn only_shown_items_are_sent_and_only_when_they_change() {
 #[test]
 fn without_weld_client_nothing_is_shown_until_a_restart() {
     let off = super::AtomicBool::new(false);
-    assert!(super::stays_off(true, &off));
-    assert!(!super::stays_off(false, &off));
-    assert!(!super::stays_off(true, &off), "a player without it may still be here");
+    assert!(super::still_on(true, &off));
+    assert!(!super::still_on(false, &off));
+    assert!(!super::still_on(true, &off), "a player without it may still be here");
 }

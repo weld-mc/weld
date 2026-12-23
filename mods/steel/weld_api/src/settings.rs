@@ -175,9 +175,9 @@ impl Light {
 /// version, raised to the newest feature its content uses: 3 for item settings and light (8a), 4 for
 /// creative tabs (8b), 5 for mod screens (8c), 6 for HUD elements and keys (8d), 7 for client code (8f), 8 for
 /// blocks with `on_used`, which the client lets take the click, 9 for blocks pistons can't move (9f-1), 10 for slot groups
-/// and blocks whose item holds what's in them (9f-4), 11 for blocks that show items (9f-6).
+/// and blocks whose item holds what's in them (9f-4), 11 for blocks that show items (9f-6), 12 for sounds and blocks' own (9g-1), 13 for particles (9g-2).
 #[must_use]
-pub fn bundle_format(uses_settings: bool, uses_tabs: bool, uses_menus: bool, uses_hud_or_keys: bool, uses_code: bool, uses_used: bool, uses_immovable: bool, uses_groups_or_holding: bool, uses_shown: bool) -> u32 {
+pub fn bundle_format(uses_settings: bool, uses_tabs: bool, uses_menus: bool, uses_hud_or_keys: bool, uses_code: bool, uses_used: bool, uses_immovable: bool, uses_groups_or_holding: bool, uses_shown: bool, uses_sounds: bool, uses_particles: bool) -> u32 {
     const FLOOR: u32 = 2; // 26.3's: the format Weld Client 0.1.x's line started at
     let mut format = FLOOR;
     if uses_settings {
@@ -206,6 +206,12 @@ pub fn bundle_format(uses_settings: bool, uses_tabs: bool, uses_menus: bool, use
     }
     if uses_shown {
         format = format.max(11);
+    }
+    if uses_sounds {
+        format = format.max(12);
+    }
+    if uses_particles {
+        format = format.max(13);
     }
     format
 }

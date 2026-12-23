@@ -6,6 +6,9 @@
 use weld_mod::hooks::Hand;
 use weld_mod::prelude::*;
 
+/// How long the polisher's hum is, in ticks.
+const HUM_TICKS: i32 = 20;
+
 pub fn register(reg: &mut Registrar) {
     // Step 9e's settings: Weld keeps them in `config/weld/example_gems.toml`, each under its help and limits.
     let sense_radius = reg.setting("sense_radius", 8).range(1, 16).help("How far ruby sense (the K key) reaches, in blocks.").register();
@@ -79,6 +82,10 @@ pub fn register(reg: &mut Registrar) {
     reg.item("polished_ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").stack_size(16).fire_resistant().register();
     // Step 9c-2's block data: each polisher counts the rubies it polished; breaking it loses the count.
     let polished = reg.block_data::<u32>("polished");
+    // Step 9g-1: its hum, `assets/example_gems/sounds/polish_hum.ogg`; Weld writes the `sounds.json`.
+    let hum = reg.sound("polish_hum").subtitle("Polisher hums").register();
+    // Step 9g-2: its sparkle, `textures/particle/ruby_sparkle.png`.
+    let sparkle = reg.particle("ruby_sparkle").glows().rises().fades().size(0.15).lasts(25).register();
     let polisher = reg
         .menu("polisher")
         .slot("input", 56, 35)
@@ -134,7 +141,15 @@ pub fn register(reg: &mut Registrar) {
                 _ => ctx.sleep(),
             },
             _ if ctx.count("input") == 0 => ctx.set_data("progress", 0), // the ruby was taken out
-            n if n < polish_ticks => ctx.set_data("progress", n + 1),
+            n if n < polish_ticks => {
+                if n % HUM_TICKS == 1 {
+                    ctx.world().sound(ctx.pos(), hum).volume(0.4).play();
+                }
+                if n % 4 == 1 {
+                    ctx.world().particles(ctx.pos(), sparkle).at(0.5, 1.2, 0.5).spread(0.2).speed(0.01).send();
+                }
+                ctx.set_data("progress", n + 1);
+            }
             _ => {
                 // With a full output it waits here, the bar full.
                 if ctx.convert("input", 1, "output", "example_gems:polished_ruby", 1) {
@@ -177,10 +192,13 @@ pub fn register(reg: &mut Registrar) {
     // A storage block of nine rubies. Its drops (`loot_table/blocks/ruby_block.json`), its recipes (both ways,
     // and smelting the ore) and its `c:storage_blocks` tags are data files (`data/`), as a Fabric mod ships
     // them.
+    // Walking on it chimes, one of two sounds each time (`ruby_step_1.ogg`, `ruby_step_2.ogg`); the rest is amethyst's.
+    let step = reg.sound("ruby_step").subtitle("Ruby chimes").register();
     let block = reg
         .block("ruby_block")
         .copy_of("minecraft:emerald_block")
         .looks_like("minecraft:redstone_block")
+        .sounds(BlockSounds::of("minecraft:amethyst_block").step(step))
         .mined_with(Tool::Pickaxe, Tier::Iron)
         .register();
     reg.block_item(block);

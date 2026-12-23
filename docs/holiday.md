@@ -1,7 +1,7 @@
 # For Sjims: what to test after the holiday
 
 In order; each is a few minutes on the test server. Weld is on the branch `holiday`; nothing is merged or released.
-Weld Client: `weld-client/build/libs/weld-client-0.1.10.jar` (branch `holiday` there too).
+Weld Client: `weld-client/build/libs/weld-client-0.1.11.jar` (branch `holiday` there too).
 
 | # | Step | Try | Should happen |
 |---|---|---|---|
@@ -18,6 +18,10 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.10.jar` (branch `holiday` t
 | 11 | 9f-5 | Name a Ruby Polisher on an anvil, place it, break it | It drops with its name (a loot file with `copy_components`) |
 | 12 | 9f-6 | Put rubies in the polisher and close it, watch it finish; look from the side and from far away | The ruby lies on top at the left, the polished one at the right, lit as the air above; both go when you take them out |
 | 13 | 9f-6 | Break the polisher, place a new one, rejoin | No ruby left floating; after rejoining the shown ones are there |
+| 14 | 9g-1 | Polish a ruby and listen, then walk away | A soft hum while it works, from the polisher, quieter further off; with subtitles on: "Polisher hums" |
+| 15 | 9g-1 | Walk on Ruby Blocks, then break and place one | Each step chimes (two sounds in turn, at random); breaking and placing sound like amethyst |
+| 16 | 9g-2 | Watch the polisher while it works | Small red sparkles rise from its top and fade, bright also at night |
+| 17 | 9g-2 | Set Particles to Minimal in the video settings | Fewer or no sparkles; nothing else changes |
 
 ## Decided by Claude meanwhile (easy to change)
 

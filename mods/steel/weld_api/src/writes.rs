@@ -23,6 +23,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use steel_registry::blocks::BlockRef;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::items::ItemRef;
+use steel_registry::sound_event::SoundEventRef;
+use steel_protocol::packets::game::SoundSource;
 use steel_utils::types::UpdateFlags;
 use steel_utils::{BlockPos, BlockStateId};
 
@@ -41,6 +43,10 @@ pub(crate) enum Change {
     /// Items, or part of a number, from one block to another (`kept::moving`).
     Items { from: BlockPos, to: BlockPos, item: Option<ItemRef>, n: i32 },
     Number { from: BlockPos, to: BlockPos, name: String, n: i32 },
+    /// A sound everyone near hears (`sounds`).
+    Sound { pos: BlockPos, sound: SoundEventRef, source: SoundSource, volume: f32, pitch: f32 },
+    /// Particles everyone near sees (`particles`).
+    Particles(Box<super::particles::Burst>),
     /// A saved data change (api.md 9c): `Some` sets, `None` removes.
     Data { slot: super::saved::Slot, key: &'static str, value: Option<Vec<u8>> },
 }
@@ -171,6 +177,8 @@ impl Writes {
                 }
                 Change::Items { from, to, item, n } => super::kept::moving::items(&w.world, from, to, item, n, w.by),
                 Change::Number { from, to, name, n } => super::kept::moving::amount(&w.world, from, to, &name, n),
+                Change::Sound { pos, sound, source, volume, pitch } => super::sounds::play(&w.world, pos, sound, source, volume, pitch),
+                Change::Particles(burst) => super::particles::send(&w.world, *burst),
                 Change::Data { slot, key, value } => super::saved::apply(Some(&w.world), slot, key, value),
             }
             APPLYING_FOR.set(outer);

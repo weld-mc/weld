@@ -508,6 +508,11 @@ at = "head"
 hook = "no_inventory_inside_a_mod"
 
 # A container's name and lock, as vanilla's containers have them.
+# Which payload a particle type takes, so a mod's wrong one is an error with its name and not a panic (step9g.md).
+[[widen]]
+file = "steel-registry/src/particle_type.rs"
+target = "ParticleType::expected_type_key"
+
 [[widen]]
 file = "steel-core/src/block_entity/mod.rs"
 visibility = "crate"

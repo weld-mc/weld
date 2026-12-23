@@ -128,6 +128,10 @@ pub mod events {
         pub fn break_block_as_player(&self, at: Pos) {
             self.0.break_block_as_player(super::hooks::host_pos(at));
         }
+        /// Plays a sound only this player hears: the mod's own (`Registrar::sound`) or a name.
+        pub fn play_sound(&self, sound: impl AsRef<str>) {
+            super::host_hooks::play_sound_to(&self.player_id(), sound.as_ref());
+        }
         /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
         /// dropped for a player whose game doesn't run it (`has_client_code`).
         pub fn send_to_client(&self, channel: &str, data: &[u8]) {
@@ -174,6 +178,10 @@ pub mod events {
         pub fn break_block_as_player(&self, at: Pos) {
             self.0.break_block_as_player(super::hooks::host_pos(at));
         }
+        /// Plays a sound only this player hears: the mod's own (`Registrar::sound`) or a name.
+        pub fn play_sound(&self, sound: impl AsRef<str>) {
+            super::host_hooks::play_sound_to(&self.player_id(), sound.as_ref());
+        }
         /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
         /// dropped for a player whose game doesn't run it (`has_client_code`).
         pub fn send_to_client(&self, channel: &str, data: &[u8]) {
@@ -214,6 +222,10 @@ pub mod events {
         /// checked again then (the same block, the same item in hand). At most 64 wait per player.
         pub fn break_block_as_player(&self, at: Pos) {
             self.0.break_block_as_player(super::hooks::host_pos(at));
+        }
+        /// Plays a sound only this player hears: the mod's own (`Registrar::sound`) or a name.
+        pub fn play_sound(&self, sound: impl AsRef<str>) {
+            super::host_hooks::play_sound_to(&self.player_id(), sound.as_ref());
         }
         /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
         /// dropped for a player whose game doesn't run it (`has_client_code`).
@@ -789,6 +801,10 @@ pub mod events_ii {
         pub fn break_block_as_player(&self, at: Pos) {
             self.0.break_block_as_player(super::hooks::host_pos(at));
         }
+        /// Plays a sound only this player hears: the mod's own (`Registrar::sound`) or a name.
+        pub fn play_sound(&self, sound: impl AsRef<str>) {
+            super::host_hooks::play_sound_to(&self.player_id(), sound.as_ref());
+        }
         /// Sends `data` to the mod's client part in this player's game, on `channel` (when the handler returns).
         pub fn send_to_client(&self, channel: &str, data: &[u8]) {
             self.0.send_to_client(channel, data);
@@ -1071,6 +1087,10 @@ pub mod menus {
     pub struct MenuContext<'a>(&'a host_hooks::MenuContext);
 
     impl MenuContext<'_> {
+        /// Plays a sound only this player hears: the mod's own (`Registrar::sound`) or a name.
+        pub fn play_sound(&self, sound: impl AsRef<str>) {
+            super::host_hooks::play_sound_to(&self.player_id(), sound.as_ref());
+        }
         /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
         /// dropped for a player whose game doesn't run it (`has_client_code`).
         pub fn send_to_client(&self, channel: &str, data: &[u8]) {
@@ -1365,6 +1385,10 @@ pub mod keys {
     pub struct KeyContext<'a>(&'a host_hooks::KeyContext);
 
     impl KeyContext<'_> {
+        /// Plays a sound only this player hears: the mod's own (`Registrar::sound`) or a name.
+        pub fn play_sound(&self, sound: impl AsRef<str>) {
+            super::host_hooks::play_sound_to(&self.player_id(), sound.as_ref());
+        }
         /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
         /// dropped for a player whose game doesn't run it (`has_client_code`).
         pub fn send_to_client(&self, channel: &str, data: &[u8]) {
@@ -1448,6 +1472,10 @@ pub mod messages {
     pub struct MessageContext<'a>(&'a host_hooks::MessageContext);
 
     impl MessageContext<'_> {
+        /// Plays a sound only this player hears: the mod's own (`Registrar::sound`) or a name.
+        pub fn play_sound(&self, sound: impl AsRef<str>) {
+            super::host_hooks::play_sound_to(&self.player_id(), sound.as_ref());
+        }
         /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
         /// dropped for a player whose game doesn't run it (`has_client_code`).
         pub fn send_to_client(&self, channel: &str, data: &[u8]) {
@@ -2253,6 +2281,8 @@ pub mod prelude {
     pub use super::events::Verdict;
     pub use super::events_ii::UseVerdict;
     pub use super::hud::{Anchor, ModHud};
+    pub use super::particles::{ModParticle, Particle};
+    pub use super::sounds::{BlockSounds, Sound, SoundKind};
     pub use super::keys::{KeyContext, ModKey};
     pub use super::messages::MessageContext;
     pub use super::menus::{Fill, MenuContext, ModMenu};
@@ -2263,6 +2293,182 @@ pub mod prelude {
     pub use super::saved::{BlockData, ChunkData, PlayerData, ServerData, WorldData};
     pub use super::state::ModState;
     pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, OtherBlock, Registrar};
+}
+
+/// Particles (step9g.md): `let sparkle = reg.particle("ruby_sparkle").glows().rises().register();` for
+/// `assets/<mod id>/textures/particle/ruby_sparkle.png`, then `ctx.world().particles(ctx.pos(), sparkle).count(5).send()`.
+pub mod particles {
+    use super::{host, host_hooks};
+
+    /// The same file as woven mods'.
+    #[path = "../../../../mods/steel/weld_api/src/particle.rs"]
+    mod words;
+    pub use words::{Look, ModParticle, Particle};
+    use words::With;
+
+    /// A particle being added (`Registrar::particle`).
+    #[must_use = "finish the particle with .register()"]
+    pub struct ParticleBuilder {
+        pub(crate) name: String,
+        pub(crate) look: Look,
+    }
+
+    impl ParticleBuilder {
+        words::look_words!();
+
+        /// Adds the particle, `<mod id>:<name>`.
+        pub fn register(self) -> ModParticle {
+            let l = self.look;
+            let look = host::ParticleLook {
+                size: l.size,
+                lasts: l.lasts,
+                gravity: l.gravity,
+                glows: l.glows,
+                fades: l.fades,
+                tint: l.tint,
+                collides: l.collides,
+                always_shown: l.always_shown,
+            };
+            ModParticle(Box::leak(host::particle(&self.name, look).into_boxed_str()))
+        }
+    }
+
+    /// Particles about to be shown (`ctx.world().particles(pos, sparkle)`): `.send()` them.
+    #[must_use = "they're seen once you .send() them"]
+    pub struct WorldParticles<'a> {
+        pub(crate) world: &'a host_hooks::World,
+        pub(crate) particle: Particle,
+        pub(crate) pos: host_hooks::Pos,
+        pub(crate) at: (f64, f64, f64),
+        pub(crate) count: u32,
+        pub(crate) spread: f32,
+        pub(crate) speed: f32,
+    }
+
+    impl WorldParticles<'_> {
+        /// Where in the block, from its corner (its middle until set): `.at(0.5, 1.1, 0.5)` is just above it.
+        pub const fn at(mut self, x: f64, y: f64, z: f64) -> Self {
+            self.at = (x, y, z);
+            self
+        }
+        /// How many (1 until set, at most 1000).
+        pub const fn count(mut self, count: u32) -> Self {
+            self.count = count;
+            self
+        }
+        /// How far around the place they are, in blocks: most within this, some a bit further.
+        pub const fn spread(mut self, blocks: f32) -> Self {
+            self.spread = blocks;
+            self
+        }
+        /// How fast they fly off, any way, in blocks a tick (0 until set).
+        pub const fn speed(mut self, speed: f32) -> Self {
+            self.speed = speed;
+            self
+        }
+        /// Shows them to everyone within 32 blocks (512 for `.always_shown()`), when the hook returns.
+        pub fn send(self) {
+            use host_hooks::ParticleWith as W;
+            let with = match self.particle.with {
+                With::Nothing => W::Nothing,
+                With::Dust(rgb, size) => W::Dust((rgb, size)),
+                With::DustFade(from, to, size) => W::DustFade((from, to, size)),
+                With::Block(name) => W::Block(name),
+                With::Item(name) => W::Item(name),
+                With::Color(rgb) => W::Color(rgb),
+            };
+            self.world.send_particles(self.pos, self.at, &self.particle.name, &with, self.count, self.spread, self.speed);
+        }
+    }
+}
+
+/// Sounds (step9g.md): `let hum = reg.sound("polish_hum").register();` for `assets/<mod id>/sounds/polish_hum.ogg`, then
+/// `ctx.world().sound(ctx.pos(), hum).play()` in a hook, or a block's own with `.sounds(BlockSounds::new().step(chime))`.
+pub mod sounds {
+    use super::{host, host_hooks};
+
+    /// The same file as woven mods'.
+    #[path = "../../../../mods/steel/weld_api/src/sound.rs"]
+    mod words;
+    pub use words::{BlockSounds, Sound, SoundKind};
+
+    /// A sound being added (`Registrar::sound`).
+    #[must_use = "finish the sound with .register()"]
+    pub struct SoundBuilder {
+        pub(crate) name: String,
+        pub(crate) subtitle: Option<String>,
+        pub(crate) range: Option<f32>,
+    }
+
+    impl SoundBuilder {
+        /// What players with subtitles on read when it plays ("Polisher hums"). A `subtitles.<mod>.<name>` in the mod's
+        /// language files wins.
+        pub fn subtitle(mut self, text: &str) -> Self {
+            self.subtitle = Some(text.to_owned());
+            self
+        }
+        /// How far it's heard, in blocks, however loud it's played. Without it: 16, further when louder.
+        pub const fn range(mut self, blocks: f32) -> Self {
+            self.range = Some(blocks);
+            self
+        }
+        /// Adds the sound, `<mod id>:<name>`.
+        pub fn register(self) -> Sound {
+            Sound(Box::leak(host::sound(&self.name, self.subtitle.as_deref(), self.range).into_boxed_str()))
+        }
+    }
+
+    pub(crate) fn wire(s: BlockSounds) -> host::BlockSounds {
+        let [break_, step, place, hit, fall] = s.sounds;
+        host::BlockSounds { like: s.like, break_, step, place, hit, fall, volume: s.volume, pitch: s.pitch }
+    }
+
+    /// A sound about to be played in the world (`ctx.world().sound(pos, hum)`): `.play()` it.
+    #[must_use = "it's heard once you .play() it"]
+    pub struct WorldSound<'a> {
+        pub(crate) world: &'a host_hooks::World,
+        pub(crate) sound: String,
+        pub(crate) pos: host_hooks::Pos,
+        pub(crate) kind: SoundKind,
+        pub(crate) volume: f32,
+        pub(crate) pitch: f32,
+    }
+
+    impl WorldSound<'_> {
+        /// How loud (1.0 until set). Above 1.0 it's heard from further away.
+        pub const fn volume(mut self, volume: f32) -> Self {
+            self.volume = volume;
+            self
+        }
+        /// How high, 0.5 to 2.0 (1.0 until set).
+        pub const fn pitch(mut self, pitch: f32) -> Self {
+            self.pitch = pitch;
+            self
+        }
+        /// Its volume slider (`Blocks` until set).
+        pub const fn kind(mut self, kind: SoundKind) -> Self {
+            self.kind = kind;
+            self
+        }
+        /// Plays it for everyone near, when the hook returns.
+        pub fn play(self) {
+            use host_hooks::SoundKind as W;
+            let kind = match self.kind {
+                SoundKind::Master => W::Master,
+                SoundKind::Music => W::Music,
+                SoundKind::Records => W::Records,
+                SoundKind::Weather => W::Weather,
+                SoundKind::Blocks => W::Blocks,
+                SoundKind::Hostile => W::Hostile,
+                SoundKind::Neutral => W::Neutral,
+                SoundKind::Players => W::Players,
+                SoundKind::Ambient => W::Ambient,
+                SoundKind::Voice => W::Voice,
+                SoundKind::Ui => W::Ui,
+            };
+            self.world.play_sound(self.pos, &self.sound, kind, self.volume, self.pitch);
+        }
+    }
 }
 
 /// Settings' values (the same file as woven mods').
@@ -2583,6 +2789,31 @@ pub mod hooks {
         pub fn move_items<'s>(&self, from: Pos, to: Pos, item: impl Into<Option<&'s str>>, n: i32) {
             self.0.move_items(host_pos(from), host_pos(to), item.into(), n);
         }
+        /// A sound at a block, for everyone near: `ctx.world().sound(ctx.pos(), hum).volume(0.5).play()`. The mod's own
+        /// (`Registrar::sound`) or a name, "minecraft:block.anvil.land".
+        pub fn sound(&self, at: Pos, sound: impl AsRef<str>) -> super::sounds::WorldSound<'_> {
+            super::sounds::WorldSound {
+                world: &self.0,
+                sound: sound.as_ref().to_owned(),
+                pos: host_pos(at),
+                kind: super::sounds::SoundKind::default(),
+                volume: 1.0,
+                pitch: 1.0,
+            }
+        }
+        /// Particles at a block, for everyone near: `ctx.world().particles(ctx.pos(), sparkle).count(5).spread(0.5).send()`. The
+        /// mod's own (`Registrar::particle`), a name such as "minecraft:heart", or a `Particle::dust(0xE0115F, 1.0)`.
+        pub fn particles(&self, at: Pos, particle: impl Into<super::particles::Particle>) -> super::particles::WorldParticles<'_> {
+            super::particles::WorldParticles {
+                world: &self.0,
+                particle: particle.into(),
+                pos: host_pos(at),
+                at: (0.5, 0.5, 0.5),
+                count: 1,
+                spread: 0.0,
+                speed: 0.0,
+            }
+        }
         /// The number `name` of the block at `pos` (its own `.number` or progress bar), any mod's; `None` when it keeps
         /// none of that name.
         #[must_use]
@@ -2743,6 +2974,10 @@ pub mod hooks {
         /// Moves up to `n` items from a slot to the player, as they are, as far as they fit; returns how many moved.
         pub fn give(&self, slot: &str, n: i32) -> i32 {
             self.0.give(slot, n)
+        }
+        /// Plays a sound only this player hears: the mod's own (`Registrar::sound`) or a name.
+        pub fn play_sound(&self, sound: impl AsRef<str>) {
+            super::host_hooks::play_sound_to(&self.player_id(), sound.as_ref());
         }
         /// Sends `data` to the mod's client part in this player's game, on `channel` (when the hook returns);
         /// dropped for a player whose game doesn't run it (`has_client_code`).
@@ -3265,6 +3500,19 @@ impl Registrar {
         menus::MenuBuilder { inner: host::MenuBuilder::new(name) }
     }
 
+    /// Starts a sound, `<mod id>:<name>`, for the mod's `assets/<mod id>/sounds/<name>.ogg` (step9g.md); with `<name>_1.ogg`,
+    /// `<name>_2.ogg`, .. one is picked each time. Finish with `register()`, and play it with `ctx.world().sound(pos, it)`.
+    pub fn sound(&mut self, name: &str) -> sounds::SoundBuilder {
+        sounds::SoundBuilder { name: name.to_owned(), subtitle: None, range: None }
+    }
+
+    /// Starts a particle, `<mod id>:<name>`, for the mod's `assets/<mod id>/textures/particle/<name>.png` (step9g.md); with
+    /// `<name>_0.png`, `<name>_1.png`, .. they're shown one after another. Finish with `register()`, and show it with
+    /// `ctx.world().particles(pos, it)`.
+    pub fn particle(&mut self, name: &str) -> particles::ParticleBuilder {
+        particles::ParticleBuilder { name: name.to_owned(), look: particles::Look::default() }
+    }
+
     /// Starts a HUD element, `<mod id>:<name>`: a bar, a line of text or an icon, placed on the screen.
     pub fn hud(&mut self, name: &str) -> hud::HudBuilder {
         hud::HudBuilder { inner: host::HudBuilder::new(name) }
@@ -3398,6 +3646,12 @@ impl BlockBuilder {
     /// holds only with it (all the presets use it).
     pub fn mined_with(self, tool: loot::Tool, tier: loot::Tier) -> Self {
         self.inner.mined_with(wire_tool(tool), wire_tier(tier));
+        self
+    }
+    /// Its sounds, by name or the mod's own: `.sounds(BlockSounds::new().step(chime))` changes one,
+    /// `BlockSounds::of("minecraft:amethyst_block")` takes another block's.
+    pub fn sounds(self, sounds: sounds::BlockSounds) -> Self {
+        self.inner.sounds(&sounds::wire(sounds));
         self
     }
     /// Its base behaviour is the copied block's own (a lamp lights from redstone). Some blocks act only

@@ -3,6 +3,20 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## Next (branch `holiday`): Phase 2 step 9g, sounds, particles, effects and more
+
+Design: `docs/design/step9g.md` (with its "As built" notes). Needs Weld Client 0.1.11 on servers with a mod's sounds (bundle
+formats 12 and 13).
+- **Sounds**: put `hum.ogg` in the mod's `sounds` folder, then `reg.sound("hum").register()`. Weld writes the `sounds.json`,
+  picks between `hum_1`, `hum_2`, .. and warns about a file that's missing, stereo or not Ogg Vorbis. Play one with
+  `ctx.world().sound(pos, hum).volume(0.5).play()`, or for one player with `ctx.play_sound(hum)`.
+- **A block's own sounds**: `.sounds(BlockSounds::of("minecraft:amethyst_block").step(chime))`.
+- **Particles**: put `ruby_sparkle.png` in `textures/particle`, then `reg.particle("ruby_sparkle").glows().rises().fades()
+  .register()`, and `ctx.world().particles(pos, sparkle).at(0.5, 1.2, 0.5).count(5).spread(0.2).send()`. Vanilla's work by
+  name, with colours, blocks and items through `Particle::dust`, `::block`, `::item` and `::colored`.
+- WebAssembly mods: WIT `weld:api@0.1.19`; `weld-mod` gains the same calls.
+- Example Gems: the polisher hums and sparkles, and walking on ruby blocks chimes.
+
 ## Next (branch `holiday`): Phase 2 step 9f, blocks that hold items and work
 
 Design: `docs/design/step9f.md` (with its "As built" notes). Needs Weld Client 0.1.8 on servers with a block that keeps

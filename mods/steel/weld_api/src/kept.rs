@@ -371,13 +371,23 @@ pub fn hide_from_clients<C>(_chunk: &C, entities: &mut Vec<SharedBlockEntity>) {
 /// Whether every client knows `weld:block`: not with `require_companion = false`, where players may join without Weld
 /// Client. Once it was off it stays off until a restart, as such a player may still be here.
 fn clients_know() -> bool {
-    static OFF: AtomicBool = AtomicBool::new(false);
-    stays_off(super::companion::settings().require_companion, &OFF)
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    let know = everyone_has_client();
+    if !know && !TOLD.swap(true, Ordering::AcqRel) {
+        log::warn!("[Weld API] items aren't shown on blocks: with `require_companion = false`, players without Weld Client would be disconnected by them");
+    }
+    know
 }
 
-fn stays_off(required: bool, off: &AtomicBool) -> bool {
-    if !required && !off.swap(true, Ordering::AcqRel) {
-        log::warn!("[Weld API] items aren't shown on blocks: with `require_companion = false`, players without Weld Client would be disconnected by them");
+/// Whether every player has had Weld Client since the start.
+pub(crate) fn everyone_has_client() -> bool {
+    static OFF: AtomicBool = AtomicBool::new(false);
+    still_on(super::companion::settings().require_companion, &OFF)
+}
+
+fn still_on(required: bool, off: &AtomicBool) -> bool {
+    if !required {
+        off.store(true, Ordering::Release);
     }
     !off.load(Ordering::Acquire)
 }

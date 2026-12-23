@@ -371,6 +371,16 @@ pub mod weld_mod {
         pub use super::super::weld_api::hud::{Anchor, Hud, HudBuilder, ModHud};
     }
 
+    /// Sounds: their builder and handle, a block's, and one about to be played (`Registrar::sound`).
+    pub mod sounds {
+        pub use super::super::weld_api::sounds::{BlockSounds, Sound, SoundBuilder, SoundKind, WorldSound};
+    }
+
+    /// Particles: their builder and handle, vanilla's, and some about to be shown (`Registrar::particle`).
+    pub mod particles {
+        pub use super::super::weld_api::particles::{ModParticle, Particle, ParticleBuilder, WorldParticles};
+    }
+
     /// Keys: their builder, handle and what their hooks get (`Registrar::key`).
     pub mod keys {
         pub use super::super::weld_api::keys::{KeyBuilder, KeyContext, ModKey};
@@ -428,6 +438,8 @@ pub mod weld_mod {
         pub use super::hooks::{Drops, Pos, State, Used};
         pub use super::loot::{Loot, Tier, Tool};
         pub use super::hud::{Anchor, ModHud};
+        pub use super::particles::{ModParticle, Particle};
+        pub use super::sounds::{BlockSounds, Sound, SoundKind};
         pub use super::keys::{KeyContext, ModKey};
         pub use super::menus::{Fill, MenuContext, ModMenu};
         pub use super::permissions::Permission;

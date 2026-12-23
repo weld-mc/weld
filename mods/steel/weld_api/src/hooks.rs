@@ -300,6 +300,35 @@ impl World<'_> {
         super::writes::queue(self.world, super::writes::Change::Items { from: from.into(), to: to.into(), item, n });
     }
 
+    /// A sound at a block, for everyone near: `ctx.world().sound(ctx.pos(), hum).volume(0.5).play()`. The mod's own
+    /// (`Registrar::sound`) or a name, "minecraft:block.anvil.land".
+    pub fn sound(&self, pos: Pos, sound: impl AsRef<str>) -> super::sounds::WorldSound<'_> {
+        super::sounds::WorldSound {
+            world: self.world,
+            owner: self.owner,
+            sound: sound.as_ref().to_owned(),
+            pos,
+            kind: super::sounds::SoundKind::default(),
+            volume: 1.0,
+            pitch: 1.0,
+        }
+    }
+
+    /// Particles at a block, for everyone near: `ctx.world().particles(ctx.pos(), sparkle).count(5).spread(0.5).send()`. The
+    /// mod's own (`Registrar::particle`), a name such as "minecraft:heart", or a `Particle::dust(0xE0115F, 1.0)`.
+    pub fn particles(&self, pos: Pos, particle: impl Into<super::particles::Particle>) -> super::particles::WorldParticles<'_> {
+        super::particles::WorldParticles {
+            world: self.world,
+            owner: self.owner,
+            particle: particle.into(),
+            pos,
+            at: [0.5; 3],
+            count: 1,
+            spread: 0.0,
+            speed: 0.0,
+        }
+    }
+
     /// The number `name` of the block at `pos` (its own `.number` or progress bar), any mod's; `None` when it keeps none
     /// of that name.
     #[must_use]
@@ -344,6 +373,10 @@ impl UseContext<'_> {
     /// moved.
     pub fn give(&self, slot: &str, n: i32) -> i32 {
         self.kept.as_ref().expect("give is for a block that keeps something").give(slot, n)
+    }
+    /// Plays a sound only this player hears: the mod's own (`Registrar::sound`) or a name.
+    pub fn play_sound(&self, sound: impl AsRef<str>) {
+        super::sounds::play_to(self.player, self.owner, sound.as_ref());
     }
     /// Sends `data` to the mod's client part in this player's game, on `channel` (client.md 8f); dropped
     /// for a player whose game doesn't run it (`has_client_code`).

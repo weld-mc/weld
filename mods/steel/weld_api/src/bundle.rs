@@ -72,11 +72,7 @@ pub fn bundle() -> Option<&'static Bundle> {
     }
     let registered = super::registered()?;
     Some(BUNDLE.get_or_init(|| {
-        // The woven mods' embedded assets, then each package's.
-        let mut assets: Vec<(&str, &[u8])> = ASSETS.to_vec();
-        for p in &registered.packages {
-            assets.extend(p.assets.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())));
-        }
+        let assets = assets(registered);
         let patches = match patches() {
             Some(Ok(p)) => p,
             Some(Err(why)) => panic!("Weld: the content bundle can't be built: {why}"),
@@ -84,6 +80,15 @@ pub fn bundle() -> Option<&'static Bundle> {
         };
         build(registered, patches, &assets)
     }))
+}
+
+/// The woven mods' embedded assets, then each package's.
+pub(crate) fn assets(registered: &Registered) -> Vec<(&str, &[u8])> {
+    let mut assets: Vec<(&str, &[u8])> = ASSETS.to_vec();
+    for p in &registered.packages {
+        assets.extend(p.assets.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())));
+    }
+    assets
 }
 
 /// Builds the bundle from a registration and the mods' assets (paths like
@@ -110,6 +115,8 @@ pub fn build(registered: &Registered, patches: &Patches, assets: &[(&str, &[u8])
     for (namespace, lang) in missing_names(registered, &files) {
         files.insert(format!("assets/{namespace}/lang/en_us.json"), lang.into_bytes());
     }
+    super::sounds::add_files(registered, &mut files);
+    super::particles::add_files(registered, &mut files);
     let bytes = zip_stored(&files);
     let sha256 = Sha256::digest(&bytes).into();
     Bundle { bytes, sha256, format: registered.bundle_format() }
@@ -171,6 +178,13 @@ fn shows_json(registered: &Registered, block: &Identifier) -> String {
     format!(", \"shows\": [{}]", shows.collect::<Vec<_>>().join(", "))
 }
 
+/// A block's sounds (format 12), `, "sounds": {..}`; nothing for one that sounds as the block it copies.
+fn sounds_json(registered: &Registered, block: &Identifier) -> String {
+    let Some((_, s)) = registered.block_sounds.iter().find(|(id, _)| id == block) else { return String::new() };
+    let five = super::sounds::five(s).map(|(name, sound)| format!("\"{name}\": {}", json_text(&sound.key.to_string()))).join(", ");
+    format!(", \"sounds\": {{ {five}, \"volume\": {}, \"pitch\": {} }}", json_number(s.volume), json_number(s.pitch))
+}
+
 /// The content list Weld Client registers from: every modded block and item in registration
 /// order, so the client gets the same ids, plus vanilla's counts and the game version, so a
 /// client whose ids would differ can tell.
@@ -201,6 +215,24 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
     if registered.kept.values().any(|k| !k.layout.shows.is_empty()) {
         let _ = writeln!(out, "  \"vanilla_block_entity_types\": {},", registered.vanilla_block_entity_types);
     }
+    // Format 12: the mods' sounds, and vanilla's count their numbers follow (bug G1).
+    if !registered.sounds.is_empty() {
+        let sounds = registered.sounds.iter().map(|s| serde_json::json!({ "id": s.id.to_string(), "range": s.range }));
+        let _ = writeln!(out, "  \"vanilla_sound_events\": {},", registered.vanilla_sound_events);
+        let _ = writeln!(out, "  \"sounds\": {},", serde_json::Value::Array(sounds.collect()));
+    }
+    // Format 13: the mods' particles, as sounds.
+    if !registered.particles.is_empty() {
+        let _ = writeln!(out, "  \"vanilla_particle_types\": {},", registered.vanilla_particle_types);
+        let particles = registered.particles.iter().map(|p| {
+            let l = &p.look;
+            format!(
+                "{{ \"id\": {}, \"size\": {}, \"lasts\": {}, \"gravity\": {}, \"glows\": {}, \"fades\": {}, \"tint\": {}, \"collides\": {}, \"always_shown\": {} }}",
+                json_text(&p.id.to_string()), json_number(l.size), l.lasts, json_number(l.gravity), l.glows, l.fades, l.tint & 0xFF_FF_FF, l.collides, l.always_shown
+            )
+        });
+        let _ = writeln!(out, "  \"particles\": [{}],", particles.collect::<Vec<_>>().join(", "));
+    }
     // Format 6: the HUD templates and keys, each list in the order its payloads number them.
     if !registered.huds.is_empty() {
         let huds: Vec<serde_json::Value> = registered.huds.iter().map(|h| hud_json(&h.layout)).collect();
@@ -227,7 +259,7 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
         // Format 8's `used`, format 9's `immovable` and format 10's `holds_items` only when true, so older formats stay as they were.
         let block = e.block.map_or_else(String::new, |b| {
             format!(
-                ", \"block\": {{ \"destroy_time\": {}, \"explosion_resistance\": {}, \"friction\": {}, \"requires_tool\": {}{}{}{}{} }}",
+                ", \"block\": {{ \"destroy_time\": {}, \"explosion_resistance\": {}, \"friction\": {}, \"requires_tool\": {}{}{}{}{}{} }}",
                 json_number(b.destroy_time),
                 json_number(b.explosion_resistance),
                 json_number(b.friction),
@@ -235,7 +267,8 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
                 if b.used { ", \"used\": true" } else { "" },
                 if b.immovable { ", \"immovable\": true" } else { "" },
                 if b.holds_items { ", \"holds_items\": true" } else { "" },
-                shows_json(registered, &e.id)
+                shows_json(registered, &e.id),
+                sounds_json(registered, &e.id)
             )
         });
         // Format 3: an item's components beyond its copy_of's, and a block's own light.

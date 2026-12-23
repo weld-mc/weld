@@ -313,6 +313,35 @@ their `data/`, as 9a's.
 6. **9g-6: trims, songs, banner patterns, recipe results.** *In game*: armor with a ruby trim from a recipe; a ruby
    disc in a jukebox. Then the release.
 
+### As built: 9g-1, sounds
+
+- As designed: `reg.sound`, `world.sound(..).play()`, `ctx.play_sound`, `.sounds(BlockSounds::..)`, the made `sounds.json`
+  (a mod's own entries win) and the start's warnings: no file, not Ogg Vorbis, stereo (it sounds the same from
+  everywhere).
+- **A block's sounds are looked up when the block registers**, not at the end, as SteelMC makes the block with them.
+  Another mod's sound needs that mod first (`after` in `mod.toml`); the error says so.
+- **`require_companion = false`**: a mod's sound played by a mod goes by its name to everyone. A **block's own** sounds
+  are played by SteelMC by number, so those aren't covered yet: a block with a mod's sounds can disconnect a player
+  without Weld Client.
+- An unknown name while playing is an error in the log with the nearest name, and nothing plays; the mod stays on.
+
+### As built: 9g-2, particles
+
+- As designed. The picture is drawn at the size the mod gives in blocks; `<name>_0.png`, `<name>_1.png`, .. are frames
+  shown one after another over its time. `.lasts(n)` is n ticks to a fifth more, so a burst doesn't vanish at once.
+- **`.at(x, y, z)`** (new): the place in the block, from its corner as `.shows` has it. Without it, particles at a solid
+  block start in its middle, where nobody sees them.
+- **`Particle::of_block(name, block)`** (new) for vanilla's others that show a block (`falling_dust`, `block_marker`, ..);
+  blocks are given by name, in their default state. Those that need a target or a delay (`vibration`, `trail`,
+  `shriek`, `sculk_charge`, the geysers') are refused by name for now.
+- What a vanilla particle takes with it is checked against SteelMC's own type (one field opened with `[[widen]]`), so a
+  wrong one is an error in the log and not a crash.
+- A particle without a picture shows vanilla's plain dot, with a warning at the start. At most 1,000 per call.
+- **Weld Client uses a mixin** on the game's list of particles, not Fabric's particle module: one small class instead of
+  another dependency.
+- **WIT**: a `variant` for what vanilla's take, not a resource. New kinds need a new function then, but both sides stay
+  much smaller.
+
 ### Changes to other documents when built
 
 `api.md` §6's 9g row links here, 9a's "9g adds more" is done; `removal.md` gets the names on items; `client.md`

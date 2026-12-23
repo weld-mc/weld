@@ -349,6 +349,12 @@ borrow<block-context>>>)`.
 - A sleeping block notices a changed item by comparing with what it fell asleep with: SteelMC asks for the items "to
   change" also to look.
 
+- **Measured** at full optimisation (2026-12-23, `block_tick_timing`, one run with other builds going): asleep 171 ns,
+  awake 2.1 µs per block. **Both miss the budget** (100 ns, 0.5 µs): 10,000 sleeping blocks are 1.7 ms a tick, 1,000
+  working ones 2.1 ms. The awake one changes its comparator signal every tick, which few machines do. Not split up yet
+  into SteelMC's part and Weld's. Left for later: measure on an idle computer first, then take sleeping blocks off
+  the ticker list if it's still needed (review 1's way out).
+
 ### As built: 9f-4, grids, crates and moving
 
 - **Every slot call takes a grid's name as well as a slot's**: `count("items")` is the whole grid's, `insert("items", ..)`

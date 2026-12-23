@@ -76,7 +76,7 @@ use weld::api::log::Level;
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 18;
+pub const API_PATCH: u32 = 19;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -417,6 +417,10 @@ enum Op {
     Each(Option<String>, u32),
     /// A mod screen (0.1.9).
     Menu(MenuSpec),
+    /// A sound (0.1.19): its name, subtitle and range.
+    Sound(String, Option<String>, Option<f32>),
+    /// A particle (0.1.19).
+    Particle(String, super::particles::Look),
     /// A HUD element and a key (0.1.10).
     Hud(HudSpec),
     Key(KeySpec),
@@ -549,6 +553,8 @@ pub struct BlockSpec {
     mined: Option<(super::loot::Tool, super::loot::Tier)>,
     vanilla: bool,
     hooks: super::hooks::WasmHooks,
+    /// Its own sounds (0.1.19).
+    sounds: Option<super::sounds::BlockSounds>,
     /// What it keeps (0.1.18), in the order the package said it.
     keeps: Vec<KeepsCall>,
 }
@@ -694,6 +700,12 @@ impl weld::api::registrar::HostBlockBuilder for State {
     fn friction(&mut self, r: Resource<BlockSpec>, value: f32) {
         if let Some(s) = self.block_spec(&r) {
             s.settings.push(Setting::Friction(value));
+        }
+    }
+    fn sounds(&mut self, r: Resource<BlockSpec>, s: weld::api::registrar::BlockSounds) {
+        if let Some(spec) = self.block_spec(&r) {
+            let sounds = [s.break_, s.step, s.place, s.hit, s.fall];
+            spec.sounds = Some(super::sounds::BlockSounds { like: s.like, sounds, volume: s.volume, pitch: s.pitch });
         }
     }
     fn light(&mut self, r: Resource<BlockSpec>, level: u8) {
@@ -1312,6 +1324,26 @@ impl weld::api::registrar::HostSettingBuilder for State {
 }
 
 impl weld::api::registrar::Host for State {
+    fn particle(&mut self, name: String, l: weld::api::registrar::ParticleLook) -> String {
+        let full = format!("{}:{name}", self.owner);
+        let look = super::particles::Look {
+            size: l.size,
+            lasts: l.lasts,
+            gravity: l.gravity,
+            glows: l.glows,
+            fades: l.fades,
+            tint: l.tint,
+            collides: l.collides,
+            always_shown: l.always_shown,
+        };
+        self.ops.push(Op::Particle(name, look));
+        full
+    }
+    fn sound(&mut self, name: String, subtitle: Option<String>, range: Option<f32>) -> String {
+        let full = format!("{}:{name}", self.owner);
+        self.ops.push(Op::Sound(name, subtitle, range));
+        full
+    }
     fn setting_checked(&mut self, n: u32, value: Result<String, String>) {
         if let Some(settings) = &mut self.settings {
             settings.checked(n, value);
@@ -2012,6 +2044,37 @@ mod hook_wire {
     use super::super::hooks::{Drops, Face, Hand, Pos, Used};
     use super::weld::api::hooks as w;
 
+    pub(super) fn particle_with(w: super::weld::api::hooks::ParticleWith) -> super::super::particles::With {
+        use super::super::particles::With;
+        use super::weld::api::hooks::ParticleWith as W;
+        match w {
+            W::Nothing => With::Nothing,
+            W::Dust((rgb, size)) => With::Dust(rgb, size),
+            W::DustFade((from, to, size)) => With::DustFade(from, to, size),
+            W::Block(name) => With::Block(name),
+            W::Item(name) => With::Item(name),
+            W::Color(rgb) => With::Color(rgb),
+        }
+    }
+
+    pub(super) const fn sound_kind(k: super::weld::api::hooks::SoundKind) -> super::super::sounds::SoundKind {
+        use super::super::sounds::SoundKind as K;
+        use super::weld::api::hooks::SoundKind as W;
+        match k {
+            W::Master => K::Master,
+            W::Music => K::Music,
+            W::Records => K::Records,
+            W::Weather => K::Weather,
+            W::Blocks => K::Blocks,
+            W::Hostile => K::Hostile,
+            W::Neutral => K::Neutral,
+            W::Players => K::Players,
+            W::Ambient => K::Ambient,
+            W::Voice => K::Voice,
+            W::Ui => K::Ui,
+        }
+    }
+
     pub(super) const fn pos(p: Pos) -> w::Pos {
         w::Pos { x: p.x, y: p.y, z: p.z }
     }
@@ -2073,6 +2136,11 @@ impl weld::api::hooks::Host for State {
     fn player_data(&mut self, player_id: String, key: String) -> Option<Vec<u8>> {
         super::saved::wasm_player(self.owner, &player_id, &key)
     }
+    fn play_sound_to(&mut self, player_id: String, sound: String) {
+        if let Some(player) = player_id.parse().ok().and_then(|id| super::saved::find_player(&id)) {
+            super::sounds::play_to(&player, self.owner, &sound);
+        }
+    }
     fn player_allowed(&mut self, player_id: String, name: String) -> Option<bool> {
         super::permissions::wasm_player(self.owner, &player_id, &name)
     }
@@ -2109,6 +2177,27 @@ impl weld::api::hooks::HostWorld for State {
     }
     fn number(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, name: String) -> Option<i32> {
         self.lent(&r).and_then(WorldCall::view)?.number(hook_wire::from_pos(pos), &name)
+    }
+    fn play_sound(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, sound: String, kind: weld::api::hooks::SoundKind, volume: f32, pitch: f32) {
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            w.sound(hook_wire::from_pos(pos), sound).kind(hook_wire::sound_kind(kind)).volume(volume).pitch(pitch).play();
+        }
+    }
+    fn send_particles(
+        &mut self,
+        r: Resource<WorldCall>,
+        pos: weld::api::hooks::Pos,
+        (x, y, z): (f64, f64, f64),
+        name: String,
+        with: weld::api::hooks::ParticleWith,
+        count: u32,
+        spread: f32,
+        speed: f32,
+    ) {
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            let particle = super::particles::Particle { name, with: hook_wire::particle_with(with) };
+            w.particles(hook_wire::from_pos(pos), particle).at(x, y, z).count(count).spread(spread).speed(speed).send();
+        }
     }
     fn move_number(&mut self, r: Resource<WorldCall>, from: weld::api::hooks::Pos, to: weld::api::hooks::Pos, name: String, n: i32) {
         if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
@@ -3692,6 +3781,9 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 if let Some((tool, tier)) = spec.mined {
                     b = b.mined_with(tool, tier);
                 }
+                if let Some(sounds) = spec.sounds {
+                    b = b.sounds(sounds);
+                }
                 if spec.vanilla {
                     b = b.vanilla_behavior();
                 }
@@ -3790,6 +3882,19 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             }
             Op::ChangeDrops(block, loot) => reg.change_drops(block, loot),
             Op::Menu(spec) => menus.push(replay_menu(reg, spec)),
+            Op::Sound(name, subtitle, range) => {
+                let mut b = reg.sound(&name);
+                if let Some(text) = &subtitle {
+                    b = b.subtitle(text);
+                }
+                if let Some(blocks) = range {
+                    b = b.range(blocks);
+                }
+                let _ = b.register();
+            }
+            Op::Particle(name, look) => {
+                let _ = reg.particle(&name).look(look).register();
+            }
             Op::Hud(spec) => replay_hud(reg, spec),
             Op::Key(spec) => replay_key(reg, spec),
             Op::Command(spec) => replay_command(reg, spec),
@@ -4099,6 +4204,7 @@ mod tests {
             mined: Some((Tool::Pickaxe, Tier::Iron)),
             vanilla: false,
             hooks: crate::mods::weld_api::hooks::WasmHooks::default(),
+            sounds: None,
             keeps: Vec::new(),
         };
         replay(&mut reg, vec![Op::Block(spec), Op::BlockItem(0), Op::BlockTag("minecraft:mineable/pickaxe".into(), 0), Op::BlockItem(7)]);
@@ -4140,8 +4246,16 @@ mod tests {
         let keys: Vec<_> = reg.out.client.iter().map(|c| c.id.to_string()).collect();
         assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
+        // its sound and particle, and the block that uses the sound (0.1.19)
+        let ring = crate::mods::weld_api::sounds::ModSound { id: steel_utils::Identifier::new_static("hello_wasm", "ring"), subtitle: Some("Glow rings".to_owned()), range: Some(12.0) };
+        assert_eq!(reg.out.sounds, [ring]);
+        let (glow_block, sounds) = &reg.out.block_sounds[0];
+        assert_eq!((glow_block.to_string().as_str(), sounds.step_sound.key.to_string().as_str()), ("hello_wasm:glow_block", "hello_wasm:ring"));
+        assert_eq!((sounds.break_sound.key.to_string().as_str(), sounds.pitch), ("minecraft:block.amethyst_block.break", 0.5));
+        let look = crate::mods::weld_api::particles::Look { gravity: -0.1, glows: true, tint: 0x12_34_56, ..Default::default() };
+        assert_eq!(reg.out.particles, [crate::mods::weld_api::particles::ParticleKind { id: steel_utils::Identifier::new_static("hello_wasm", "glint"), look }]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.18"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.19"));
         // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
         let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
         assert_eq!(reg.out.drops[0].loot, glow);
@@ -4402,6 +4516,11 @@ mod tests {
         crate::mods::weld_api::hooks::run_random_ticks(world);
         let dropped = crate::test_support::dropped_items(world, BlockPos::new(3, 65, 3).get_center());
         assert!(!dropped.is_empty(), "on_random_tick's drop_items");
+        let seen: Vec<_> = crate::mods::weld_api::particles::SEEN.take().into_iter().map(|(p, at, n, ..)| (p.particle_type().key.to_string(), at, n)).collect();
+        let above = |y: f64| glam::DVec3::new(3.5, 64.0 + y, 3.5);
+        assert_eq!(seen, [("minecraft:heart".to_owned(), above(1.25), 1), ("minecraft:dust".to_owned(), above(0.5), 3), ("minecraft:block".to_owned(), above(0.5), 1)]);
+        let heard = crate::mods::weld_api::sounds::HEARD.take();
+        assert_eq!(heard, [("minecraft:block.bell.use".to_owned(), Some(pos), steel_protocol::packets::game::SoundSource::Records as i32, 0.5, 2.0)]);
         // A lamp placed next to the redstone block lights at once (placing it changes no neighbour of its own).
         let placed = BlockPos::new(5, 64, 3);
         assert!(world.set_block(placed, lamp, UpdateFlags::UPDATE_NONE));
@@ -4549,6 +4668,8 @@ mod tests {
         let packaged = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&vanilla_blocks::STONE)), BlockHooks { owner, on, keeps: true, holds: false });
         let player = |name: &'static str, id| crate::test_support::TestPlayerBuilder::new(Arc::clone(world), name, id).build();
         let (one, two) = (player("Woven", 1), player("Packaged", 2));
+        world.players.insert(Arc::clone(&two));
+        super::super::saved::test_world(world);
         let store = |pos| KeptStore::at(world, pos).expect("a block entity");
         let look = |pos: BlockPos, p: &crate::player::Player| {
             let store = store(pos);
@@ -4585,6 +4706,9 @@ mod tests {
         }
         assert!(!owner.is_off());
         assert!(store(b).numbers()[0] > 0, "it did count");
+        let clicks = crate::mods::weld_api::sounds::HEARD.take();
+        assert_eq!(clicks.len(), 14, "each click, for its player: {clicks:?}");
+        assert!(clicks.iter().all(|(name, at, ..)| name == "minecraft:ui.button.click" && at.is_none()));
         // Pulling from the one above, at its own pace.
         for pos in [a, b] {
             store(pos.above()).items().lock().set_item(4, ItemStack::with_count(&vanilla_items::COAL, 32));
