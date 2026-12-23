@@ -161,6 +161,16 @@ fn missing_names(registered: &Registered, files: &BTreeMap<String, Vec<u8>>) -> 
         .collect()
 }
 
+/// What a block shows (format 11), `, "shows": [..]`; nothing for one that shows nothing.
+fn shows_json(registered: &Registered, block: &Identifier) -> String {
+    let Some(kept) = registered.kept.values().find(|k| k.key() == block).filter(|k| !k.layout.shows.is_empty()) else { return String::new() };
+    let shows = kept.layout.shows.iter().map(|s| {
+        let [x, y, z] = s.at.map(json_number);
+        format!("{{ \"x\": {x}, \"y\": {y}, \"z\": {z}, \"size\": {}, \"flat\": {}, \"spins\": {} }}", json_number(s.size), s.flat, s.spins)
+    });
+    format!(", \"shows\": [{}]", shows.collect::<Vec<_>>().join(", "))
+}
+
 /// The content list Weld Client registers from: every modded block and item in registration
 /// order, so the client gets the same ids, plus vanilla's counts and the game version, so a
 /// client whose ids would differ can tell.
@@ -186,6 +196,10 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
         let menus: Vec<serde_json::Value> = menus.collect();
         let _ = writeln!(out, "  \"vanilla_menu_types\": {},", registered.vanilla_menu_types);
         let _ = writeln!(out, "  \"menus\": {},", serde_json::Value::Array(menus));
+    }
+    // Format 11: the number of `weld:block`, the type of the blocks that show items (bug F17).
+    if registered.kept.values().any(|k| !k.layout.shows.is_empty()) {
+        let _ = writeln!(out, "  \"vanilla_block_entity_types\": {},", registered.vanilla_block_entity_types);
     }
     // Format 6: the HUD templates and keys, each list in the order its payloads number them.
     if !registered.huds.is_empty() {
@@ -213,14 +227,15 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
         // Format 8's `used`, format 9's `immovable` and format 10's `holds_items` only when true, so older formats stay as they were.
         let block = e.block.map_or_else(String::new, |b| {
             format!(
-                ", \"block\": {{ \"destroy_time\": {}, \"explosion_resistance\": {}, \"friction\": {}, \"requires_tool\": {}{}{}{} }}",
+                ", \"block\": {{ \"destroy_time\": {}, \"explosion_resistance\": {}, \"friction\": {}, \"requires_tool\": {}{}{}{}{} }}",
                 json_number(b.destroy_time),
                 json_number(b.explosion_resistance),
                 json_number(b.friction),
                 b.requires_tool,
                 if b.used { ", \"used\": true" } else { "" },
                 if b.immovable { ", \"immovable\": true" } else { "" },
-                if b.holds_items { ", \"holds_items\": true" } else { "" }
+                if b.holds_items { ", \"holds_items\": true" } else { "" },
+                shows_json(registered, &e.id)
             )
         });
         // Format 3: an item's components beyond its copy_of's, and a block's own light.
@@ -771,6 +786,31 @@ mod tests {
         let c = content(&reg.out);
         assert!(c["menus"][0].get("no_containers").is_none() && c["entries"][0]["block"].get("holds_items").is_none());
         assert_eq!((c["menus"][1]["no_containers"].as_bool(), c["entries"][1]["block"]["holds_items"].as_bool()), (Some(true), Some(true)));
+    }
+
+    /// Format 11: what a block shows, and the number of the block entity type that carries it.
+    #[test]
+    fn shown_items_are_written_and_raise_the_format() {
+        let content = |r: &Registered| -> serde_json::Value { serde_json::from_slice(&read_zip(&build(r, &Patches::new(), &[]).bytes)["weld/content.json"]).unwrap() };
+        let mut registry = steel_registry::Registry::new_vanilla();
+        let mut reg = crate::mods::weld_api::Registrar::new(&mut registry);
+        reg.owner = "gems";
+        let nothing = crate::mods::weld_api::loot::Loot::nothing;
+        let _ = reg.block("shelf").copy_of("minecraft:stone").drops(nothing()).slot("a").register();
+        let c = content(&reg.out);
+        assert!(c.get("vanilla_block_entity_types").is_none() && c["entries"][0]["block"].get("shows").is_none(), "as before");
+        let _ = reg.block("board").copy_of("minecraft:stone").drops(nothing()).slot("a").slots("b", 2).shows("b.1", 0.25, 1.0, 0.5).size(0.75).flat().shows("a", 0.5, 1.5, 0.5).spins().register();
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let c = content(&reg.out);
+        assert_eq!((c["bundle_format"].as_u64(), c["vanilla_block_entity_types"].as_u64()), (Some(11), Some(reg.out.vanilla_block_entity_types as u64)));
+        assert!(reg.out.vanilla_block_entity_types > 40);
+        assert_eq!(
+            c["entries"][1]["block"]["shows"],
+            serde_json::json!([
+                { "x": 0.25, "y": 1.0, "z": 0.5, "size": 0.75, "flat": true, "spins": false },
+                { "x": 0.5, "y": 1.5, "z": 0.5, "size": 0.5, "flat": false, "spins": true },
+            ])
+        );
     }
 
     /// Format 8: a block with `on_used` is marked, so Weld Client takes the click instead of predicting a placement.

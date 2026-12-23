@@ -46,7 +46,13 @@ format than the client reads, `Handshake.java:107-110`).
 | 2 | today: block settings | 0.2.4 / 0.1.1 |
 | 3 | item component patches, light overrides (8a) | 0.2.11 / 0.1.2 |
 | 4 | creative tabs (8b) | 0.2.12 / 0.1.3 |
-| next | menus (8c), HUD templates and keys (8d), client code (8f) | one number each, given out when the part is built (r3) |
+| 5 | mod screens (8c) | 0.2.13 / 0.1.4 |
+| 6 | HUD templates and keys (8d) | 0.2.14 / 0.1.5 |
+| 7 | client code (8f) | 0.2.15 / 0.1.6 |
+| 8 | blocks with `on_used`, which take the click (9d) | 0.2.19 / 0.1.7 |
+| 9 | blocks pistons can't move (9f-1) | next / 0.1.8 |
+| 10 | grids of slots, blocks whose item holds its items (9f-4) | next / 0.1.9 |
+| 11 | items shown on blocks, the number of `weld:block` (9f-6) | next / 0.1.10 |
 
 **The format a server sends (r2)** = `max(floor, highest feature used)`. The *floor* is the oldest format the
 newest Weld Client line for this Minecraft version reads (phase2.md "Bundle formats": a new jar line, for 27.0 say,

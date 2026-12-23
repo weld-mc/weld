@@ -123,7 +123,7 @@ Ordered by what most mods need and what later steps build on.
 | 9c | **Saved data**: per player, per world, per chunk, per block; kept in the save, removed with the mod | Waystones, OPAC, Lootr, Curios' slots | the polisher keeps its progress; a player's ruby count |
 | 9d | **Commands and permissions** | OPAC, WorldEdit-like, every mod's `/mod reload` | `/gems` |
 | 9e | **Config** ([step9e.md](step9e.md)): a mod's settings file, checked, reloaded, synced to Weld Client | every mod | ruby sense radius as a setting |
-| 9f | **Block entities**: a block that holds items and data, ticks, has a screen (8c's screens on top) | Supplementaries, storage mods, Farmer's Delight | the polisher as a block entity (its items stay when closed) |
+| 9f | **Block entities** ([step9f.md](step9f.md)): a block that holds items and data, ticks, has a screen (8c's screens on top) | Supplementaries, storage mods, Farmer's Delight | the polisher as a block entity (its items stay when closed) |
 | 9g | **Registries** I: sounds, particles, effects, attributes by call; enchantments, damage types and trims as **data files** (they are in 26.3), on 9a's reader | Easy Magic, VeinMiner Enchantment, AttributeFix | a "ruby sight" effect; a polish sound |
 | 9h | **Data files** II: structures (templates, pools, processors, structure sets), features (a modded ore generates), advancements | YUNG's, Dungeons and Taverns, Towns and Towers; every ore mod | ruby ore generates; a small ruby shrine |
 | 9i | **Entities**: a new entity type (look-alike for vanilla clients, a model in Weld Client), AI goals, spawning, saving | Cobblemon-like, Friends&Foes, Immersive Aircraft | a ruby golem |
@@ -354,7 +354,7 @@ gems:rubby`, so one start lists them all.
 - Predicate files (`"condition": "minecraft:tool/can_silk_touch"`): vanilla's `predicate/` files are embedded and
   read the same way; a mod's own `data/<mod>/predicate/` files too.
 - `copy_components` (71 uses: banners, beds, shulker boxes, beehives) and the `dynamic` entry need block entities:
-  refused until 9f, by name. Other conditions are refused by name; each later sub-step that needs one adds it.
+  refused until 9f, by name (built in 9f-5, but for `dynamic`). Other conditions are refused by name; each later sub-step that needs one adds it.
 - The test, with the existing `same_as_vanilla` harness (extended to a chosen block state): **every vanilla block
   table without `copy_components` or `dynamic` reads, and gives exactly the same drops and the same next random
   number as SteelMC's compiled table** for every state, tool (hand, the right tier, shears, silk touch), fortune 0
@@ -487,7 +487,7 @@ purpose (`random_sequence`, `__comment`, ...), listed in one place.
   Silk Touch, Fortune 1 to 3), with and without an explosion, 16 seeds: 1.16 million runs (the design said 300
   seeds; 16 over every state and tool covers more paths in 2 s). The 47 refused are exactly the ones SteelMC
   only fails on when run: `copy_components` beyond the custom name (36), `copy_state` (8), `location_check`
-  (2), `dynamic` (1); all refused by name, for 9f.
+  (2), `dynamic` (1); all refused by name, for 9f. Since 9f-5 only `dynamic` is (step9f.md, "As built: 9f-5").
 - **Supported**: entries `item`, `empty`, `tag` (named tags, `expand`), `loot_table` (by key or inline),
   `alternatives`, `sequence`, `group`; conditions `survives_explosion`, `killed_by_player`, `match_block`
   (with state), `match_tool` (items, count, enchantments, component presence), `random_chance`, `table_bonus`,
@@ -1426,3 +1426,5 @@ disappears from the tree.
 | 2026-12-22 | 9e: a mistake in a settings file stops the start (B1), listing all | a server never runs on values nobody chose |
 | 2026-12-22 | 9e: `/weld config` for every mod and `/reload` for edited files; a package keeps its own copy of a value (W2) | no mod writes a reload command, and `get` costs the same in both forms |
 | 2026-12-22 | 9e: message channels starting with `weld:` are reserved | synced settings use `weld:settings` |
+| 2026-12-22 | 9f: a block keeps what its screen shows (D2), in one block entity type for all of them, `weld:block` (T2) | a slot is described once; a rename or a removal has no second name to follow |
+| 2026-12-22 | 9f: locks are taken containers first, then the mod; everything else a hook asked for happens after both are let go | players' packets run at once, so any other order can wait forever |

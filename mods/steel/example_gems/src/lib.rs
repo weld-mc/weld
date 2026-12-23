@@ -109,6 +109,13 @@ pub fn register(reg: &mut Registrar) {
         .mined_with(Tool::Pickaxe, Tier::Wood)
         // Its drops are a data file, `data/example_gems/loot_table/blocks/ruby_polisher.json`: itself, with the name it was given.
         .keeps(polisher)
+        // Step 9f-6: the ruby being polished and the finished one lie on top, for everyone to see.
+        .shows("input", 0.3, 1.0, 0.5)
+        .size(0.4)
+        .flat()
+        .shows("output", 0.7, 1.0, 0.5)
+        .size(0.4)
+        .flat()
         .on_used(move |ctx| {
             if ctx.hand() == Hand::Main {
                 let n = polished.get(&ctx.world(), ctx.pos()).unwrap_or(0);

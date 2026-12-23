@@ -20,8 +20,10 @@
 //! - **Locks: containers first, then the mod, everything else after both are let go** (step9f.md, "Locks"). `Kept`
 //!   holds the locks while a hook runs; `Kept::finish` writes the numbers, lets go, and only then tells the block
 //!   entity what changed (it reaches comparators, so other blocks).
-//! - Clients without block entities of ours: `weld:block` is left out of chunk packets (`hide_from_clients`) and has
-//!   no update tag. An unknown type number would disconnect them.
+//! - **`.shows(slot, x, y, z)`**: a pedestal. Weld Client draws that slot's item on the block; only the shown stacks are
+//!   sent, in the update tag, when they change (`tell_shown`).
+//! - Any other `weld:block` is left out of chunk packets (`hide_from_clients`) and has no update tag: an unknown type number
+//!   would disconnect a client.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -83,7 +85,7 @@ pub(crate) struct KeptNumber {
 
 /// The slots and numbers a hook reaches by name: a screen's own, or a block's (its screen's first, in the screen's
 /// order, then those only the block has).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct KeptLayout {
     /// For messages: "menu example_gems:polisher", "block example_gems:ruby_polisher".
     what: String,
@@ -97,7 +99,23 @@ pub(crate) struct KeptLayout {
     pub(crate) holds: bool,
     /// The mod it belongs to.
     owner: String,
+    /// The items it shows on the block (`shows`), in the order clients know them by.
+    pub(crate) shows: Vec<Shown>,
 }
+
+/// One item drawn on a block (`shows`), as the bundle has it (format 11).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Shown {
+    slot: usize,
+    /// The point it rests on, in blocks from the block's lower north-west corner.
+    pub at: [f32; 3],
+    pub size: f32,
+    pub flat: bool,
+    pub spins: bool,
+}
+
+/// The most items a block shows (Weld Client refuses more).
+const MAX_SHOWN: usize = 32;
 
 impl KeptLayout {
     pub(crate) fn of_menu(layout: &Layout) -> Self {
@@ -109,6 +127,7 @@ impl KeptLayout {
             groups: layout.groups.iter().map(|g| (g.name.clone(), g.first..g.first + g.count)).collect(),
             holds: false,
             owner: layout.id.namespace.to_string(),
+            shows: Vec::new(),
         }
     }
 
@@ -161,6 +180,8 @@ pub(crate) struct Keeps {
     /// How many slots the last `.slot` or `.slots` made, for the rules that follow it; 0 after another call.
     last_slots: usize,
     pub(crate) holds: bool,
+    /// By the slot's name; its number comes with the layout.
+    shows: Vec<(String, Shown)>,
     errors: Vec<String>,
 }
 
@@ -187,6 +208,17 @@ impl Keeps {
         self.numbers.push(KeptNumber { name: name.to_owned(), max });
         self.last_slots = 0;
     }
+    pub(crate) fn shows(&mut self, slot: &str, x: f32, y: f32, z: f32) {
+        self.shows.push((slot.to_owned(), Shown { slot: 0, at: [x, y, z], size: 0.5, flat: false, spins: false }));
+        self.last_slots = 0;
+    }
+    /// How the last `shows` is drawn.
+    pub(crate) fn shown(&mut self, call: &str, change: impl FnOnce(&mut Shown)) {
+        match self.shows.last_mut() {
+            Some((_, s)) => change(s),
+            None => self.errors.push(format!("{call} goes after a `shows`")),
+        }
+    }
     /// The last slot's rule; `id` is the item or tag it names.
     pub(crate) fn rule(&mut self, call: &str, id: &str, rule: impl FnOnce(Identifier) -> Accepts) {
         match id.parse() {
@@ -204,7 +236,7 @@ impl Keeps {
     /// The block's layout and its screen; `None` when it keeps nothing and has no `on_block_tick` (`ticks`: it needs a
     /// block entity either way), `Err` with every mistake.
     pub(crate) fn plan(mut self, reg: &mut super::Registrar<'_>, key: &Identifier, ticks: bool) -> Result<Option<(KeptLayout, Option<usize>)>, Vec<String>> {
-        if !ticks && !self.holds && self.menus.is_empty() && self.slots.is_empty() && self.numbers.is_empty() {
+        if !ticks && !self.holds && self.shows.is_empty() && self.menus.is_empty() && self.slots.is_empty() && self.numbers.is_empty() {
             return if self.errors.is_empty() { Ok(None) } else { Err(self.errors) };
         }
         let mut problems = std::mem::take(&mut self.errors);
@@ -214,7 +246,7 @@ impl Keeps {
         if self.menus.len() > 1 {
             problems.push("keeps more than one screen (a block has one)".to_owned());
         }
-        let mut layout = KeptLayout { what: format!("block {key}"), number: "number", slots: Vec::new(), numbers: Vec::new(), groups: Vec::new(), holds: self.holds, owner: reg.owner().to_owned() };
+        let mut layout = KeptLayout { what: format!("block {key}"), number: "number", slots: Vec::new(), numbers: Vec::new(), groups: Vec::new(), holds: self.holds, owner: reg.owner().to_owned(), shows: Vec::new() };
         // A screen that failed to register has reported that itself.
         let menu = self.menus.first().and_then(|m| m.0);
         if let Some(def) = menu.map(|i| Arc::clone(&reg.out.menus[i])) {
@@ -262,6 +294,24 @@ impl Keeps {
         layout.groups.extend(self.groups.drain(..).map(|(n, at)| (n, at.start + first..at.end + first)));
         layout.slots.append(&mut self.slots);
         layout.numbers.append(&mut self.numbers);
+        if self.shows.len() > MAX_SHOWN {
+            problems.push(format!("shows more than {MAX_SHOWN} items"));
+        }
+        for (name, mut shown) in self.shows.drain(..) {
+            match layout.slots.iter().position(|s| s.name == name) {
+                Some(slot) => shown.slot = slot,
+                None if layout.groups.iter().any(|(n, _)| *n == name) => problems.push(format!("shows \"{name}\": name one slot of the group (\"{name}.0\")")),
+                None => problems.push(format!("shows \"{name}\", which is not a slot of it")),
+            }
+            // Further off, the game wouldn't draw it while the block itself is out of sight.
+            if !shown.at.iter().all(|at| (-1.0..=2.0).contains(at)) {
+                problems.push(format!("shows \"{name}\": its place must be within -1 to 2 blocks"));
+            }
+            if !(shown.size > 0.0 && shown.size <= 4.0) {
+                problems.push(format!("shows \"{name}\": its size must be above 0, at most 4"));
+            }
+            layout.shows.push(shown);
+        }
         if problems.is_empty() { Ok(Some((layout, menu))) } else { Err(problems) }
     }
 }
@@ -275,6 +325,10 @@ impl std::fmt::Debug for KeptBlock {
 impl KeptBlock {
     pub(crate) fn new(key: Identifier, layout: KeptLayout, menu: Option<usize>, name: TextComponent, owner: ModRef, tick: Option<Hook<BlockTickHook>>) -> Self {
         Self { key, layout: Arc::new(layout), menu, name, owner, tick }
+    }
+
+    pub(crate) fn key(&self) -> &Identifier {
+        &self.key
     }
 
     /// What a block keeps, if it keeps something.
@@ -308,10 +362,24 @@ pub fn block_entity_factory(registry: &mut BlockEntityRegistry) {
     }
 }
 
-/// Hook (`after` on `get_all` in `FullChunkRef::extract_chunk_data`): clients don't know `weld:block`, and an unknown
-/// type number disconnects them (bug F4).
+/// Hook (`after` on `get_all` in `FullChunkRef::extract_chunk_data`): an unknown type number disconnects a client (bug F4),
+/// so `weld:block` is only sent for blocks that show items, whose bundle makes Weld Client know it.
 pub fn hide_from_clients<C>(_chunk: &C, entities: &mut Vec<SharedBlockEntity>) {
-    entities.retain(|e| e.downcast_ref::<WeldBlockEntity>().is_none());
+    entities.retain(|e| e.downcast_ref::<WeldBlockEntity>().is_none_or(|e| !e.store.layout.shows.is_empty() && clients_know()));
+}
+
+/// Whether every client knows `weld:block`: not with `require_companion = false`, where players may join without Weld
+/// Client. Once it was off it stays off until a restart, as such a player may still be here.
+fn clients_know() -> bool {
+    static OFF: AtomicBool = AtomicBool::new(false);
+    stays_off(super::companion::settings().require_companion, &OFF)
+}
+
+fn stays_off(required: bool, off: &AtomicBool) -> bool {
+    if !required && !off.swap(true, Ordering::AcqRel) {
+        log::warn!("[Weld API] items aren't shown on blocks: with `require_companion = false`, players without Weld Client would be disconnected by them");
+    }
+    !off.load(Ordering::Acquire)
 }
 
 pub(crate) fn new_entity(level: Weak<World>, pos: BlockPos, state: BlockStateId) -> SharedBlockEntity {
@@ -328,6 +396,8 @@ pub(crate) struct KeptContainer {
     touched: Arc<AtomicBool>,
     /// The items when the block fell asleep.
     slept_with: Vec<ItemStack>,
+    /// As `touched`, for `tell_shown`.
+    unseen: Arc<AtomicBool>,
 }
 
 impl KeptContainer {
@@ -353,6 +423,7 @@ impl Container for KeptContainer {
     }
     fn items_mut(&mut self) -> &mut [ItemStack] {
         self.touched.store(true, Ordering::Release);
+        self.unseen.store(true, Ordering::Release);
         &mut self.items
     }
     fn set_changed(&mut self) {}
@@ -478,6 +549,10 @@ pub(crate) struct WeldBlockEntity {
     lock: SyncMutex<LockCode>,
     /// What was in it left with its item (`keeps_items_when_broken`): its drops leave that item out.
     left: AtomicBool,
+    /// An item may have changed since clients were told what it shows (`tell_shown`).
+    unseen: Arc<AtomicBool>,
+    /// What they were told, one per `shows`.
+    told: SyncMutex<Vec<ItemStack>>,
 }
 
 // SAFETY: this Weld-owned key uniquely identifies `WeldBlockEntity` in the process.
@@ -491,11 +566,14 @@ impl WeldBlockEntity {
         let layout = Arc::clone(&kept.layout);
         let base = Arc::new(BlockEntityBase::new(entity_type(), Weak::clone(&level), pos, state));
         let touched = Arc::new(AtomicBool::new(false));
+        let unseen = Arc::new(AtomicBool::new(false));
+        let told = SyncMutex::new(vec![ItemStack::empty(); layout.shows.len()]);
         let items = Arc::new(SyncMutex::new(KeptContainer {
             layout: Arc::clone(&layout),
             items: vec![ItemStack::empty(); layout.slots.len()],
             touched: Arc::clone(&touched),
             slept_with: Vec::new(),
+            unseen: Arc::clone(&unseen),
         }));
         let shared: crate::inventory::lock::SharedContainer = Arc::<SyncMutex<KeptContainer>>::clone(&items);
         let container = ContainerRef::owned_by_block_entity(shared, Arc::clone(&base));
@@ -514,7 +592,31 @@ impl WeldBlockEntity {
             touched,
             viewers: SyncMutex::new(Vec::new()),
         });
-        Self { store, properties: ContainerProperties::default(), leftovers: SyncMutex::new(Vec::new()), kept, lock: SyncMutex::new(LockCode::NO_LOCK), left: AtomicBool::new(false) }
+        Self { store, properties: ContainerProperties::default(), leftovers: SyncMutex::new(Vec::new()), kept, lock: SyncMutex::new(LockCode::NO_LOCK), left: AtomicBool::new(false), unseen, told }
+    }
+
+    /// The shown stacks, as they are now.
+    fn shown(&self) -> Vec<ItemStack> {
+        let container = self.store.items.lock();
+        self.store.layout.shows.iter().map(|s| container.items[s.slot].clone()).collect()
+    }
+
+    /// Tells the players around when something it shows changed; whether it did (bug F16). Every tick of such a block, so it
+    /// only looks after someone had the items in hand.
+    fn tell_shown(&self, world: &World) -> bool {
+        if self.store.layout.shows.is_empty() || !self.unseen.swap(false, Ordering::AcqRel) {
+            return false;
+        }
+        let now = self.shown();
+        {
+            let mut told = self.told.lock();
+            if told.iter().zip(&now).all(|(a, b)| same_stack(a, b)) {
+                return false;
+            }
+            *told = now;
+        }
+        world.broadcast_block_entity_if_needed(self.store.pos);
+        true
     }
 
     /// Whether there's something in it that its item would hold.
@@ -597,6 +699,8 @@ impl BlockEntity for WeldBlockEntity {
                 _ => leftovers.push(Leftover { slot, at, stack }),
             }
         }
+        // Loaded with its chunk, whose packet says what it shows.
+        *self.told.lock() = layout.shows.iter().map(|s| container.items[s.slot].clone()).collect();
         let saved = nbt.compound("numbers");
         for (number, value) in layout.numbers.iter().zip(&*self.store.numbers) {
             let n = saved.as_ref().and_then(|c| c.int(&number.name)).unwrap_or(0);
@@ -678,6 +782,7 @@ impl BlockEntity for WeldBlockEntity {
         let mut container = self.store.items.lock();
         let mut leftovers = self.leftovers.lock();
         container.items.fill(ItemStack::empty());
+        self.unseen.store(true, Ordering::Release);
         leftovers.clear();
         for (i, stack) in contents.items().iter().enumerate().filter_map(|(i, t)| Some((i, t.as_ref()?.create()))) {
             let slot = names.get(i).map_or_else(|| layout.slots.get(i).map(|s| s.name.clone()).unwrap_or_default(), Clone::clone);
@@ -701,6 +806,20 @@ impl BlockEntity for WeldBlockEntity {
 
     fn container_ref(&self) -> Option<ContainerRef> {
         Some(self.store.container.clone())
+    }
+
+    /// What clients get: only the stacks it shows, by their number, so nobody can read the other slots (bug F16).
+    fn get_update_tag(&self) -> Option<NbtCompound> {
+        if self.store.layout.shows.is_empty() || !clients_know() {
+            return None;
+        }
+        let mut shown = NbtCompound::new();
+        for (i, stack) in self.shown().iter().enumerate().filter(|(_, s)| !s.is_empty()) {
+            shown.insert(i.to_string(), stack.to_nbt_tag_ref());
+        }
+        let mut tag = NbtCompound::new();
+        tag.insert("shown", shown);
+        Some(tag)
     }
 
     fn as_nameable(&self) -> Option<&dyn Nameable> {
@@ -1241,9 +1360,9 @@ impl BlockContext<'_> {
     }
 }
 
-/// The ticker of a block that keeps something: only with an `on_block_tick`.
+/// The ticker of a block that keeps something: only with an `on_block_tick` or items to show.
 pub(crate) fn ticker(state: BlockStateId, entity_type: BlockEntityTypeRef) -> Option<BlockEntityTicker> {
-    KeptBlock::of(state.get_block())?.tick.as_ref()?;
+    KeptBlock::of(state.get_block()).filter(|k| k.tick.is_some() || !k.layout.shows.is_empty())?;
     (entity_type.key == type_key()).then(|| BlockEntityTicker::new(entity_type, tick))
 }
 
@@ -1265,6 +1384,7 @@ fn tick(world: &Arc<World>, pos: BlockPos, state: BlockStateId, entity: &dyn Blo
     if let Some(hook) = &entity.kept.tick {
         work(world, pos, state, entity, entity.kept.owner, hook);
     }
+    entity.tell_shown(world);
 }
 
 fn work(world: &Arc<World>, pos: BlockPos, state: BlockStateId, entity: &WeldBlockEntity, owner: ModRef, hook: &Hook<BlockTickHook>) {

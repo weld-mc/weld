@@ -1,7 +1,7 @@
 # For Sjims: what to test after the holiday
 
 In order; each is a few minutes on the test server. Weld is on the branch `holiday`; nothing is merged or released.
-Weld Client: `weld-client/build/libs/weld-client-0.1.9.jar` (branch `holiday` there too).
+Weld Client: `weld-client/build/libs/weld-client-0.1.10.jar` (branch `holiday` there too).
 
 | # | Step | Try | Should happen |
 |---|---|---|---|
@@ -16,6 +16,8 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.9.jar` (branch `holiday` th
 | 9 | 9f-4 | Put rubies in a crate right beside a Ruby Polisher | The polisher takes one a second, up to 16; it still polishes one per press |
 | 10 | 9f-4 | Keep the polisher's screen open while a ruby finishes | The sparkle over the output is back |
 | 11 | 9f-5 | Name a Ruby Polisher on an anvil, place it, break it | It drops with its name (a loot file with `copy_components`) |
+| 12 | 9f-6 | Put rubies in the polisher and close it, watch it finish; look from the side and from far away | The ruby lies on top at the left, the polished one at the right, lit as the air above; both go when you take them out |
+| 13 | 9f-6 | Break the polisher, place a new one, rejoin | No ruby left floating; after rejoining the shown ones are there |
 
 ## Decided by Claude meanwhile (easy to change)
 
@@ -25,4 +27,6 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.9.jar` (branch `holiday` th
 - The hooks' calls take a whole grid by its name as well as one slot, and `ctx.send_to_viewers(..)` was added (neither
   was in the design).
 - A loot file can't copy the items of a block that drops them beside it anyway (that would double them); only its name.
+- Items are shown where they rest on a point the mod gives; with `require_companion = false` nothing is shown (it would
+  disconnect players without Weld Client).
 - A block's own `move_items` doesn't wake it, so `sleep_for(20)` really is "once a second".

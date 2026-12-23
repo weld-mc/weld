@@ -47,8 +47,8 @@ pub fn register(reg: &mut Registrar) {
 weld_mod::export!(register);
 ```
 
-[`mods/steel/example_gems`](mods/steel/example_gems) is the full example: ore, a lamp, a polisher with its own
-screen, a HUD and a key, a vein-mining pickaxe, saved data, and a client part.
+[`mods/steel/example_gems`](mods/steel/example_gems) is the full example: ore, a lamp, a polisher that works by
+itself, a crate, a HUD and a key, a vein-mining pickaxe, saved data, and a client part.
 
 ## Quirks worth knowing
 
@@ -62,6 +62,9 @@ screen, a HUD and a key, a vein-mining pickaxe, saved data, and a client part.
   to remove its blocks and items from the world (with a backup), and keeps its saved data unless told otherwise.
 - **The WebAssembly interface (WIT) only grows**: each Weld version adds to `weld:api` without breaking older
   packages; `weld_api = "0.1"` in `mod.toml` says which version a mod needs.
+- **A block that keeps items is still a copy of a vanilla block**: `.keeps(menu)` gives it the slots, `.on_block_tick` its
+  work. Call `ctx.sleep()` when there's nothing to do; anything that changes wakes it. `ctx.kept()` has the same calls in
+  the block's other hooks ([`step9f.md`](docs/design/step9f.md)).
 - **Client extras need Weld Client**; without it a mod still works on the server, without its screens and HUD.
 - **Mods are per server**: woven mods use the server's own internals, so a woven SteelMC mod isn't a Pumpkin mod.
   Packages written against `weld_mod` don't touch internals.

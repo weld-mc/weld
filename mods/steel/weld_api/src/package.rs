@@ -563,6 +563,10 @@ enum KeepsCall {
     TakeOnly,
     Slots(String, u32),
     Holds,
+    Shows(String, f32, f32, f32),
+    ShownSize(f32),
+    ShownFlat,
+    ShownSpins,
     Number(String, i32),
 }
 
@@ -786,6 +790,26 @@ impl weld::api::registrar::HostBlockBuilder for State {
     fn keeps_items_when_broken(&mut self, r: Resource<BlockSpec>) {
         if let Some(s) = self.block_spec(&r) {
             s.keeps.push(KeepsCall::Holds);
+        }
+    }
+    fn shows(&mut self, r: Resource<BlockSpec>, slot: String, x: f32, y: f32, z: f32) {
+        if let Some(s) = self.block_spec(&r) {
+            s.keeps.push(KeepsCall::Shows(slot, x, y, z));
+        }
+    }
+    fn shown_size(&mut self, r: Resource<BlockSpec>, blocks: f32) {
+        if let Some(s) = self.block_spec(&r) {
+            s.keeps.push(KeepsCall::ShownSize(blocks));
+        }
+    }
+    fn shown_flat(&mut self, r: Resource<BlockSpec>) {
+        if let Some(s) = self.block_spec(&r) {
+            s.keeps.push(KeepsCall::ShownFlat);
+        }
+    }
+    fn shown_spins(&mut self, r: Resource<BlockSpec>) {
+        if let Some(s) = self.block_spec(&r) {
+            s.keeps.push(KeepsCall::ShownSpins);
         }
     }
     fn number(&mut self, r: Resource<BlockSpec>, name: String, max: i32) {
@@ -3682,6 +3706,10 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                         KeepsCall::TakeOnly => b.take_only(),
                         KeepsCall::Slots(name, count) => b.slots(&name, count),
                         KeepsCall::Holds => b.keeps_items_when_broken(),
+                        KeepsCall::Shows(slot, x, y, z) => b.shows(&slot, x, y, z),
+                        KeepsCall::ShownSize(blocks) => b.size(blocks),
+                        KeepsCall::ShownFlat => b.flat(),
+                        KeepsCall::ShownSpins => b.spins(),
                         KeepsCall::Number(name, max) => b.number(&name, max),
                     };
                 }
@@ -4110,7 +4138,7 @@ mod tests {
         load_packages(&mut reg, vec![package], &[]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         let keys: Vec<_> = reg.out.client.iter().map(|c| c.id.to_string()).collect();
-        assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot"]);
+        assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
         assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.18"));
@@ -4501,6 +4529,10 @@ mod tests {
         assert_eq!((&mine.slots, &mine.groups, &mine.routes), (&theirs.slots, &theirs.groups, &theirs.routes));
         let held_in = |r: &super::super::Registered, id: &str| r.client.iter().find(|c| c.id.to_string() == id).and_then(|c| c.block).expect("a block").holds_items;
         assert!(held_in(woven, "weld_test_kept:crate") && held_in(&reg.out, "hello_wasm:crate"));
+
+        let shows = |r: &super::super::Registered, id: &str| r.kept.values().find(|k| k.key().to_string() == id).expect("a block").layout.shows.clone();
+        assert_eq!(shows(woven, "weld_test_kept:pedestal"), shows(&reg.out, "hello_wasm:pedestal"));
+        assert_eq!(shows(woven, "weld_test_kept:pedestal").len(), 2);
 
         let owner = ModRef::of("hello_wasm");
         let fixture = crate::test_support::fresh_test_world("wasm_kept_trade");

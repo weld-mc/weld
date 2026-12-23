@@ -672,6 +672,11 @@ interface registrar {
         slots: func(name: string, count: u32);
         /// Its item keeps what's in it, as a shulker box (0.1.18).
         keeps-items-when-broken: func();
+        /// Shows a slot's item on the block, resting on this point in blocks (0.1.18); the three after it are about the last one.
+        shows: func(slot: string, x: f32, y: f32, z: f32);
+        shown-size: func(blocks: f32);
+        shown-flat: func();
+        shown-spins: func();
         /// A number the block keeps, 0 to `max` (0.1.18).
         number: func(name: string, max: s32);
         /// The block's own work, every tick while it's awake (0.1.18), run through `call-block-ticks`.

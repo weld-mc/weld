@@ -1,6 +1,6 @@
 # 9f. Block entities: blocks that hold items and work on their own
 
-**Reviewed, ready to build** (2026-12-22): draft 5, the self-review and three review rounds folded in; round 3 found
+**Built** (2026-12-23, 9f-1 to 9f-6; "As built" below has what differs), waiting for Sjims's tests in the game. Draft 5, the self-review and three review rounds folded in; round 3 found
 it ready with its three points added, which are in. A mod's block can keep items and numbers, work while nobody has
 its screen open, and be seen by several players at once. Both forms, one source. Built after 9e. Its place in the
 outline: `api.md` §6.
@@ -339,6 +339,55 @@ borrow<block-context>>>)`.
    its items when broken; a polisher that takes rubies from the crate beside it.
 5. **9f-5: loot**: the refused pieces. *In game*: a named chest-like block from a data file; tall grass from a file.
 6. **9f-6: shown items** (bundle 11). *In game*: the ruby lies on the polisher. Then the release.
+
+### As built: 9f-1 to 9f-3, keeping and working
+
+- As designed. The package form got a real `keeps` in 9f-1 already, so both forms were compared from the start; the rest
+  of WIT 0.1.18 came with 9f-3.
+- A press on a button waits for the menu's own turn, as before, and then takes its own locks; one still waiting when the
+  screen closes runs then.
+- A sleeping block notices a changed item by comparing with what it fell asleep with: SteelMC asks for the items "to
+  change" also to look.
+
+### As built: 9f-4, grids, crates and moving
+
+- **Every slot call takes a grid's name as well as a slot's**: `count("items")` is the whole grid's, `insert("items", ..)`
+  fills started stacks first, then empty slots, as a shift-click does.
+- **`send_to_viewers(channel, body)`** (new, on the slot calls): a message to the client parts of the players who have the
+  block's screen open; Example Gems' sparkle uses it.
+- **The items a crate loses its slots for** (a mod update) drop loose when it's broken, beside the filled crate.
+- **A hook's own `move_items` doesn't wake its block**, so `sleep_for(20)` in a machine that pulls is once a second. A
+  number that changed does.
+- **A screen kept by one block that holds its items and one that doesn't** refuses shulker boxes on the client for both.
+- An item copied with Ctrl and the middle button has the items only for a block whose item holds them; any other has its
+  name and lock (vanilla copies a chest's items too). A loot file could otherwise double them.
+
+### As built: 9f-5, loot files
+
+- **`copy_components`** with any list, without one, and with `exclude`, from the block entity only. SteelMC lists an empty
+  container's empty slots; those are left out, or an empty box wouldn't stack with a new one. The name alone still runs
+  exactly what SteelMC runs.
+- **`copy_state`** checks at the start that the block has the properties.
+- **`location_check`** reads `block` (one, a list or a tag, and `state`) with an offset. Any other key of a location is
+  refused by name.
+- **Tall plants** (found when building): SteelMC asks for a block's drops after it's gone, and the other half of a tall plant
+  goes with it, so vanilla's table would always find it missing. Just before a player breaks a block, Weld notes what
+  stands at the offsets the read tables look at; only that block's own drops see it. So a plant drops once, whichever
+  half is broken.
+- **The test**: 1,200 of vanilla's 1,201 block tables read now (all but the decorated pot). Where SteelMC's own can't run,
+  only that Weld's does is compared; what they give is checked by tests of their own.
+
+### As built: 9f-6, shown items
+
+- `.shows(slot, x, y, z)`, then `.size`, `.flat`, `.spins`: the point is where the item **rests**, whatever its shape, so
+  `y = 1.0` is always "on top". 32 per block at most, within -1 to 2 blocks.
+- The light is that of the block the point is in, as a solid block is dark inside.
+- Told at the end of a tick in which someone had the items in hand, if a shown stack differs from what was told last.
+  Such a block has a ticker, also without an `on_block_tick`.
+- **`require_companion = false`**: nothing is shown, with one warning. Once it was off, it stays so until a restart, as a
+  player without Weld Client may still be there.
+- The bundle has the number of `weld:block` (`vanilla_block_entity_types`); Weld Client refuses to start a server's
+  content when its own count differs (bug F17).
 
 ### Changes to other documents when built
 

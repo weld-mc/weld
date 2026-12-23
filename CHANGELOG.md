@@ -3,6 +3,33 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## Next (branch `holiday`): Phase 2 step 9f, blocks that hold items and work
+
+Design: `docs/design/step9f.md` (with its "As built" notes). Needs Weld Client 0.1.8 on servers with a block that keeps
+something (bundle format 9), 0.1.9 for grids and crates (10), 0.1.10 for shown items (11).
+- **A block keeps its screen's items**: `.keeps(menu)` on a block, and `.slot`, `.slots`, `.number` for what no screen
+  shows. They stay when the screen closes and over a restart, everyone who looks sees the same, and they drop when the
+  block is broken. The screen opens by itself when the block is used, and pistons can't move the block.
+- **It works on its own**: `.on_block_tick`, with `ctx.sleep()` and `sleep_for(n)` so that an idle machine costs next to
+  nothing; `convert` (take and make, both or neither), `cooked` and `fuel_ticks` (the server's recipes and fuels),
+  `set_signal` for comparators, `viewers()`.
+- **Every other hook of the block reaches it** through `ctx.kept()`; `put_held` and `give` move real stacks between a
+  player's hand and the block, enchantments and all.
+- **Between blocks**: `world.move_items` (chests, furnaces and other mods' blocks too, by the rules hoppers have),
+  `move_number` and `number` for energy and the like.
+- **`.keeps_items_when_broken()`**: a shulker box of your own.
+- **`.slots("items", 8, 18, 9, 3)`**: a grid in one call, on screens too; shift-clicks fill it as a chest.
+- **`.shows("input", 0.5, 1.0, 0.5)`**, with `.size`, `.flat` and `.spins`: the item lies on the block, for everyone to
+  see.
+- **`ctx.send_to_viewers(..)`**: a message to the client parts of whoever has the block's screen open.
+- **Loot files** read `copy_components`, `copy_state` and `location_check` (blocks): 1,200 of vanilla's 1,201 block tables.
+- Taking a mod out also finds blocks that merely stopped keeping things, and says how many items they hold.
+- A mod's hooks no longer run while a container or an inventory is locked, so two players can't make the server wait for
+  itself; what a screen's hook asks of the world happens right after it.
+- WebAssembly mods: WIT `weld:api@0.1.18`; `weld-mod` gains the same calls.
+- Example Gems: the Ruby Polisher works while its screen is closed, shows its rubies on top, keeps its name, and takes
+  rubies from a **Ruby Crate** (new) beside it.
+
 ## 0.2.20 (2026-12-22): Phase 2 step 9e, settings
 
 Design: `docs/design/step9e.md` (with its "As built" notes for 9e-1 to 9e-4). No Weld Client change.

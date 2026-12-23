@@ -235,6 +235,8 @@ pub fn register(reg: &mut Registrar) {
             ctx.sleep_for(4);
         })
         .register();
+    let _ = reg.block("pedestal").copy_of("minecraft:stone").drops(Loot::nothing()).slot("item").slot("secret").slots("more", 2)
+        .shows("item", 0.5, 1.0, 0.5).size(0.75).spins().shows("more.1", 0.25, 1.0, 0.5).flat().register();
 
     // Game events (step 7b). Glowstone and oak signs can't be broken (a kept sign keeps its text); a broken sea lantern leaves extra glowstone dust (an
     // after event changing the world); placing one is noted; joining gives a loaf of bread (it must stay in the

@@ -256,6 +256,8 @@ pub struct Registered {
     pub tabs: Vec<Tab>,
     /// How many menu types vanilla has: every one at or past this is a mod screen.
     pub vanilla_menu_types: usize,
+    /// How many block entity types there are before `weld:block`: its number, on clients too.
+    pub vanilla_block_entity_types: usize,
     /// The mod screens, in registration order (`Registrar::menu`).
     pub menus: Vec<std::sync::Arc<menus::MenuDef>>,
     /// The blocks that keep items or numbers, by block id (`kept`).
@@ -327,6 +329,7 @@ impl Registered {
             self.client.iter().any(|e| e.block.is_some_and(|b| b.used)),
             self.client.iter().any(|e| e.block.is_some_and(|b| b.immovable)),
             self.client.iter().any(|e| e.block.is_some_and(|b| b.holds_items)) || self.menus.iter().any(|m| !m.layout.groups.is_empty()),
+            self.kept.values().any(|k| !k.layout.shows.is_empty()),
         )
     }
 
@@ -402,6 +405,7 @@ impl<'a> Registrar<'a> {
             vanilla_states: registry.blocks.next_state_id,
             vanilla_items: registry.items.len(),
             vanilla_menu_types: registry.menu_types.len(),
+            vanilla_block_entity_types: registry.block_entity_types.len(),
             ..Registered::default()
         };
         Self {
@@ -934,6 +938,32 @@ impl BlockBuilder<'_, '_> {
     /// and placed again it has them back. Shulker boxes and other such blocks can't go in it, nor it in them.
     pub fn keeps_items_when_broken(mut self) -> Self {
         self.keeps.holds = true;
+        self
+    }
+
+    /// Shows this slot's item on the block, resting on the point `x`, `y`, `z` (in blocks from its lower north-west corner:
+    /// `0.5, 1.0, 0.5` is on top, in the middle), standing and half a block big; `size`, `flat` and `spins` after it change
+    /// that. Players see that slot's item, whether or not they may open the block.
+    pub fn shows(mut self, slot: &str, x: f32, y: f32, z: f32) -> Self {
+        self.keeps.shows(slot, x, y, z);
+        self
+    }
+
+    /// How big the last `shows` is, in blocks (a block shown as an item is half that).
+    pub fn size(mut self, blocks: f32) -> Self {
+        self.keeps.shown("size", |s| s.size = blocks);
+        self
+    }
+
+    /// The last `shows` lies down instead of standing.
+    pub fn flat(mut self) -> Self {
+        self.keeps.shown("flat", |s| s.flat = true);
+        self
+    }
+
+    /// The last `shows` turns round slowly, as an item on the ground.
+    pub fn spins(mut self) -> Self {
+        self.keeps.shown("spins", |s| s.spins = true);
         self
     }
 

@@ -178,6 +178,9 @@ pub(crate) fn register_test_blocks(reg: &mut Registrar<'_>) {
             ctx.sleep_for(4);
         })
         .register();
+    // Shows two of its four slots.
+    let _ = reg.block("pedestal").copy_of("minecraft:stone").drops(Loot::nothing()).slot("item").slot("secret").slots("more", 2)
+        .shows("item", 0.5, 1.0, 0.5).size(0.75).spins().shows("more.1", 0.25, 1.0, 0.5).flat().register();
 }
 
 fn block(name: &'static str) -> BlockRef {
@@ -1183,6 +1186,8 @@ fn mistakes_in_grids_and_crates_are_reported() {
     let _ = reg.block("nothing").copy_of("minecraft:stone").drops(Loot::nothing()).keeps_items_when_broken().register();
     let _ = reg.block("many").copy_of("minecraft:stone").drops(Loot::nothing()).slots("a", 200).slots("b", 100).register();
     let _ = reg.block("none").copy_of("minecraft:stone").drops(Loot::nothing()).slots("a", 0).slots("Bad", 2).register();
+    let _ = reg.block("wrong").copy_of("minecraft:stone").drops(Loot::nothing()).slots("a", 2).shows("b", 0.5, 1.0, 0.5).shows("a", 0.5, 1.0, 0.5).shows("a.0", 0.5, f32::NAN, 0.5).size(0.0).register();
+    let _ = reg.block("early").copy_of("minecraft:stone").drops(Loot::nothing()).slot("a").flat().register();
     let errors = reg.errors.join("\n");
     for expected in [
         "slots \"items\": 99 by 3 is not a grid that fits a screen",
@@ -1191,7 +1196,65 @@ fn mistakes_in_grids_and_crates_are_reported() {
         "has more than 256 slots",
         "slots \"a\": a group has at least one slot",
         "\"Bad\" is not a valid name",
+        "shows \"b\", which is not a slot of it",
+        "shows \"a\": name one slot of the group (\"a.0\")",
+        "shows \"a.0\": its place must be within -1 to 2 blocks",
+        "shows \"a.0\": its size must be above 0, at most 4",
+        "flat goes after a `shows`",
     ] {
         assert!(errors.contains(expected), "missing {expected:?} in:\n{errors}");
     }
+}
+
+/// Bugs F16 and F17: clients get the shown stacks only, when they change, under the type number Weld Client gives them.
+#[test]
+fn only_shown_items_are_sent_and_only_when_they_change() {
+    let s = scene("weld_kept_shown");
+    let world = &s.world.world;
+    let (pos, store) = put_block(&s, "pedestal");
+    let entity = world.get_block_entity(pos).expect("a pedestal");
+    let entity = entity.downcast_ref::<super::WeldBlockEntity>().expect("ours");
+    let shown = || {
+        let tag = entity.get_update_tag().expect("it shows something");
+        assert_eq!(tag.iter().count(), 1, "nothing else is told");
+        let shown = tag.compound("shown").expect("always there").clone();
+        shown.iter().map(|(n, item)| (n.to_string(), item.compound().and_then(|c| c.string("id")).map(ToString::to_string).unwrap_or_default())).collect::<Vec<_>>()
+    };
+    assert_eq!((shown(), entity.tell_shown(world)), (vec![], false));
+    set(&store, 1, ItemStack::new(&vanilla_items::DIAMOND));
+    set(&store, 2, ItemStack::new(&vanilla_items::DIAMOND));
+    assert!(!entity.tell_shown(world), "the slots it doesn't show");
+    assert_eq!(shown(), []);
+    set(&store, 0, sword());
+    set(&store, 3, ItemStack::with_count(&vanilla_items::COAL, 5));
+    let expected = [("0".to_owned(), "minecraft:diamond_sword".to_owned()), ("1".to_owned(), "minecraft:coal".to_owned())];
+    assert_eq!(shown(), expected);
+    assert!(entity.tell_shown(world));
+    assert!(!entity.tell_shown(world), "once");
+    let _ = store.items.lock().items_mut();
+    assert!(!entity.tell_shown(world), "looking isn't a change");
+    set(&store, 0, ItemStack::new(&vanilla_items::STICK));
+    run_ticks(world, 1);
+    assert!(!entity.tell_shown(world), "its own tick told it, without an `on_block_tick`");
+
+    // In the chunk packet, by the number after vanilla's.
+    let sent = world.chunk_map.with_full_chunk(ChunkPos::from_block_pos(pos), |c| c.extract_chunk_data()).expect("loaded");
+    let types: Vec<_> = sent.block_entities.iter().map(|b| b.type_id as usize).collect();
+    let ours = crate::mods::weld_api::registered().expect("registered").vanilla_block_entity_types;
+    assert_eq!(types, [ours], "bug F4: not the box beside it, which shows nothing");
+    assert_eq!(steel_registry::RegistryEntry::id(super::entity_type()), ours);
+
+    // Saved and loaded: the chunk's packet has it, so nothing more is sent.
+    let nbt = entity.save_custom_only();
+    entity.load_with_owned_components(&nbt).expect("it loads");
+    assert!(!entity.tell_shown(world));
+    assert_eq!(shown().len(), 2);
+}
+
+#[test]
+fn without_weld_client_nothing_is_shown_until_a_restart() {
+    let off = super::AtomicBool::new(false);
+    assert!(super::stays_off(true, &off));
+    assert!(!super::stays_off(false, &off));
+    assert!(!super::stays_off(true, &off), "a player without it may still be here");
 }

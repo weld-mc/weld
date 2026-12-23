@@ -3446,6 +3446,28 @@ impl BlockBuilder {
         self.inner.keeps_items_when_broken();
         self
     }
+    /// Shows this slot's item on the block, resting on the point `x`, `y`, `z` (in blocks from its lower north-west corner:
+    /// `0.5, 1.0, 0.5` is on top, in the middle), standing and half a block big; `size`, `flat` and `spins` after it change
+    /// that. Players see that slot's item, whether or not they may open the block.
+    pub fn shows(self, slot: &str, x: f32, y: f32, z: f32) -> Self {
+        self.inner.shows(slot, x, y, z);
+        self
+    }
+    /// How big the last `shows` is, in blocks (a block shown as an item is half that).
+    pub fn size(self, blocks: f32) -> Self {
+        self.inner.shown_size(blocks);
+        self
+    }
+    /// The last `shows` lies down instead of standing.
+    pub fn flat(self) -> Self {
+        self.inner.shown_flat();
+        self
+    }
+    /// The last `shows` turns round slowly, as an item on the ground.
+    pub fn spins(self) -> Self {
+        self.inner.shown_spins();
+        self
+    }
     /// A number the block keeps, 0 to `max`, for the mod's hooks (`ctx.kept()`).
     pub fn number(self, name: &str, max: i32) -> Self {
         self.inner.number(name, max);
