@@ -1,0 +1,472 @@
+//! Blocks that keep items and numbers (step9f.md, bugs F1 to F5, F8).
+
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+use glam::DVec3;
+use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
+use steel_registry::blocks::BlockRef;
+use steel_registry::blocks::block_state_ext::BlockStateExt as _;
+use steel_registry::item_stack::ItemStack;
+use steel_registry::{REGISTRY, Registry, RegistryExt as _, init_vanilla_registry, vanilla_blocks, vanilla_damage_types, vanilla_items};
+use steel_utils::types::{InteractionHand, UpdateFlags};
+use steel_utils::{BlockPos, ChunkPos, Direction, Downcast as _, Identifier};
+
+use super::{Kept, KeptStore, WeldBlockEntity};
+use crate::behavior::{BLOCK_BEHAVIORS, BlockHitResult, InventoryAccess, init_behaviors};
+use crate::block_entity::{BlockEntity as _, SharedBlockEntity, init_block_entities};
+use crate::entity::Entity as _;
+use crate::entity::damage::DamageSource;
+use crate::entity::entities::ItemEntity;
+use crate::inventory::container::Container as _;
+use crate::inventory::menu::Menu;
+use crate::mods::weld_api::Registrar;
+use crate::mods::weld_api::hooks::{Hook, ModRef, State, Used};
+use crate::mods::weld_api::loot::Loot;
+use crate::mods::weld_api::menus::{Fill, build, mark_with_client};
+use crate::player::Player;
+use crate::test_support::{TestPlayerBuilder, TestWorld, dropped_items, fresh_test_world, insert_ready_full_chunk};
+use crate::world::World;
+
+/// `weld_test_kept:box`: a screen with two slots and a bar, and a slot and a number only the block has.
+/// `weld_test_kept:other` keeps the same screen.
+pub(crate) fn register_test_blocks(reg: &mut Registrar<'_>) {
+    reg.owner = "weld_test_kept";
+    let screen = reg
+        .menu("box")
+        .slot("input", 20, 20)
+        .slot("output", 50, 20)
+        .take_only()
+        .player_inventory(8, 84)
+        .shift_click("input", "player", Fill::Forward)
+        .shift_click("player", "input", Fill::Forward)
+        .progress("bar", 80, 20, 24, 17, "minecraft:container/furnace/burn_progress")
+        .max(100)
+        .button("work", 20, 50, 20, 20)
+        .button("look", 50, 50, 20, 20)
+        .button("vanish", 80, 50, 20, 20)
+        .on_button(|ctx, button| match button {
+            "work" => {
+                ctx.move_items("input", "output", 1);
+                ctx.set_data("bar", ctx.data("bar") + 10);
+            }
+            "look" => {
+                let _ = (ctx.item("input"), ctx.count("output"), ctx.data("bar"));
+                ctx.remove("output", 0);
+                ctx.set_data("bar", ctx.data("bar"));
+            }
+            _ => {
+                ctx.insert("output", "minecraft:diamond", 1);
+                ctx.world().set_block(ctx.pos().expect("a kept screen has a block"), State::of("minecraft:air").expect("air"));
+            }
+        })
+        .register();
+    let kept = reg
+        .block("box")
+        .copy_of("minecraft:stone")
+        .drops(Loot::itself())
+        .keeps(screen)
+        .slot("buffer")
+        .accepts("minecraft:coal")
+        .number("uses", 1000)
+        .on_used(|ctx| {
+            let kept = ctx.kept().expect("it keeps something");
+            kept.set_data("uses", kept.data("uses") + 1);
+            if ctx.held().is("minecraft:stick") { Used::Handled } else { Used::Pass }
+        })
+        .on_neighbor_changed(|ctx| {
+            ctx.kept().expect("it keeps something").insert("buffer", "minecraft:coal", 1);
+        })
+        .on_scheduled_tick(|ctx| {
+            ctx.kept().expect("it keeps something").move_items("buffer", "output", 1);
+        })
+        .register();
+    reg.block_item(kept);
+    let _ = reg.block("other").copy_of("minecraft:stone").drops(Loot::nothing()).keeps(screen).register();
+}
+
+fn block(name: &'static str) -> BlockRef {
+    REGISTRY.blocks.by_key(&Identifier::new_static("weld_test_kept", name)).expect("registered by register_test_blocks")
+}
+
+struct Scene {
+    world: TestWorld,
+    player: Arc<Player>,
+    pos: BlockPos,
+}
+
+/// A world with a box in it and a player next to it.
+fn scene(name: &'static str) -> Scene {
+    init_vanilla_registry();
+    init_behaviors();
+    init_block_entities();
+    let world = fresh_test_world(name);
+    let pos = BlockPos::new(4, 64, 4);
+    insert_ready_full_chunk(&world.world, ChunkPos::from_block_pos(pos));
+    place(&world.world, pos, block("box"));
+    let player = player(&world.world, "Keeper", 1);
+    Scene { world, player, pos }
+}
+
+fn player(world: &Arc<World>, name: &str, id: i32) -> Arc<Player> {
+    let player = TestPlayerBuilder::new(Arc::clone(world), name, id).build();
+    player.base().set_position_local(DVec3::new(4.5, 65.0, 5.5));
+    player.set_client_loaded(true);
+    player
+}
+
+fn place(world: &Arc<World>, pos: BlockPos, block: BlockRef) {
+    assert!(world.set_block(pos, block.default_state(), UpdateFlags::UPDATE_ALL));
+}
+
+impl Scene {
+    fn entity(&self) -> SharedBlockEntity {
+        self.world.world.get_block_entity(self.pos).expect("a box has a block entity")
+    }
+    fn store(&self) -> Arc<KeptStore> {
+        KeptStore::at(&self.world.world, self.pos).expect("a box keeps something")
+    }
+    /// The box's screen, as `open` builds it.
+    fn menu(&self, player: &Player) -> Menu {
+        let store = self.store();
+        let menu = super::KeptBlock::of(block("box")).and_then(|b| b.menu).expect("a box keeps a screen");
+        let def = Arc::clone(&crate::mods::weld_api::registered().expect("registered").menus[menu]);
+        build(def, &player.inventory, 1, Some((self.pos, block("box"))), Some(store))
+    }
+    fn put(&self, slot: usize, stack: ItemStack) {
+        self.store().items.lock().set_item(slot, stack);
+    }
+    /// The counts of input, output and buffer.
+    fn counts(&self) -> [i32; 3] {
+        counts(&self.store())
+    }
+    /// Forgets the unsaved mark; `dirty` tells whether something set it again.
+    fn clean(&self) {
+        self.world.world.chunk_map.with_full_chunk(ChunkPos::from_block_pos(self.pos), |c| c.common().clear_dirty()).expect("loaded");
+    }
+    fn dirty(&self) -> bool {
+        self.world.world.chunk_map.with_full_chunk(ChunkPos::from_block_pos(self.pos), |c| c.common().is_dirty()).expect("loaded")
+    }
+    /// Right-clicks the box, as SteelMC does.
+    fn use_it(&self, player: &Player) {
+        use_at(&self.world.world, self.pos, player);
+    }
+    /// The items on the ground around the box, as "count item", sorted.
+    fn dropped(&self) -> Vec<String> {
+        let mut out: Vec<String> = dropped_items(&self.world.world, self.pos.get_center())
+            .iter()
+            .filter_map(|e| e.downcast_ref::<ItemEntity>().map(ItemEntity::get_item))
+            .map(|s| format!("{} {}", s.count(), s.item.key.path))
+            .collect();
+        out.sort();
+        out
+    }
+}
+
+fn counts(store: &KeptStore) -> [i32; 3] {
+    let items = store.items.lock();
+    [0, 1, 2].map(|i| items.get_item(i).count())
+}
+
+fn use_at(world: &Arc<World>, pos: BlockPos, player: &Player) {
+    let state = world.get_block_state(pos);
+    let hit = BlockHitResult {
+        location: pos.get_center(),
+        direction: Direction::Up,
+        block_pos: pos,
+        miss: false,
+        inside: false,
+        world_border_hit: false,
+    };
+    let mut inv = InventoryAccess::new(Arc::clone(&player.inventory), InteractionHand::MainHand);
+    let behavior = BLOCK_BEHAVIORS.get_behavior(state.get_block());
+    let result = behavior.use_item_on(state, world, pos, player, InteractionHand::MainHand, &hit, &mut inv);
+    if matches!(result, crate::behavior::InteractionResult::TryEmptyHandInteraction) {
+        behavior.use_without_item(state, world, pos, player, &hit, &mut inv);
+    }
+}
+
+fn hold(player: &Player, stack: ItemStack) {
+    player.inventory.lock().set_selected_item(stack);
+}
+
+fn press(menu: &mut Menu, button: i32, player: &Player) {
+    assert!(menu.click_menu_button(button, player));
+    menu.on_tick(player);
+}
+
+#[test]
+fn changes_mark_the_chunk_unsaved_and_reads_dont() {
+    let s = scene("weld_kept_dirty");
+    s.put(0, ItemStack::with_count(&vanilla_items::STONE, 5));
+    let mut menu = s.menu(&s.player);
+
+    s.clean();
+    press(&mut menu, 1, &s.player);
+    menu.on_tick(&s.player);
+    assert!(!s.dirty(), "looking isn't a change");
+    press(&mut menu, 0, &s.player);
+    assert!(s.dirty(), "bug F1: a button's changes are saved");
+    assert_eq!(s.counts(), [4, 1, 0]);
+    assert_eq!(s.store().numbers(), [10, 0]);
+
+    // A number alone.
+    s.clean();
+    hold(&s.player, ItemStack::new(&vanilla_items::STICK));
+    s.use_it(&s.player);
+    assert_eq!(s.store().numbers(), [10, 1]);
+    assert!(s.dirty(), "bug F1: numbers too");
+
+    // The other hooks reach it as well.
+    s.clean();
+    place(&s.world.world, s.pos.offset(1, 0, 0), &vanilla_blocks::STONE);
+    s.clean();
+    let state = s.world.world.get_block_state(s.pos);
+    BLOCK_BEHAVIORS.get_behavior(state.get_block()).tick(state, &s.world.world, s.pos);
+    assert_eq!(s.counts(), [4, 1, 1], "coal doesn't go on the output's stone: all or nothing");
+    assert!(!s.dirty(), "nothing moved");
+}
+
+#[test]
+fn a_kept_screen_leaves_its_items_in_the_block() {
+    let s = scene("weld_kept_close");
+    let mut menu = s.menu(&s.player);
+    s.put(0, ItemStack::with_count(&vanilla_items::STONE, 5));
+    menu.removed(&s.player);
+    assert_eq!(s.counts(), [5, 0, 0], "bug F2: closing takes nothing out");
+    let inventory = s.player.inventory.lock();
+    assert!((0..36).all(|i| inventory.get_item(i).is_empty()), "and gives nothing");
+    drop(inventory);
+
+    // A press waiting when the screen closes still runs, on the block's own slots.
+    let mut menu = s.menu(&s.player);
+    assert!(menu.click_menu_button(0, &s.player));
+    menu.removed(&s.player);
+    assert_eq!(s.counts(), [4, 1, 0]);
+}
+
+#[test]
+fn two_players_see_the_same_slots_and_bars() {
+    let s = scene("weld_kept_two");
+    let other = player(&s.world.world, "Friend", 2);
+    let (mut mine, mut theirs) = (s.menu(&s.player), s.menu(&other));
+    s.put(0, ItemStack::with_count(&vanilla_items::STONE, 5));
+    press(&mut mine, 0, &s.player);
+    theirs.on_tick(&other);
+    let bar = |m: &Menu| m.kind().downcast_ref::<crate::mods::weld_api::menus::WeldMenuKind>().expect("a Weld menu").bars(m.behavior());
+    assert_eq!((bar(&mine), bar(&theirs)), (vec![10], vec![10]));
+    press(&mut theirs, 0, &other);
+    assert_eq!((s.counts(), s.store().numbers()), ([3, 2, 0], vec![20, 0]));
+}
+
+#[test]
+fn chunk_packets_dont_name_the_block_entity() {
+    let s = scene("weld_kept_packet");
+    let chest = s.pos.offset(2, 0, 0);
+    place(&s.world.world, chest, &vanilla_blocks::CHEST);
+    let sent = s.world.world.chunk_map.with_full_chunk(ChunkPos::from_block_pos(s.pos), |c| c.extract_chunk_data()).expect("loaded");
+    assert_eq!(sent.block_entities.len(), 1, "bug F4: only the chest; clients don't know `weld:block`");
+    assert!(s.entity().get_update_tag().is_none(), "and no update packet either");
+}
+
+#[test]
+fn a_gone_blocks_screen_and_hooks_do_nothing() {
+    let s = scene("weld_kept_gone");
+    s.put(0, ItemStack::with_count(&vanilla_items::STONE, 5));
+    let old = s.store();
+    let mut menu = s.menu(&s.player);
+    assert!(menu.still_valid(&s.player));
+    // Broken, and the same block put back (bug F5).
+    place(&s.world.world, s.pos, &vanilla_blocks::AIR);
+    place(&s.world.world, s.pos, block("box"));
+    assert_eq!(s.dropped(), ["5 stone"], "what was in it dropped once");
+    assert!(!menu.still_valid(&s.player), "another box isn't this one: SteelMC refuses its clicks and closes it");
+    press(&mut menu, 0, &s.player);
+    menu.removed(&s.player);
+    assert_eq!(counts(&old), [0, 0, 0]);
+    assert_eq!((s.counts(), s.store().numbers()), ([0, 0, 0], vec![0, 0]), "the new box is untouched");
+    let storage = old.container.container_id();
+    let guard = crate::inventory::lock::ContainerLockGuard::lock_storage(&[old.container.clone()]);
+    assert!(Kept::new(Arc::clone(&old.layout), Some(Arc::clone(&old)), storage, guard, &[0, 0]).is_none(), "nor is it lent");
+}
+
+#[test]
+fn a_button_may_remove_its_own_block() {
+    let s = scene("weld_kept_vanish");
+    // A comparator beside it is asked to read it again while it goes (bug F3).
+    place(&s.world.world, s.pos.offset(1, -1, 0), &vanilla_blocks::STONE);
+    place(&s.world.world, s.pos.offset(1, 0, 0), &vanilla_blocks::COMPARATOR);
+    s.world.world.chunk_map.with_full_chunk(ChunkPos::from_block_pos(s.pos), |_| ()).expect("loaded");
+    s.put(2, ItemStack::empty());
+    let mut menu = s.menu(&s.player);
+    assert!(menu.click_menu_button(2, &s.player));
+    assert!(menu.click_menu_button(2, &s.player));
+    menu.on_tick(&s.player);
+    assert!(s.world.world.get_block_state(s.pos).is_air());
+    assert_eq!(s.dropped(), ["1 diamond"], "the second press found no block");
+}
+
+#[test]
+fn slots_and_numbers_are_saved_by_name_and_lost_ones_stay() {
+    let s = scene("weld_kept_save");
+    s.put(0, ItemStack::with_count(&vanilla_items::STONE, 5));
+    hold(&s.player, ItemStack::new(&vanilla_items::STICK));
+    s.use_it(&s.player);
+    let entity = s.entity();
+    let saved = entity.save_custom_only();
+    entity.load_with_owned_components(&saved).expect("reads back");
+    assert_eq!((s.counts(), s.store().numbers()), ([5, 0, 0], vec![0, 1]));
+
+    // As an older version of the mod left it: a slot and a number it no longer has, one it has twice, a number past its max.
+    let entry = |slot: &str, at: i32, item: &str, n: i32| {
+        let mut stack = NbtCompound::new();
+        stack.insert("id", item);
+        stack.insert("count", n);
+        let mut e = NbtCompound::new();
+        e.insert("slot", slot);
+        e.insert("at", at);
+        e.insert("item", stack);
+        e
+    };
+    let mut old = NbtCompound::new();
+    let slots = vec![
+        entry("output", 0, "minecraft:gold_ingot", 3),
+        entry("fuel", 0, "minecraft:coal", 7),
+        entry("output", 1, "minecraft:emerald", 2),
+        entry("output", 0, "minecraft:apple", 1),
+    ];
+    old.insert("slots", NbtTag::List(NbtList::Compound(slots)));
+    let mut numbers = NbtCompound::new();
+    numbers.insert("bar", 4000);
+    numbers.insert("heat", 9);
+    old.insert("numbers", numbers);
+    entity.load_with_owned_components(&old).expect("reads");
+    assert_eq!((s.counts(), s.store().numbers()), ([0, 3, 0], vec![100, 0]));
+    // Kept through another save, and dropped with the block (bug F8).
+    let again = entity.save_custom_only();
+    entity.load_with_owned_components(&again).expect("reads back");
+    place(&s.world.world, s.pos, &vanilla_blocks::AIR);
+    assert_eq!(s.dropped(), ["1 apple", "2 emerald", "3 gold_ingot", "7 coal"]);
+}
+
+#[test]
+fn breaking_drops_the_block_and_what_it_keeps_once() {
+    let s = scene("weld_kept_break");
+    s.put(0, ItemStack::with_count(&vanilla_items::STONE, 5));
+    s.put(2, ItemStack::with_count(&vanilla_items::COAL, 2));
+    s.player.block_breaking.lock().destroy_block(&s.player, &s.world.world, s.pos);
+    assert!(s.world.world.get_block_state(s.pos).is_air());
+    assert_eq!(s.dropped(), ["1 box", "2 coal", "5 stone"]);
+}
+
+#[test]
+fn using_it_opens_its_screen_unless_the_mod_took_the_click() {
+    let s = scene("weld_kept_use");
+    s.use_it(&s.player);
+    assert!(!s.player.has_container_open(), "no Weld Client: a chat line instead");
+    mark_with_client(s.player.gameprofile.id());
+    hold(&s.player, ItemStack::new(&vanilla_items::STICK));
+    s.use_it(&s.player);
+    assert!(!s.player.has_container_open(), "`on_used` answered Handled");
+    hold(&s.player, ItemStack::empty());
+    s.use_it(&s.player);
+    assert!(s.player.has_container_open());
+    s.player.do_close_container();
+    assert_eq!(s.store().numbers(), [0, 3], "each use counted once");
+    let entity = s.entity();
+    let entity = entity.downcast_ref::<WeldBlockEntity>().expect("a box");
+    assert!(entity.as_nameable().is_some() && entity.container_ref().is_some());
+}
+
+#[test]
+fn blocks_that_share_a_screen_keep_their_own_items() {
+    let s = scene("weld_kept_share");
+    let beside = s.pos.offset(0, 0, -1);
+    place(&s.world.world, beside, block("other"));
+    let other = KeptStore::at(&s.world.world, beside).expect("it keeps the screen too");
+    s.put(0, ItemStack::with_count(&vanilla_items::STONE, 5));
+    assert!(other.items.lock().items.iter().all(ItemStack::is_empty));
+    assert_eq!((other.layout.slots.len(), s.store().layout.slots.len()), (2, 3));
+    use crate::inventory::container::Container as _;
+    let container = s.store();
+    let container = container.items.lock();
+    let takes = |slot, item| container.can_place_item(slot, &ItemStack::new(item));
+    assert!(takes(0, &vanilla_items::STONE) && !takes(1, &vanilla_items::STONE), "the screen's rules");
+    assert!(takes(2, &vanilla_items::COAL) && !takes(2, &vanilla_items::STONE), "the block's own");
+}
+
+/// Two threads, one using the box (its container, then the player's inventory) while the other hurts the player with a
+/// handler that reads the held item (bug F3). They'd wait for each other forever if a handler locked an inventory.
+#[test]
+fn using_a_block_while_being_hurt_never_hangs() {
+    use crate::mods::weld_api::events::{Events, Verdict, set_test_events};
+    let s = scene("weld_kept_threads");
+    hold(&s.player, ItemStack::new(&vanilla_items::STICK));
+    let (done, finished) = mpsc::channel();
+    let (world, pos) = (Arc::clone(&s.world.world), s.pos);
+    let user = Arc::clone(&s.player);
+    let sent = done.clone();
+    std::thread::spawn(move || {
+        for _ in 0..10_000 {
+            use_at(&world, pos, &user);
+        }
+        let _ = sent.send(());
+    });
+    let hurt = Arc::clone(&s.player);
+    std::thread::spawn(move || {
+        let mut events = Events::default();
+        events.entity_damage.push((
+            ModRef::of("weld_test_kept"),
+            Hook::Native(Arc::new(|ev: &crate::mods::weld_api::events_ii::DamageEvent<'_>| {
+                assert!(ev.entity().main_hand() == "minecraft:stick");
+                Verdict::Allow
+            })),
+        ));
+        let _events = set_test_events(events);
+        let source = DamageSource::environment(&vanilla_damage_types::GENERIC);
+        let events = crate::mods::weld_api::events::events().expect("set above");
+        for _ in 0..10_000 {
+            assert!(events.entity_damage(&*hurt, &source, &mut 1.0));
+        }
+        let _ = done.send(());
+    });
+    for _ in 0..2 {
+        finished.recv_timeout(Duration::from_secs(60)).expect("a thread failed, or the two wait for each other forever");
+    }
+    assert_eq!(s.store().numbers()[1], 1000, "10,000 uses, kept within its max");
+}
+
+#[test]
+fn mistakes_in_what_a_block_keeps_are_reported() {
+    let mut registry = Registry::new_vanilla();
+    let mut reg = Registrar::new(&mut registry);
+    reg.owner = "t";
+    let a = reg.menu("a").slot("in", 10, 10).register();
+    let ticking = reg.menu("ticking").slot("in", 10, 10).on_tick(|_| {}).register();
+    let _ = reg.block("two").copy_of("minecraft:stone").drops(Loot::nothing()).keeps(a).keeps(ticking).register();
+    let _ = reg.block("ticks").copy_of("minecraft:stone").drops(Loot::nothing()).keeps(ticking).register();
+    let _ = reg
+        .block("names")
+        .copy_of("minecraft:stone")
+        .drops(Loot::nothing())
+        .keeps(a)
+        .slot("in")
+        .slot("Bad")
+        .slot("x")
+        .accepts("minecraft:no_such_item")
+        .number("n", 0)
+        .take_only()
+        .register();
+    let errors = reg.errors.join("\n");
+    for expected in [
+        "block \"t:two\": keeps more than one screen",
+        "block \"t:ticks\": keeps the screen t:ticking, which has an on_tick",
+        "two of its slots and numbers are named \"in\"",
+        "\"Bad\" is not a valid name",
+        "slot \"x\": \"minecraft:no_such_item\" is not an item",
+        "number \"n\": its max 0 is not 1 or more",
+        "take_only goes right after a slot",
+    ] {
+        assert!(errors.contains(expected), "missing {expected:?} in:\n{errors}");
+    }
+}

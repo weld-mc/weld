@@ -328,7 +328,8 @@ borrow<block-context>>>)`.
 ### Build order
 
 1. **9f-1: keeping**: slots, numbers, `keeps`, `kept()`, the screen, the lock rule, saving, breaking (bundle 9). The
-   package form refuses these calls with "comes with 9f-3", so Example Gems keeps compiling for both. *In game*: put
+   package form gets a real `keeps` already (built: Example Gems is compared in both forms); the rest of 0.1.18 comes
+   with 9f-3. *In game*: put
    rubies in the polisher, close, walk away, come back; restart; break it. (Polishing itself stops for this step.)
 2. **9f-2: working**: `on_block_tick`, sleep, comparators, `convert`, polishers from old worlds, removal. *In game*:
    it keeps polishing while closed; a friend looks too; a comparator beside it.

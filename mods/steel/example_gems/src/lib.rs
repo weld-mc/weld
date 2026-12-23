@@ -73,12 +73,11 @@ pub fn register(reg: &mut Registrar) {
     // Sugar you can eat: a food setting on an item that isn't food, drawn with sugar's model.
     reg.item("ruby_candy").copy_of("minecraft:sugar").model("minecraft:item/sugar").food(3, 0.4).register();
 
-    // The Ruby Polisher (step 8c): a screen described by data, drawn by Weld Client. A ruby in, press "Polish",
-    // the arrow fills over 3 seconds (`polish_ticks`), a polished ruby out. Shift-clicks go where vanilla's furnace sends them;
-    // what's in the screen goes back to the player when it closes, and it closes when they walk away.
+    // The Ruby Polisher (steps 8c and 9f): a screen described by data, drawn by Weld Client, whose slots and arrow the
+    // block keeps: rubies stay in it when the screen closes and across restarts, and drop when it's broken. Shift-clicks
+    // go where vanilla's furnace sends them. The polishing itself comes back with 9f-2, as the block's own work.
     reg.item("polished_ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").stack_size(16).fire_resistant().register();
-    // Step 9c-2's block data: each polisher counts the rubies it polished, kept across restarts; breaking it
-    // loses the count.
+    // Step 9c-2's block data: each polisher counts the rubies it polished; breaking it loses the count.
     let polished = reg.block_data::<u32>("polished");
     let polisher = reg
         .menu("polisher")
@@ -95,31 +94,9 @@ pub fn register(reg: &mut Registrar) {
         .max(polish_ticks)
         .button("polish", 52, 58, 72, 20)
         .label("Polish")
-        .reach_from_block()
         .on_button(|ctx, button| {
-            // Starts a polish: one ruby at a time, while the output has room.
             if button == "polish" && ctx.data("progress") == 0 && ctx.count("input") > 0 && output_has_room(ctx) {
                 ctx.set_data("progress", 1);
-            }
-        })
-        .on_tick(move |ctx| {
-            let progress = ctx.data("progress");
-            if progress == 0 {
-                return;
-            }
-            if ctx.count("input") == 0 {
-                ctx.set_data("progress", 0); // the ruby was taken out: stop
-            } else if progress < polish_ticks {
-                ctx.set_data("progress", progress + 1);
-            } else if output_has_room(ctx) {
-                ctx.remove("input", 1);
-                ctx.insert("output", "example_gems:polished_ruby", 1);
-                ctx.set_data("progress", 0);
-                if let Some(at) = ctx.pos() {
-                    polished.update(&ctx.world(), at, |n| *n.get_or_insert(0) += 1);
-                }
-                // Players with the client part see a sparkle over the output (step 8f); others just the ruby.
-                ctx.send_to_client("polished", &[]);
             }
         })
         .register();
@@ -131,16 +108,13 @@ pub fn register(reg: &mut Registrar) {
         .strength(2.5)
         .mined_with(Tool::Pickaxe, Tier::Wood)
         .drops(Loot::itself())
+        .keeps(polisher)
         .on_used(move |ctx| {
-            if ctx.hand() != Hand::Main {
-                return Used::Pass;
+            if ctx.hand() == Hand::Main {
+                let n = polished.get(&ctx.world(), ctx.pos()).unwrap_or(0);
+                ctx.tell_player(&format!("This polisher has polished {n} rubies."));
             }
-            if !ctx.open_menu(polisher, "Ruby Polisher") {
-                ctx.tell_player("The Ruby Polisher's screen needs Weld Client.");
-            }
-            let n = polished.get(&ctx.world(), ctx.pos()).unwrap_or(0);
-            ctx.tell_player(&format!("This polisher has polished {n} rubies."));
-            Used::Handled
+            Used::Pass // the screen it keeps opens by itself
         })
         .register();
     reg.block_item(station);

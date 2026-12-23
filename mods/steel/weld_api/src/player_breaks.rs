@@ -45,10 +45,10 @@ pub(crate) fn by_mod() -> bool {
     BY_MOD.with(Cell::get)
 }
 
-/// Queues a break of `pos` in the player's world, as the player. The block there now is the one it breaks.
-pub(crate) fn queue(player: &Player, pos: BlockPos) {
+/// Queues a break of `pos` in the player's world, as the player, of the block that was there when the mod asked.
+/// Looks at what they hold, so never from inside a mod (`events::Asked`).
+pub(crate) fn queue(player: &Player, pos: BlockPos, state: BlockStateId) {
     let world = player.get_world();
-    let state = world.get_block_state(pos);
     if state.is_air() {
         return;
     }

@@ -3189,6 +3189,13 @@ impl BlockBuilder {
         self.inner.vanilla_behavior();
         self
     }
+    /// Keeps this screen's slots and bars in the block: the items stay in it when the screen closes, are saved, drop when
+    /// it's broken, and everyone who looks sees the same. Using the block opens the screen, unless `on_used` answers
+    /// `Handled`. One screen per block; several blocks may keep the same screen, each its own items.
+    pub fn keeps(self, menu: menus::ModMenu) -> Self {
+        self.inner.keeps(menu.0);
+        self
+    }
     /// Runs when a player right-clicks it (once per hand): `Used::Handled` ends it there, `Used::Pass` lets
     /// the base behaviour (and the held item's use) run.
     pub fn on_used(self, hook: impl Fn(&hooks::UseContext<'_>) -> hooks::Used + Send + Sync + 'static) -> Self {

@@ -30,6 +30,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use simdnbt::owned::NbtTag;
+use steel_registry::items::ItemRef;
 use steel_utils::nbt::to_canonical_snbt;
 use steel_utils::text::DisplayResolutor;
 use text_components::TextComponent;
@@ -1005,6 +1006,16 @@ fn run(
     answer.map_err(red)
 }
 
+fn seen(entities: Vec<SharedEntity>) -> Vec<(SharedEntity, [ItemRef; 2])> {
+    entities
+        .into_iter()
+        .map(|e| {
+            let hands = EntityView::of(e.as_ref()).hands;
+            (e, hands)
+        })
+        .collect()
+}
+
 /// An argument as the hook reads it: resolved before the call, so both forms see the same.
 fn resolve(ctx: &SteelCommandContext<CommandSource>, source: &CommandSource, name: &str, kind: ArgKind) -> Result<Value, CommandSyntaxError> {
     let id = |key: &steel_utils::Identifier| Value::Text(key.to_string());
@@ -1046,8 +1057,8 @@ fn resolve(ctx: &SteelCommandContext<CommandSource>, source: &CommandSource, nam
         ArgKind::Domain | ArgKind::Objective => {
             Value::Text(if kind == ArgKind::Domain { ctx.domain(name)? } else { ctx.objective_name(name)? }.to_owned())
         }
-        ArgKind::Entity => Value::Entities(vec![ctx.entity(name)?]),
-        ArgKind::Entities => Value::Entities(ctx.entities(name)?),
+        ArgKind::Entity => Value::Entities(seen(vec![ctx.entity(name)?])),
+        ArgKind::Entities => Value::Entities(seen(ctx.entities(name)?)),
         ArgKind::Player => {
             let p = ctx.player(name)?;
             Value::Players(vec![online(&p)])
@@ -1146,7 +1157,8 @@ pub(crate) enum Value {
     Vec2([f64; 2]),
     Rotation([f32; 2]),
     Players(Vec<OnlinePlayer>),
-    Entities(Vec<SharedEntity>),
+    /// Each with what it holds, read before the mod is entered (`EntityView::of`).
+    Entities(Vec<(SharedEntity, [ItemRef; 2])>),
     Profiles(Vec<Profile>),
     Names(Vec<String>),
     Block(State),
@@ -1449,7 +1461,7 @@ impl CommandArgs {
     pub fn opt_entities(&self, name: &str) -> Result<Option<Vec<EntityView<'_>>>, CommandError> {
         match self.value(name, "entities")? {
             None => Ok(None),
-            Some(Value::Entities(v)) => Ok(Some(v.iter().map(|e| EntityView { entity: e.as_ref() as &dyn Entity }).collect())),
+            Some(Value::Entities(v)) => Ok(Some(v.iter().map(|(e, hands)| EntityView { entity: e.as_ref() as &dyn Entity, hands: *hands }).collect())),
             Some(other) => Err(self.wrong(name, "entities", other.shape())),
         }
     }
@@ -1798,7 +1810,7 @@ pub(crate) mod tests {
             let player = t.join(id, "Asker");
             t.run(&t.player(&player), "can").unwrap();
             assert_eq!(notes(), [format!("{vein} {reload}")], "player {id}, in a command");
-            let ev = BrokenEvent { player: &player, world, owner: "perm_own", pos: steel_utils::BlockPos::new(0, 64, 0), state: steel_utils::BlockStateId(0) };
+            let ev = BrokenEvent { player: &player, world, owner: "perm_own", pos: steel_utils::BlockPos::new(0, 64, 0), state: steel_utils::BlockStateId(0), tool: super::super::hooks::Held::new(steel_registry::item_stack::ItemStack::empty()), asked: Default::default() };
             assert_eq!((ev.allowed(&open), ev.allowed(&closed)), (vein, reload), "player {id}, in an event");
             assert_eq!((open.allows(&ev.player_id()), closed.allows(&ev.player_id())), (vein, reload), "player {id}, by id");
         }

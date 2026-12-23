@@ -61,6 +61,7 @@ pub mod events_ii;
 pub mod loot_event;
 pub mod hooks;
 pub mod hud;
+pub mod kept;
 pub mod keys;
 pub mod messages;
 pub mod state;
@@ -94,7 +95,8 @@ pub use world::run_tool;
 pub use hooks::{next_tick, player_joined};
 /// The drops' hooks (see `loot`).
 pub use loot::{destroy_block_ended, drop_block_loot, requires_correct_tool, tool_judged, unless_wrong_tool};
-pub use hooks::flush_random_ticks;
+pub use hooks::{flush_random_ticks, no_container_inside_a_mod, no_inventory_inside_a_mod};
+pub use kept::{block_entity_factory, hide_from_clients};
 pub use changes::{changed_defaults, wrap_changed_behavior};
 pub use loot_event::loot_generated;
 pub use menus::{forget_player, mark_with_client, menu_removed};
@@ -175,9 +177,12 @@ pub struct ClientBlock {
     pub explosion_resistance: f32,
     pub friction: f32,
     pub requires_tool: bool,
-    /// Whether it has `on_used` (format 8): the client then takes a right-click on it, as on a crafting table,
+    /// Whether it has `on_used` or keeps a screen (format 8): the client then takes a right-click on it, as on a crafting table,
     /// instead of predicting the held block's placement (and its sound) while the server runs the hook.
     pub used: bool,
+    /// Whether pistons can't move it (format 9): a block that keeps something, as vanilla's with a block entity. The
+    /// client works piston moves out by itself.
+    pub immovable: bool,
 }
 
 /// A modded item's name, as vanilla's: its translation key (`item.<mod>.<name>`, or `block.` for a block's
@@ -251,6 +256,8 @@ pub struct Registered {
     pub vanilla_menu_types: usize,
     /// The mod screens, in registration order (`Registrar::menu`).
     pub menus: Vec<std::sync::Arc<menus::MenuDef>>,
+    /// The blocks that keep items or numbers, by block id (`kept`).
+    pub kept: std::collections::HashMap<usize, kept::KeptBlock>,
     /// The HUD templates, in registration order (`Registrar::hud`); a `weld:hud` payload names one by index.
     pub huds: Vec<std::sync::Arc<hud::HudDef>>,
     /// The keys, in registration order (`Registrar::key`); a `weld:key` payload names one by index.
@@ -316,6 +323,7 @@ impl Registered {
             !self.huds.is_empty() || !self.keys.is_empty(),
             !self.code.is_empty(),
             self.client.iter().any(|e| e.block.is_some_and(|b| b.used)),
+            self.client.iter().any(|e| e.block.is_some_and(|b| b.immovable)),
         )
     }
 
@@ -651,6 +659,7 @@ impl<'a> Registrar<'a> {
             vanilla: false,
             hooks: hooks::HookSet::default(),
             light: None,
+            keeps: kept::Keeps::default(),
         }
     }
 
@@ -892,9 +901,49 @@ pub struct BlockBuilder<'r, 'a> {
     vanilla: bool,
     hooks: hooks::HookSet,
     light: Option<settings::Light>,
+    keeps: kept::Keeps,
 }
 
 impl BlockBuilder<'_, '_> {
+    /// Keeps this screen's slots and bars in the block (`kept`): the items stay in it when the screen closes, are saved,
+    /// drop when it's broken, and everyone who looks sees the same. Using the block opens the screen, unless
+    /// `on_used` answers `Handled`. One screen per block; several blocks may keep the same screen, each its own items.
+    pub fn keeps(mut self, menu: menus::ModMenu) -> Self {
+        self.keeps.menu(menu);
+        self
+    }
+
+    /// A slot no screen shows (a pedestal's item, a buffer), for the mod's hooks (`ctx.kept()`). It takes anything until
+    /// `accepts`, `accepts_tag` or `take_only` say otherwise.
+    pub fn slot(mut self, name: &str) -> Self {
+        self.keeps.slot(name);
+        self
+    }
+
+    /// The last `slot` takes only this item from players and other blocks.
+    pub fn accepts(mut self, item: &str) -> Self {
+        self.keeps.rule("accepts", item, menus::Accepts::Item);
+        self
+    }
+
+    /// The last `slot` takes only items in this item tag from players and other blocks.
+    pub fn accepts_tag(mut self, tag: &str) -> Self {
+        self.keeps.rule("accepts_tag", tag, menus::Accepts::Tag);
+        self
+    }
+
+    /// The last `slot` takes nothing from players and other blocks (an output).
+    pub fn take_only(mut self) -> Self {
+        self.keeps.rule("take_only", "weld:none", |_| menus::Accepts::Nothing);
+        self
+    }
+
+    /// A number the block keeps, 0 to `max`, for the mod's hooks (`ctx.kept()`).
+    pub fn number(mut self, name: &str, max: i32) -> Self {
+        self.keeps.number(name, max);
+        self
+    }
+
     /// The vanilla block to start from: its settings, shapes, light, sounds and properties (and so its
     /// states). Not its drops (`drops`) or how it's mined (`mined_with`). Required.
     pub fn copy_of(mut self, key: &str) -> Self {
@@ -1075,6 +1124,15 @@ impl BlockBuilder<'_, '_> {
             reg.error(format_args!("block \"{key}\": {why}"));
             return ModBlock(None);
         }
+        let keeps = match self.keeps.plan(reg, &key) {
+            Ok(keeps) => keeps,
+            Err(problems) => {
+                for p in problems {
+                    reg.error(format_args!("block \"{key}\": {p}"));
+                }
+                return ModBlock(None);
+            }
+        };
         let states = u32::from(source.state_count());
         let used = u32::from(reg.registry.blocks.next_state_id);
         if used + states > MAX_STATES {
@@ -1092,6 +1150,10 @@ impl BlockBuilder<'_, '_> {
         config.requires_correct_tool_for_drops = self.mined.is_some();
         for change in self.changes {
             change(&mut config);
+        }
+        if keeps.is_some() {
+            // SteelMC's pistons leave blocks with a block entity alone; the client must agree.
+            config.push_reaction = steel_registry::blocks::behavior::PushReaction::Immoveable;
         }
         let display = self.display.unwrap_or_else(|| title_case(&self.name));
         let mut copied = copy_block(source, key.clone(), config);
@@ -1133,12 +1195,17 @@ impl BlockBuilder<'_, '_> {
                 explosion_resistance: block.config.explosion_resistance,
                 friction: block.config.friction,
                 requires_tool: block.config.requires_correct_tool_for_drops,
-                used: self.hooks.used.is_some(),
+                used: self.hooks.used.is_some() || keeps.as_ref().is_some_and(|(_, menu)| menu.is_some()),
+                immovable: keeps.is_some(),
             }),
             light: self.light,
             components: Vec::new(),
         });
-        let hooks = hooks::BlockHooks { owner: hooks::ModRef::of(reg.owner), on: self.hooks };
+        let hooks = hooks::BlockHooks { owner: hooks::ModRef::of(reg.owner), on: self.hooks, keeps: keeps.is_some() };
+        if let Some((layout, menu)) = keeps {
+            let name = translated_name("block", &block.key, &display);
+            reg.out.kept.insert(block.id(), kept::KeptBlock::new(layout, menu, name, hooks.owner));
+        }
         reg.infos.push(BlockInfo { block, vanilla: self.vanilla, hooks, name: display, copy_of: source, looks_like });
         ModBlock(Some(reg.infos.len() - 1))
     }
@@ -1382,12 +1449,15 @@ fn register_all(registry: &mut Registry) {
     #[cfg(test)]
     writes::register_test_blocks(&mut reg);
     #[cfg(test)]
+    kept::tests::register_test_blocks(&mut reg);
+    #[cfg(test)]
     changes::register_test_changes(&mut reg);
     let woven: Vec<&str> = super::VERSIONS.iter().map(|(id, _)| *id).filter(|id| replaced.as_deref() != Some(*id)).collect();
     package::load_dir(&mut reg, std::path::Path::new(package::MODS_DIR), &woven, instead);
     collect_client_code(&mut reg, &woven);
     data_and_late_pass(&mut reg, &woven);
     loot::check_declared(&mut reg);
+    kept::register_type(&mut reg);
     reg.build_tabs();
     let mistakes = reg.settings.mistakes();
     reg.errors.extend(mistakes);

@@ -17,7 +17,6 @@ use uuid::Uuid;
 
 use crate::entity::Entity as _;
 use crate::player::Player;
-use crate::player::player_inventory::Prediction;
 use crate::world::World as SteelWorld;
 
 use super::events::Who;
@@ -232,7 +231,7 @@ fn run(def: &MessageDef, player: &Player, bytes: &[u8]) {
         return;
     }
     let world = player.get_world();
-    let ctx = MessageContext { player, world: &world, owner: def.owner.id() };
+    let ctx = MessageContext { player, world: &world, owner: def.owner.id(), asked: super::events::Asked::default() };
     let done = def.owner.enter_writing("on_client_message", Limits::from_settings(), |live| match &def.hook {
         Hook::Native(f) => {
             f(&ctx, bytes);
@@ -242,6 +241,7 @@ fn run(def: &MessageDef, player: &Player, bytes: &[u8]) {
     });
     if let Some(((), writes)) = done {
         writes.apply(def.owner);
+        ctx.asked.deliver(player, def.owner.id());
     }
 }
 
@@ -270,6 +270,7 @@ pub struct MessageContext<'a> {
     pub(crate) player: &'a Player,
     pub(crate) world: &'a Arc<SteelWorld>,
     pub(crate) owner: &'static str,
+    pub(crate) asked: super::events::Asked,
 }
 
 impl MessageContext<'_> {
@@ -315,9 +316,7 @@ impl MessageContext<'_> {
     }
     /// Gives the player `count` of an item; what doesn't fit drops at their feet.
     pub fn give(&self, item: &str, count: i32) {
-        for stack in super::hooks::stacks(self.owner, vec![(item.to_owned(), count)]) {
-            self.player.add_item_or_drop(stack, Prediction::ServerOnly);
-        }
+        self.asked.give(item, count);
     }
     /// The player's world, to change it (applied when the hook returns).
     #[must_use]

@@ -297,9 +297,17 @@ pub struct UseContext<'a> {
     pub(super) pos: Pos,
     pub(super) state: State,
     pub(super) face: Face,
+    pub(super) kept: Option<super::kept::Kept>,
+    /// The screen `open_menu` asked for: opening one locks containers, so it waits until the hook is done.
+    pub(super) open: std::cell::RefCell<Option<(super::menus::ModMenu, String)>>,
 }
 
 impl UseContext<'_> {
+    /// The items and numbers the block keeps (`.keeps`, `.slot`, `.number`); none for a block that keeps nothing.
+    #[must_use]
+    pub const fn kept(&self) -> Option<&super::kept::Kept> {
+        self.kept.as_ref()
+    }
     /// Sends `data` to the mod's client part in this player's game, on `channel` (client.md 8f); dropped
     /// for a player whose game doesn't run it (`has_client_code`).
     pub fn send_to_client(&self, channel: &str, data: &[u8]) {
@@ -380,11 +388,16 @@ impl UseContext<'_> {
         World { world: self.world, owner: self.owner, block: Some(self.state.state.get_block()) }
     }
 
-    /// Opens one of the mod's screens for the player, from this block (a `reach_from_block` screen closes
-    /// when the block goes or the player walks away). `false` when it can't open: the player has no Weld
-    /// Client, or the screen didn't register. Answer `Used::Handled` after it.
+    /// Opens one of the mod's screens for the player when the hook returns, from this block (a
+    /// `reach_from_block` screen closes when the block goes or the player walks away). `false` when it can't
+    /// open: the player has no Weld Client, the screen didn't register, or another block keeps it. Answer
+    /// `Used::Handled` after it. A screen this block keeps needs no call: it opens by itself.
     pub fn open_menu(&self, menu: super::menus::ModMenu, title: &str) -> bool {
-        super::menus::open(menu, title, self.player, Some((self.pos.into(), self.state.state.get_block())))
+        let can = super::menus::can_open(menu, self.player, Some(self.state.state.get_block()));
+        if can {
+            *self.open.borrow_mut() = Some((menu, title.to_owned()));
+        }
+        can
     }
 }
 
@@ -484,9 +497,16 @@ pub struct NeighborContext<'a> {
     pub(super) pos: Pos,
     pub(super) state: State,
     pub(super) from_block: BlockRef,
+    pub(super) kept: Option<super::kept::Kept>,
 }
 
 impl NeighborContext<'_> {
+    /// The items and numbers the block keeps; none for a block that keeps nothing.
+    #[must_use]
+    pub const fn kept(&self) -> Option<&super::kept::Kept> {
+        self.kept.as_ref()
+    }
+
     /// Where the block is.
     #[must_use]
     pub const fn pos(&self) -> Pos {
@@ -524,9 +544,16 @@ pub struct TickContext<'a> {
     pub(super) owner: &'static str,
     pub(super) pos: Pos,
     pub(super) state: State,
+    pub(super) kept: Option<super::kept::Kept>,
 }
 
 impl TickContext<'_> {
+    /// The items and numbers the block keeps; none for a block that keeps nothing.
+    #[must_use]
+    pub const fn kept(&self) -> Option<&super::kept::Kept> {
+        self.kept.as_ref()
+    }
+
     /// Where the block is.
     #[must_use]
     pub const fn pos(&self) -> Pos {
@@ -618,9 +645,35 @@ impl HookSet {
 pub(crate) struct BlockHooks {
     pub owner: ModRef,
     pub on: HookSet,
+    /// Whether the block keeps items or numbers (`kept`): its hooks run with them locked.
+    pub keeps: bool,
+}
+
+/// What an `on_used` that ran leaves to do: its world changes, then the screen it asked for.
+pub(crate) struct AfterUse {
+    writes: super::writes::Writes,
+    open: Option<(super::menus::ModMenu, String)>,
+}
+
+impl AfterUse {
+    pub(crate) fn apply(self, owner: ModRef, player: &Player, pos: BlockPos, block: BlockRef) {
+        self.writes.apply(owner);
+        if let Some((menu, title)) = self.open {
+            super::menus::open(menu, TextComponent::plain(title), player, Some((pos, block)));
+        }
+    }
 }
 
 impl BlockHooks {
+    /// Lends what the block keeps to a hook. `Err`: it keeps something, but the block has gone meanwhile, so the hook
+    /// doesn't run.
+    fn lend(&self, world: &Arc<SteelWorld>, pos: BlockPos, player: Option<&Player>) -> Result<Option<super::kept::Kept>, ()> {
+        if !self.keeps || self.owner.is_off() {
+            return Ok(None);
+        }
+        super::kept::Kept::lend(world, pos, player).map(Some).ok_or(())
+    }
+
     /// Runs `on_used`; `None` when there is none or it didn't run (the base runs then).
     pub(crate) fn used(
         &self,
@@ -631,7 +684,7 @@ impl BlockHooks {
         hand: steel_utils::types::InteractionHand,
         face: Direction,
         held: ItemStack,
-    ) -> Option<(Used, super::writes::Writes)> {
+    ) -> Option<(Used, AfterUse)> {
         let hook = self.on.used.as_ref()?;
         let hand = match hand {
             steel_utils::types::InteractionHand::MainHand => Hand::Main,
@@ -646,12 +699,17 @@ impl BlockHooks {
             pos: pos.into(),
             state: State { state },
             face: face.into(),
+            kept: self.lend(world, pos, Some(player)).ok()?,
+            open: std::cell::RefCell::default(),
         };
         let limits = Limits::from_settings();
-        match hook {
+        let done = match hook {
             Hook::Native(hook) => self.owner.enter_writing("on_used", limits, |_| Ok(hook(&ctx))),
             Hook::Wasm(n) => self.owner.enter_writing("on_used", limits, |live| super::package::call_used(live, *n, &ctx)),
-        }
+        };
+        let UseContext { kept, open, .. } = ctx;
+        kept.map(super::kept::Kept::finish);
+        done.map(|(used, writes)| (used, AfterUse { writes, open: open.into_inner() }))
     }
 
     /// Runs `on_drops`; `None` when there is none or it didn't run (the declared drops are used then).
@@ -671,16 +729,25 @@ impl BlockHooks {
         std::ptr::eq(now.get_block(), state.get_block()).then_some(State { state: now })
     }
 
-    /// Runs a reacting hook and applies its changes.
-    fn react<C, F>(&self, name: &str, hook: &Hook<F>, ctx: &C, native: impl FnOnce(&F, &C), wasm: impl FnOnce(Option<&mut super::package::Live>, u32, &C) -> Result<(), String>) {
+    /// Runs a reacting hook, lets go of what it was lent, and applies its changes.
+    fn react<C, F>(
+        &self,
+        name: &str,
+        hook: &Hook<F>,
+        ctx: C,
+        native: impl FnOnce(&F, &C),
+        wasm: impl FnOnce(Option<&mut super::package::Live>, u32, &C) -> Result<(), String>,
+        kept: impl FnOnce(C) -> Option<super::kept::Kept>,
+    ) {
         let limits = Limits::from_settings();
         let done = match hook {
             Hook::Native(f) => self.owner.enter_writing(name, limits, |_| {
-                native(f, ctx);
+                native(f, &ctx);
                 Ok(())
             }),
-            Hook::Wasm(n) => self.owner.enter_writing(name, limits, |live| wasm(live, *n, ctx)),
+            Hook::Wasm(n) => self.owner.enter_writing(name, limits, |live| wasm(live, *n, &ctx)),
         };
+        kept(ctx).map(super::kept::Kept::finish);
         if let Some(((), writes)) = done {
             writes.apply(self.owner);
         }
@@ -691,15 +758,16 @@ impl BlockHooks {
         let Some(hook) = &self.on.placed else { return };
         let Some(now) = Self::still_there(state, world, pos) else { return };
         let ctx = PlacedContext { world, owner: self.owner.id(), pos: pos.into(), state: now, old_state: State { state: old_state }, moved_by_piston };
-        self.react("on_placed", hook, &ctx, |f, c| f(c), super::package::call_placed);
+        self.react("on_placed", hook, ctx, |f, c| f(c), super::package::call_placed, |_| None);
     }
 
     /// `on_neighbor_changed`, after the base's `handle_neighbor_changed`.
     pub(crate) fn neighbor_changed(&self, state: BlockStateId, world: &Arc<SteelWorld>, pos: BlockPos, from_block: BlockRef) {
         let Some(hook) = &self.on.neighbor_changed else { return };
         let Some(now) = Self::still_there(state, world, pos) else { return };
-        let ctx = NeighborContext { world, owner: self.owner.id(), pos: pos.into(), state: now, from_block };
-        self.react("on_neighbor_changed", hook, &ctx, |f, c| f(c), super::package::call_neighbor_changed);
+        let Ok(kept) = self.lend(world, pos, None) else { return };
+        let ctx = NeighborContext { world, owner: self.owner.id(), pos: pos.into(), state: now, from_block, kept };
+        self.react("on_neighbor_changed", hook, ctx, |f, c| f(c), super::package::call_neighbor_changed, |c| c.kept);
     }
 
     /// `on_scheduled_tick` or `on_random_tick`, after the base's.
@@ -712,9 +780,10 @@ impl BlockHooks {
             return;
         }
         let Some(now) = Self::still_there(state, world, pos) else { return };
-        let ctx = TickContext { world, owner: self.owner.id(), pos: pos.into(), state: now };
+        let Ok(kept) = self.lend(world, pos, None) else { return };
+        let ctx = TickContext { world, owner: self.owner.id(), pos: pos.into(), state: now, kept };
         let wasm = move |live: Option<&mut super::package::Live>, n: u32, c: &TickContext<'_>| super::package::call_tick(live, random, n, c);
-        self.react(name, hook, &ctx, |f, c| f(c), wasm);
+        self.react(name, hook, ctx, |f, c| f(c), wasm, |c| c.kept);
     }
 }
 
@@ -951,7 +1020,7 @@ pub(crate) fn run_random_ticks(world: &Arc<SteelWorld>) {
             .iter()
             .filter_map(|p| {
                 let now = BlockHooks::still_there(p.state, world, p.pos)?;
-                Some((p.hook, TickContext { world, owner: owner.id(), pos: p.pos.into(), state: now }))
+                Some((p.hook, TickContext { world, owner: owner.id(), pos: p.pos.into(), state: now, kept: None }))
             })
             .collect();
         if ticks.is_empty() {
@@ -963,6 +1032,24 @@ pub(crate) fn run_random_ticks(world: &Arc<SteelWorld>) {
             writes.apply(owner);
         }
     }
+}
+
+/// Whether this thread is inside a mod's hook.
+pub(crate) fn inside_mod() -> bool {
+    INSIDE_MOD.with(Cell::get)
+}
+
+/// Hook (`head` on `ContainerLockGuard::lock_storage`): **nothing locks a container inside a mod** (step9f.md,
+/// "Locks"). Checked where debug assertions are on, so in the tests.
+pub fn no_container_inside_a_mod<C>(_containers: &mut &[C]) -> Option<crate::inventory::lock::ContainerLockGuard> {
+    debug_assert!(!inside_mod(), "a container is locked from inside a mod's hook: two of them could wait for each other forever");
+    None
+}
+
+/// Hook (`head` on `Player::with_equipment_slot`): the same for a player's inventory.
+pub fn no_inventory_inside_a_mod<S, V>(_player: &Player, _slot: S, _visitor: V) -> Option<()> {
+    debug_assert!(!inside_mod(), "a player's inventory is locked from inside a mod's hook");
+    None
 }
 
 /// Clears the marker when a call ends, even by a panic.
@@ -1412,7 +1499,7 @@ mod tests {
         let pos = BlockPos::new(0, 64, 0);
         let pickaxe = ItemStack::new(&vanilla_items::IRON_PICKAXE);
         let drops_with = |owner: &'static str, hook: DropsHook| {
-            let hooks = BlockHooks { owner: ModRef::of(owner), on: HookSet { drops: Some(Hook::Native(hook)), ..HookSet::default() } };
+            let hooks = BlockHooks { owner: ModRef::of(owner), on: HookSet { drops: Some(Hook::Native(hook)), ..HookSet::default() }, keeps: false };
             let adapter = crate::mods::weld_api::adapter::ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(ore)), hooks);
             let context = BlockLootContext::new(world, pos).with_tool(&pickaxe);
             let items = adapter.get_drops(state, &context).unwrap();

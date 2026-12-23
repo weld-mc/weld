@@ -20,6 +20,7 @@
 //!   applies.
 //! - The lists are fixed when registration ends: an event no mod listens to costs one length check.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -59,11 +60,44 @@ impl Who<'_> {
     }
 }
 
+/// What a hook asked for its player that locks their inventory: items, and blocks to break as them (which looks
+/// at the tool). Done once the mod has returned: **nothing locks a container or an inventory inside a mod**
+/// (step9f.md, "Locks"), or two players acting at once could each wait for what the other holds.
+#[derive(Default)]
+pub(crate) struct Asked {
+    gifts: RefCell<Vec<(String, i32)>>,
+    breaks: RefCell<Vec<(BlockPos, BlockStateId)>>,
+}
+
+impl Asked {
+    pub(crate) fn give(&self, item: &str, count: i32) {
+        self.gifts.borrow_mut().push((item.to_owned(), count));
+    }
+    /// The block there now is the one to break.
+    pub(crate) fn break_block(&self, player: &Player, pos: BlockPos) {
+        let mut breaks = self.breaks.borrow_mut();
+        if breaks.len() < super::player_breaks::MAX_QUEUED {
+            breaks.push((pos, player.get_world().get_block_state(pos)));
+        }
+    }
+    /// Does it (outside any mod, with no container locked).
+    pub(crate) fn deliver(&self, player: &Player, owner: &str) {
+        for stack in super::hooks::stacks(owner, self.gifts.take()) {
+            player.add_item_or_drop(stack, crate::player::player_inventory::Prediction::ServerOnly);
+        }
+        for (pos, state) in self.breaks.take() {
+            super::player_breaks::queue(player, pos, state);
+        }
+    }
+}
+
 /// What `on_block_break` handlers get: the block a player is about to break.
 pub struct BreakEvent<'a> {
     pub(super) player: &'a Player,
     pub(super) pos: BlockPos,
     pub(super) state: BlockStateId,
+    pub(super) tool: Held,
+    pub(super) asked: Asked,
 }
 
 impl BreakEvent<'_> {
@@ -74,7 +108,7 @@ impl BreakEvent<'_> {
     }
     /// Breaks another block as the player at their next tick: see `BrokenEvent::break_block_as_player`.
     pub fn break_block_as_player(&self, pos: Pos) {
-        super::player_breaks::queue(self.player, pos.into());
+        self.asked.break_block(self.player, pos.into());
     }
     /// The player's HUD: the mod's elements (`Registrar::hud`).
     #[must_use]
@@ -110,7 +144,7 @@ impl BreakEvent<'_> {
     /// What's in the player's main hand.
     #[must_use]
     pub fn tool(&self) -> Held {
-        Held::new(main_hand(self.player))
+        self.tool.clone()
     }
     /// Sends the player a chat message.
     pub fn tell_player(&self, message: &str) {
@@ -125,6 +159,8 @@ pub struct BrokenEvent<'a> {
     pub(super) owner: &'static str,
     pub(super) pos: BlockPos,
     pub(super) state: BlockStateId,
+    pub(super) tool: Held,
+    pub(super) asked: Asked,
 }
 
 impl BrokenEvent<'_> {
@@ -138,7 +174,7 @@ impl BrokenEvent<'_> {
     /// drops, the break events and protection, as if they broke it. Checked again then: the same block still
     /// there, the same item in hand, a place they may build. At most 64 wait per player; more are dropped.
     pub fn break_block_as_player(&self, pos: Pos) {
-        super::player_breaks::queue(self.player, pos.into());
+        self.asked.break_block(self.player, pos.into());
     }
     /// Sends `data` to the mod's client part in this player's game, on `channel` (client.md 8f); dropped
     /// for a player whose game doesn't run it (`has_client_code`).
@@ -185,7 +221,7 @@ impl BrokenEvent<'_> {
     /// What's in the player's main hand.
     #[must_use]
     pub fn tool(&self) -> Held {
-        Held::new(main_hand(self.player))
+        self.tool.clone()
     }
     /// Sends the player a chat message.
     pub fn tell_player(&self, message: &str) {
@@ -206,12 +242,13 @@ pub struct PlacedEvent<'a> {
     pub(super) owner: &'static str,
     pub(super) pos: BlockPos,
     pub(super) state: BlockStateId,
+    pub(super) asked: Asked,
 }
 
 impl PlacedEvent<'_> {
     /// Breaks a block as the player at their next tick: see `BrokenEvent::break_block_as_player`.
     pub fn break_block_as_player(&self, pos: Pos) {
-        super::player_breaks::queue(self.player, pos.into());
+        self.asked.break_block(self.player, pos.into());
     }
     /// Sends `data` to the mod's client part in this player's game, on `channel` (client.md 8f); dropped
     /// for a player whose game doesn't run it (`has_client_code`).
@@ -271,12 +308,13 @@ pub struct JoinedEvent<'a> {
     pub(super) player: &'a Player,
     pub(super) world: &'a Arc<SteelWorld>,
     pub(super) owner: &'static str,
+    pub(super) asked: Asked,
 }
 
 impl JoinedEvent<'_> {
     /// Breaks a block as the player at their next tick: see `BrokenEvent::break_block_as_player`.
     pub fn break_block_as_player(&self, pos: Pos) {
-        super::player_breaks::queue(self.player, pos.into());
+        self.asked.break_block(self.player, pos.into());
     }
     /// Sends `data` to the mod's client part in this player's game, on `channel` (client.md 8f); dropped
     /// for a player whose game doesn't run it (`has_client_code`).
@@ -319,12 +357,10 @@ impl JoinedEvent<'_> {
     pub fn tell_player(&self, message: &str) {
         Who(self.player).tell(message);
     }
-    /// Gives the player `count` of an item (`"minecraft:bread"`); what doesn't fit drops at their feet. An unknown
-    /// item is skipped with an error in the log.
+    /// Gives the player `count` of an item (`"minecraft:bread"`) when the handler returns; what doesn't fit drops
+    /// at their feet. An unknown item is skipped with an error in the log.
     pub fn give(&self, item: &str, count: i32) {
-        for stack in super::hooks::stacks(self.owner, vec![(item.to_owned(), count)]) {
-            self.player.add_item_or_drop(stack, crate::player::player_inventory::Prediction::ServerOnly);
-        }
+        self.asked.give(item, count);
     }
     /// The player's world, to change it (applied when the handler returns).
     #[must_use]
@@ -369,10 +405,11 @@ impl LeftEvent<'_> {
     }
 }
 
-fn main_hand(player: &Player) -> steel_registry::item_stack::ItemStack {
+/// Read before a mod is entered (see `Asked`).
+fn main_hand(player: &Player) -> Held {
     let inv = player.inventory.lock();
     let stack = inv.get_item_in_hand(steel_utils::types::InteractionHand::MainHand);
-    stack.copy_with_count(stack.count)
+    Held::new(stack.copy_with_count(stack.count))
 }
 
 pub(crate) type BreakHandler = Arc<dyn Fn(&BreakEvent<'_>) -> Verdict + Send + Sync>;
@@ -484,12 +521,15 @@ impl Drop for TestLoot {
 impl Events {
     /// Whether a player may break the block: `false` when a mod cancelled it.
     pub(crate) fn block_break(&self, player: &Player, pos: BlockPos, state: BlockStateId) -> bool {
-        let ev = BreakEvent { player, pos, state };
+        let ev = BreakEvent { player, pos, state, tool: main_hand(player), asked: Asked::default() };
         for (owner, hook) in &self.block_break {
             let verdict = match hook {
                 Hook::Native(f) => owner.call("on_block_break", || f(&ev)),
                 Hook::Wasm(n) => owner.enter("on_block_break", Limits::from_settings(), |live| super::package::call_block_break(live, *n, &ev)),
             };
+            if verdict.is_some() {
+                ev.asked.deliver(player, owner.id());
+            }
             if verdict == Some(Verdict::Cancel) {
                 return false;
             }
@@ -499,22 +539,28 @@ impl Events {
 
     pub(crate) fn block_broken(&self, player: &Player, world: &Arc<SteelWorld>, pos: BlockPos, state: BlockStateId) {
         for (owner, hook) in &self.block_broken {
-            let ev = BrokenEvent { player, world, owner: owner.id(), pos, state };
-            after(*owner, "on_block_broken", hook, &ev, super::package::call_block_broken);
+            let ev = BrokenEvent { player, world, owner: owner.id(), pos, state, tool: main_hand(player), asked: Asked::default() };
+            if after(*owner, "on_block_broken", hook, &ev, super::package::call_block_broken) {
+                ev.asked.deliver(player, owner.id());
+            }
         }
     }
 
     pub(crate) fn block_placed(&self, player: &Player, world: &Arc<SteelWorld>, pos: BlockPos, state: BlockStateId) {
         for (owner, hook) in &self.block_placed {
-            let ev = PlacedEvent { player, world, owner: owner.id(), pos, state };
-            after(*owner, "on_block_placed", hook, &ev, super::package::call_block_placed);
+            let ev = PlacedEvent { player, world, owner: owner.id(), pos, state, asked: Asked::default() };
+            if after(*owner, "on_block_placed", hook, &ev, super::package::call_block_placed) {
+                ev.asked.deliver(player, owner.id());
+            }
         }
     }
 
     pub(crate) fn player_joined(&self, player: &Player, world: &Arc<SteelWorld>) {
         for (owner, hook) in &self.player_joined {
-            let ev = JoinedEvent { player, world, owner: owner.id() };
-            after(*owner, "on_player_joined", hook, &ev, super::package::call_player_joined);
+            let ev = JoinedEvent { player, world, owner: owner.id(), asked: Asked::default() };
+            if after(*owner, "on_player_joined", hook, &ev, super::package::call_player_joined) {
+                ev.asked.deliver(player, owner.id());
+            }
         }
     }
 
@@ -526,14 +572,14 @@ impl Events {
     }
 }
 
-/// Runs one after-event handler and applies its world changes.
+/// Runs one after-event handler and applies its world changes; `false` when it didn't run or failed.
 pub(crate) fn after<E, F: std::ops::Deref<Target = G>, G: Fn(&E) + ?Sized>(
     owner: ModRef,
     name: &str,
     hook: &Hook<F>,
     ev: &E,
     wasm: impl FnOnce(Option<&mut super::package::Live>, u32, &E) -> Result<(), String>,
-) {
+) -> bool {
     let done = match hook {
         Hook::Native(f) => owner.enter_writing(name, Limits::from_settings(), |_| {
             f(ev);
@@ -541,9 +587,9 @@ pub(crate) fn after<E, F: std::ops::Deref<Target = G>, G: Fn(&E) + ?Sized>(
         }),
         Hook::Wasm(n) => owner.enter_writing(name, Limits::from_settings(), |live| wasm(live, *n, ev)),
     };
-    if let Some(((), writes)) = done {
-        writes.apply(owner);
-    }
+    let Some(((), writes)) = done else { return false };
+    writes.apply(owner);
+    true
 }
 
 // ---- Where SteelMC calls in (mod.toml) ----

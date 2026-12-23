@@ -3,18 +3,18 @@
 //! Client see the screen drawn from the layout; the server runs it with SteelMC's own menus.
 //!
 //! - **Slots** are a container of the menu's own: they hold items only while the screen is open, and
-//!   everything in them goes back to the player on close (until block entities, step 9).
+//!   everything in them goes back to the player on close. A screen that a block keeps (`.keeps`, `kept.rs`) shows
+//!   the block's slots and bars instead: they stay, and everyone sees the same.
 //! - **Buttons** use vanilla's button-click packet. A press waits in its menu and runs at the menu's next
-//!   tick, before `on_tick`, with the containers locked (bug M3: it can only reach its own menu). A press
+//!   tick, before `on_tick`, each with its own locks (bug M3: it can only reach its own menu). A press
 //!   just before closing runs before the items go back (`menu_removed`), unless the menu was closed because
 //!   it's no longer valid (bug M8). At most `MAX_PENDING` wait (bug P1).
 //! - **Numbers** (progress bars) are vanilla's data slots, so the wire limit is an `i16`.
-//! - **Hooks** move items at once, under the menu's lock, through `MenuContext` (each move is atomic, the
-//!   hook as a whole isn't); world changes are queued and applied after the hook, as everywhere.
+//! - **Hooks** move items at once, with the containers locked, through `MenuContext` (each move is atomic, the
+//!   hook as a whole isn't); world changes are queued and applied after the hook, once the containers are let go.
 //! - A menu is still valid only while its mod is on (bug F1), and, for one opened from a block, while the
 //!   block is there and the player within reach (bug M7).
 
-use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -28,12 +28,13 @@ use text_components::TextComponent;
 use uuid::Uuid;
 
 use crate::inventory::container::SimpleContainer;
-use crate::inventory::lock::{ContainerId, ContainerLockGuard};
+use crate::inventory::lock::{ContainerId, ContainerLockGuard, ContainerRef};
 use crate::inventory::menu::{DataSlot, FillDirection, Menu, MenuBehavior, MenuBuilder as SteelMenuBuilder, MenuKind, Section, SectionKind, still_valid_block};
 use crate::player::Player;
 use crate::world::World as SteelWorld;
 
 use super::hooks::{Held, Hook, Limits, ModRef, Pos, World};
+use super::kept::{Kept, KeptBlock, KeptLayout, KeptStore};
 
 /// Button presses waiting in one menu; more are dropped (bug P1).
 pub const MAX_PENDING: usize = 8;
@@ -144,6 +145,7 @@ impl Layout {
         self.slots.len() + if self.player_inventory.is_some() { 36 } else { 0 }
     }
 
+    /// A slot's index.
     pub(crate) fn slot(&self, name: &str) -> Option<usize> {
         self.slots.iter().position(|s| s.name == name)
     }
@@ -247,6 +249,8 @@ pub struct MenuDef {
     pub owner: ModRef,
     /// Valid only while the block it was opened from is there and the player in reach (`reach_from_block`).
     pub from_block: bool,
+    /// Its slots and bars, as hooks reach them.
+    pub(crate) kept: Arc<KeptLayout>,
     pub(crate) on_button: Option<Hook<ButtonHook>>,
     pub(crate) on_tick: Option<Hook<MenuTickHook>>,
 }
@@ -510,7 +514,8 @@ impl<'r, 'a> MenuBuilder<'r, 'a> {
         self
     }
 
-    /// Runs every tick while the screen is open, for each player who has it open.
+    /// Runs every tick while the screen is open, for each player who has it open. Not for a screen a block keeps
+    /// (`BlockBuilder::keeps`): two players looking would make it run twice as fast.
     pub fn on_tick(mut self, hook: impl Fn(&MenuContext<'_>) + Send + Sync + 'static) -> Self {
         self.on_tick = Some(Hook::Native(Arc::new(hook)));
         self
@@ -544,7 +549,8 @@ impl<'r, 'a> MenuBuilder<'r, 'a> {
         let menu_type: MenuTypeRef = Box::leak(Box::new(MenuType { key: layout.id.clone(), slot_count: layout.slot_count() }));
         reg.registry.menu_types.register(menu_type);
         let owner = ModRef::of(reg.owner());
-        reg.out.menus.push(Arc::new(MenuDef { layout, menu_type, owner, from_block, on_button, on_tick }));
+        let kept = Arc::new(KeptLayout::of_menu(&layout));
+        reg.out.menus.push(Arc::new(MenuDef { layout, menu_type, owner, from_block, kept, on_button, on_tick }));
         ModMenu(Some(reg.out.menus.len() - 1))
     }
 }
@@ -576,9 +582,9 @@ pub fn has_client(player: &Player) -> bool {
 
 // ---- Opening ----
 
-/// Opens a mod screen for the player; `false` when it can't be (no Weld Client, the mod switched off, a menu
-/// that failed to register). `from` is the block it was opened from.
-pub(crate) fn open(menu: ModMenu, title: &str, player: &Player, from: Option<(BlockPos, BlockRef)>) -> bool {
+/// Whether a mod screen can open for the player: not without Weld Client, with its mod switched off, when it failed
+/// to register, or from another block than the one that keeps it. `from` is the block it's opened from.
+pub(crate) fn can_open(menu: ModMenu, player: &Player, from: Option<BlockRef>) -> bool {
     let Some(def) = menu.def() else { return false };
     if def.owner.is_off() {
         return false;
@@ -587,33 +593,55 @@ pub(crate) fn open(menu: ModMenu, title: &str, player: &Player, from: Option<(Bl
         log::debug!("[Weld API] mod `{}`: menu {} not opened for {}: no Weld Client", def.owner.id(), def.layout.id, player.gameprofile.name());
         return false;
     }
-    let def = Arc::clone(def);
-    let inventory = Arc::clone(&player.inventory);
-    let from = from.filter(|_| def.from_block);
-    player.open_menu(TextComponent::plain(title.to_owned()), move |context| build(def, &inventory, context.container_id, from));
+    let keeps = |b: &KeptBlock| b.menu == menu.0;
+    let kept_somewhere = super::registered().is_some_and(|r| r.kept.values().any(keeps));
+    if kept_somewhere && !from.and_then(KeptBlock::of).is_some_and(keeps) {
+        log::warn!("[Weld API] mod `{}`: menu {} not opened: only the block that keeps it can open it", def.owner.id(), def.layout.id);
+        return false;
+    }
     true
 }
 
-/// The menu: the screen's slots over a container of its own, the player's inventory, the routes, a data slot
-/// per progress bar.
+/// Opens a mod screen for the player, if it can be (`can_open`); not from inside a mod (it locks containers).
+pub(crate) fn open(menu: ModMenu, title: TextComponent, player: &Player, from: Option<(BlockPos, BlockRef)>) {
+    let Some(def) = menu.def().filter(|_| can_open(menu, player, from.map(|(_, b)| b))) else { return };
+    let kept = match from {
+        Some((pos, block)) if KeptBlock::of(block).is_some_and(|b| b.menu == menu.0) => {
+            let Some(store) = KeptStore::at(&player.get_world(), pos) else { return };
+            Some(store)
+        }
+        _ => None,
+    };
+    let def = Arc::clone(def);
+    let inventory = Arc::clone(&player.inventory);
+    let from = from.filter(|_| def.from_block || kept.is_some());
+    player.open_menu(title, move |context| build(def, &inventory, context.container_id, from, kept));
+}
+
+/// The menu: the screen's slots over a container of its own, or the block's (`kept`), the player's inventory, the
+/// routes, a data slot per progress bar.
 pub(crate) fn build(
     def: Arc<MenuDef>,
     inventory: &steel_utils::locks::Shared<crate::player::player_inventory::PlayerInventory>,
     container_id: u8,
     from: Option<(BlockPos, BlockRef)>,
+    kept: Option<Arc<KeptStore>>,
 ) -> Menu {
     let layout = &def.layout;
-    let container = SimpleContainer::new(layout.slots.len()).into_shared();
-    let storage = ContainerId::from_arc(&container);
+    // A block's container has the screen's slots first, in the same order (`KeptLayout`).
+    let container = kept.as_ref().map_or_else(|| ContainerRef::from(SimpleContainer::new(layout.slots.len()).into_shared()), |k| k.container.clone());
+    let storage = container.container_id();
     let mut b = SteelMenuBuilder::new(def.menu_type, container_id);
     let sections: Vec<Section> = layout
         .slots
         .iter()
         .enumerate()
-        .map(|(i, s)| b.section_at(Arc::clone(&container), [i], section_kind(&s.accepts)))
+        .map(|(i, s)| b.section_at(&container, [i], section_kind(&s.accepts)))
         .collect();
     let player = layout.player_inventory.map(|_| b.player_inventory(inventory));
-    let data: Vec<DataSlot> = layout.progress.iter().map(|_| b.data_slot(0)).collect();
+    let numbers = kept.as_ref().map(|k| k.numbers()).unwrap_or_default();
+    let bar = |i: usize| numbers.get(i).map_or(0, |&n| i16::try_from(n).unwrap_or(i16::MAX));
+    let data: Vec<DataSlot> = (0..layout.progress.len()).map(|i| b.data_slot(bar(i))).collect();
     let section = |name: &str| sections[layout.slot(name).expect("checked at registration")];
     let fill = |f: Fill| if f == Fill::Forward { FillDirection::Forward } else { FillDirection::Backward };
     let mut from_player: Option<(Vec<Section>, Fill)> = None;
@@ -642,11 +670,11 @@ pub(crate) fn build(
             b.route([p.main(), p.hotbar()], targets, fill(f));
         }
     }
-    // Everything in the screen's slots goes back to the player on close (no block entities yet).
-    if !sections.is_empty() {
+    // Everything in the screen's own slots goes back to the player on close; a block keeps its (bug F2).
+    if kept.is_none() && !sections.is_empty() {
         b.drain(sections.clone());
     }
-    b.build(WeldMenuKind { def, storage, data, pending: Vec::new(), from })
+    b.build(WeldMenuKind { def, storage, data, pending: Vec::new(), from, kept })
 }
 
 fn section_kind(accepts: &Accepts) -> SectionKind {
@@ -669,6 +697,8 @@ pub struct WeldMenuKind {
     /// Button presses waiting for the next tick, by button index (bug M3: they live in their own menu).
     pending: Vec<usize>,
     from: Option<(BlockPos, BlockRef)>,
+    /// The block that keeps the screen's slots and bars, if one does.
+    kept: Option<Arc<KeptStore>>,
 }
 
 // SAFETY: this Weld-owned key uniquely identifies `WeldMenuKind` in the process.
@@ -677,53 +707,83 @@ unsafe impl steel_utils::DowncastType for WeldMenuKind {
 }
 
 impl WeldMenuKind {
-    /// Runs the waiting presses, then (on a tick) `on_tick`, each through the mod's one way in.
-    fn run(&mut self, behavior: &mut MenuBehavior, guard: &mut ContainerLockGuard, player: &Player, tick: bool) {
+    /// Runs the waiting presses, then (on a tick) `on_tick`, each through the mod's one way in. **No container may be
+    /// locked here**: each call takes its own locks, and lets go before anything else happens (step9f.md, "Locks").
+    fn run(&mut self, behavior: &mut MenuBehavior, player: &Player, tick: bool) {
         let pending = std::mem::take(&mut self.pending);
         let def = Arc::clone(&self.def);
-        let world = player.get_world();
-        let ctx = MenuContext {
-            player,
-            world: &world,
-            def: &def,
-            storage: self.storage,
-            data: &self.data,
-            from: self.from,
-            guard: RefCell::new(guard),
-            behavior: RefCell::new(behavior),
-        };
         for button in pending {
             let Some(hook) = &def.on_button else { break };
             let name = &def.layout.buttons[button].name;
-            call(&def, "on_button", |live| match hook {
+            self.call("on_button", behavior, player, |live, ctx| match hook {
                 Hook::Native(f) => {
-                    f(&ctx, name);
+                    f(ctx, name);
                     Ok(())
                 }
-                Hook::Wasm(n) => super::package::call_menu(live, *n, Some(name), &ctx),
+                Hook::Wasm(n) => super::package::call_menu(live, *n, Some(name), ctx),
             });
         }
         if tick && let Some(hook) = &def.on_tick {
-            call(&def, "on_menu_tick", |live| match hook {
+            self.call("on_menu_tick", behavior, player, |live, ctx| match hook {
                 Hook::Native(f) => {
-                    f(&ctx);
+                    f(ctx);
                     Ok(())
                 }
-                Hook::Wasm(n) => super::package::call_menu(live, *n, None, &ctx),
+                Hook::Wasm(n) => super::package::call_menu(live, *n, None, ctx),
             });
         }
     }
 
-    /// Whether the menu may still act (and stay open): its mod is on, and its block there and in reach.
-    fn valid(&self, player: &Player) -> bool {
-        !self.def.owner.is_off() && self.from.is_none_or(|(pos, block)| still_valid_block(&player.get_world(), pos, block, player))
+    /// Calls one menu hook, if the menu is still valid: an earlier press may have removed the block.
+    fn call(
+        &self,
+        hook: &str,
+        behavior: &mut MenuBehavior,
+        player: &Player,
+        f: impl FnOnce(Option<&mut super::package::Live>, &MenuContext<'_>) -> Result<(), String>,
+    ) {
+        if !self.valid(player) {
+            return;
+        }
+        let Ok(guard) = behavior.lock_all_containers_with(ContainerRef::from(&player.inventory)) else { return };
+        let (layout, numbers) = match &self.kept {
+            Some(store) => (Arc::clone(&store.layout), store.numbers()),
+            None => (Arc::clone(&self.def.kept), self.data.iter().map(|d| i32::from(d.get(behavior))).collect()),
+        };
+        let Some(kept) = Kept::new(layout, self.kept.clone(), self.storage, guard, &numbers) else { return };
+        let world = player.get_world();
+        let ctx = MenuContext { player, world: &world, def: &self.def, from: self.from, kept };
+        let done = self.def.owner.enter_writing(hook, Limits::from_settings(), |live| f(live, &ctx));
+        let numbers = ctx.kept.finish();
+        self.show(behavior, &numbers);
+        if let Some(((), writes)) = done {
+            writes.apply(self.def.owner);
+        }
     }
-}
 
-/// Calls a menu hook; its world changes are applied after it (its slot changes already are).
-fn call(def: &MenuDef, hook: &str, f: impl FnOnce(Option<&mut super::package::Live>) -> Result<(), String>) {
-    if let Some(((), writes)) = def.owner.enter_writing(hook, Limits::from_settings(), f) {
-        writes.apply(def.owner);
+    /// The bars' values as the client has them.
+    #[cfg(test)]
+    pub(crate) fn bars(&self, behavior: &MenuBehavior) -> Vec<i16> {
+        self.data.iter().map(|d| d.get(behavior)).collect()
+    }
+
+    /// Puts the bars' values in the menu's data slots, which the client is sent.
+    fn show(&self, behavior: &mut MenuBehavior, numbers: &[i32]) {
+        for (slot, &n) in self.data.iter().zip(numbers) {
+            if i32::from(slot.get(behavior)) != n {
+                slot.set(behavior, i16::try_from(n).unwrap_or(i16::MAX));
+            }
+        }
+    }
+
+    /// Whether the menu may still act (and stay open): its mod is on, and its block there and in reach. For a block
+    /// that keeps it, that very block entity, not a new block in its place (bug F5).
+    fn valid(&self, player: &Player) -> bool {
+        !self.def.owner.is_off()
+            && match &self.kept {
+                Some(store) => store.container.still_valid(player),
+                None => self.from.is_none_or(|(pos, block)| still_valid_block(&player.get_world(), pos, block, player)),
+            }
     }
 }
 
@@ -741,7 +801,13 @@ impl MenuKind for WeldMenuKind {
     }
 
     fn on_tick(&mut self, behavior: &mut MenuBehavior, guard: &mut ContainerLockGuard, player: &Player) {
-        self.run(behavior, guard, player, true);
+        if !self.pending.is_empty() || self.def.on_tick.is_some() {
+            guard.run_unlocked(|| self.run(behavior, player, true));
+        }
+        // The block's bars move without this menu: another player's press, the block's own work.
+        if let Some(store) = &self.kept {
+            self.show(behavior, &store.numbers());
+        }
     }
 
     fn still_valid(&self, _behavior: &MenuBehavior, player: &Player) -> bool {
@@ -769,9 +835,9 @@ pub fn menu_removed(menu: &mut Menu, player: &mut &Player) -> Option<()> {
         data: kind.data.clone(),
         pending: std::mem::take(&mut kind.pending),
         from: kind.from,
+        kept: kind.kept.clone(),
     };
-    let Ok(mut guard) = menu.behavior().lock_all_containers() else { return None };
-    runner.run(menu.behavior_mut(), &mut guard, player, false);
+    runner.run(menu.behavior_mut(), player, false);
     None
 }
 
@@ -782,11 +848,8 @@ pub struct MenuContext<'a> {
     player: &'a Player,
     world: &'a Arc<SteelWorld>,
     def: &'a Arc<MenuDef>,
-    storage: ContainerId,
-    data: &'a [DataSlot],
     from: Option<(BlockPos, BlockRef)>,
-    guard: RefCell<&'a mut ContainerLockGuard>,
-    behavior: RefCell<&'a mut MenuBehavior>,
+    kept: Kept,
 }
 
 impl MenuContext<'_> {
@@ -805,19 +868,6 @@ impl MenuContext<'_> {
     #[must_use]
     pub fn hud(&self) -> super::hud::Hud<'_> {
         super::hud::Hud { player: self.player }
-    }
-
-    fn index(&self, slot: &str) -> usize {
-        self.def.layout.slot(slot).unwrap_or_else(|| panic!("menu {} has no slot \"{slot}\"", self.def.layout.id))
-    }
-
-    fn with_slot<R>(&self, slot: &str, f: impl FnOnce(&mut ItemStack) -> R) -> R {
-        let i = self.index(slot);
-        let mut guard = self.guard.borrow_mut();
-        let container = guard.get_mut(self.storage).expect("the menu's own container is locked with it");
-        let r = f(container.get_item_mut(i));
-        container.set_changed();
-        r
     }
 
     /// The player's name.
@@ -841,7 +891,7 @@ impl MenuContext<'_> {
         self.player.send_packet(steel_protocol::packets::game::CSystemChat { content: TextComponent::plain(message.to_owned()), overlay: false });
     }
 
-    /// Where the block the screen was opened from is (`reach_from_block` screens).
+    /// Where the block the screen was opened from is (`reach_from_block` screens, and those a block keeps).
     #[must_use]
     pub fn pos(&self) -> Option<Pos> {
         self.from.map(|(pos, _)| pos.into())
@@ -853,81 +903,49 @@ impl MenuContext<'_> {
         World { world: self.world, owner: self.def.owner.id(), block: self.from.map(|(_, b)| b) }
     }
 
+    /// The slots and numbers: the block's for a screen a block keeps, else the screen's own.
+    pub(crate) const fn kept(&self) -> &Kept {
+        &self.kept
+    }
+
     /// What's in a slot.
     #[must_use]
     pub fn item(&self, slot: &str) -> Held {
-        self.with_slot(slot, |s| Held::new(s.clone()))
+        self.kept.item(slot)
     }
 
     /// How many items are in a slot.
     #[must_use]
     pub fn count(&self, slot: &str) -> i32 {
-        self.with_slot(slot, |s| s.count())
+        self.kept.count(slot)
     }
 
     /// Removes up to `n` items from a slot; returns how many were removed (they're gone).
     pub fn remove(&self, slot: &str, n: i32) -> i32 {
-        self.with_slot(slot, |s| s.split(n.max(0)).count())
+        self.kept.remove(slot, n)
     }
 
     /// Puts up to `n` of `item` in a slot (on what's there, if it's the same item); returns how many didn't
     /// fit. The slot's `accepts` is for the player, not for the mod.
     pub fn insert(&self, slot: &str, item: &str, n: i32) -> i32 {
-        self.with_slot(slot, |s| insert_into(s, item, n)).unwrap_or_else(|e| panic!("{e}"))
+        self.kept.insert(slot, item, n)
     }
 
     /// Moves `n` items from one slot to another, all or nothing: `false` (and nothing moved) when `from` has
     /// fewer or `to` has no room for them.
     pub fn move_items(&self, from: &str, to: &str, n: i32) -> bool {
-        let (a, b) = (self.index(from), self.index(to));
-        if a == b || n <= 0 {
-            return n == 0;
-        }
-        let mut guard = self.guard.borrow_mut();
-        let container = guard.get_mut(self.storage).expect("the menu's own container is locked with it");
-        let mut source = container.get_item(a).clone();
-        let mut target = container.get_item(b).clone();
-        if !move_between(&mut source, &mut target, n) {
-            return false;
-        }
-        container.set_item(a, source);
-        container.set_item(b, target);
-        container.set_changed();
-        true
+        self.kept.move_items(from, to, n)
     }
 
-    /// The screen's slots and progress values, for a WebAssembly hook to work on (`write_back` after).
-    pub(crate) fn snapshot(&self) -> (Vec<ItemStack>, Vec<i32>) {
-        let mut guard = self.guard.borrow_mut();
-        let container = guard.get_mut(self.storage).expect("the menu's own container is locked with it");
-        let slots = (0..self.def.layout.slots.len()).map(|i| container.get_item(i).clone()).collect();
-        let behavior = self.behavior.borrow();
-        (slots, self.data.iter().map(|d| i32::from(d.get(&behavior))).collect())
+    /// A progress bar's value.
+    #[must_use]
+    pub fn data(&self, name: &str) -> i32 {
+        self.kept.data(name)
     }
 
-    /// Puts back what a WebAssembly hook changed in its `snapshot`.
-    pub(crate) fn write_back(&self, slots: Vec<ItemStack>, data: &[i32]) {
-        {
-            let mut guard = self.guard.borrow_mut();
-            let container = guard.get_mut(self.storage).expect("the menu's own container is locked with it");
-            let mut changed = false;
-            for (i, s) in slots.into_iter().enumerate() {
-                let old = container.get_item(i);
-                if old.count() != s.count() || !ItemStack::is_same_item_same_components(old, &s) {
-                    container.set_item(i, s);
-                    changed = true;
-                }
-            }
-            if changed {
-                container.set_changed();
-            }
-        }
-        let mut behavior = self.behavior.borrow_mut();
-        for (slot, &v) in self.data.iter().zip(data) {
-            if i32::from(slot.get(&behavior)) != v {
-                slot.set(&mut behavior, i16::try_from(v).unwrap_or(i16::MAX));
-            }
-        }
+    /// Sets a progress bar's value (kept within 0 and its max); the client sees it this tick.
+    pub fn set_data(&self, name: &str, value: i32) {
+        self.kept.set_data(name, value);
     }
 
     pub(crate) fn def(&self) -> &Arc<MenuDef> {
@@ -944,26 +962,6 @@ impl MenuContext<'_> {
 
     pub(crate) fn from_block(&self) -> Option<BlockRef> {
         self.from.map(|(_, b)| b)
-    }
-
-    fn data_slot(&self, name: &str) -> (usize, i32) {
-        let i = self.def.layout.progress.iter().position(|p| p.name == name);
-        let i = i.unwrap_or_else(|| panic!("menu {} has no progress \"{name}\"", self.def.layout.id));
-        (i, self.def.layout.progress[i].max)
-    }
-
-    /// A progress bar's value.
-    #[must_use]
-    pub fn data(&self, name: &str) -> i32 {
-        let (i, _) = self.data_slot(name);
-        i32::from(self.data[i].get(&self.behavior.borrow()))
-    }
-
-    /// Sets a progress bar's value (kept within 0 and its max); the client sees it this tick.
-    pub fn set_data(&self, name: &str, value: i32) {
-        let (i, max) = self.data_slot(name);
-        let value = i16::try_from(value.clamp(0, max)).expect("max is checked to fit an i16");
-        self.data[i].set(&mut self.behavior.borrow_mut(), value);
     }
 }
 

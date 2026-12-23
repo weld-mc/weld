@@ -202,15 +202,16 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
         };
         let comma = if i + 1 < registered.client.len() { "," } else { "" };
         // Format 2: a block's own settings (`ClientBlock`), as the server has them.
-        // Format 8: `used` only when true, so older formats stay as they were.
+        // Format 8's `used` and format 9's `immovable` only when true, so older formats stay as they were.
         let block = e.block.map_or_else(String::new, |b| {
             format!(
-                ", \"block\": {{ \"destroy_time\": {}, \"explosion_resistance\": {}, \"friction\": {}, \"requires_tool\": {}{} }}",
+                ", \"block\": {{ \"destroy_time\": {}, \"explosion_resistance\": {}, \"friction\": {}, \"requires_tool\": {}{}{} }}",
                 json_number(b.destroy_time),
                 json_number(b.explosion_resistance),
                 json_number(b.friction),
                 b.requires_tool,
-                if b.used { ", \"used\": true" } else { "" }
+                if b.used { ", \"used\": true" } else { "" },
+                if b.immovable { ", \"immovable\": true" } else { "" }
             )
         });
         // Format 3: an item's components beyond its copy_of's, and a block's own light.
@@ -503,6 +504,7 @@ mod tests {
                 friction: 0.6,
                 requires_tool: true,
                 used: false,
+                immovable: false,
             }),
             light: None,
             components: Vec::new(),

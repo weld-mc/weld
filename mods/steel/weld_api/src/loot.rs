@@ -507,15 +507,17 @@ pub fn drops(state: BlockStateId, context: &BlockLootContext<'_>) -> Option<Vec<
     let itself = REGISTRY.items.by_block(block);
     let world = context.world();
     let result = world.with_loot_random(Some(declared.table), 0, |rng| {
-        let block_entity = world.get_block_entity(context.pos());
+        // The one handed over: a block a player broke is already gone from the world. Not everyone hands it over.
+        let there = if context.block_entity().is_none() { world.get_block_entity(context.pos()) } else { None };
+        let block_entity = context.block_entity().or(there.as_deref());
         let mut ctx = LootContext::new(rng)
             .with_world(world)
             .with_tool(tool)
             .with_luck(context.luck())
             .with_block_state(state)
             .with_origin(context.pos().get_center());
-        if let Some(block_entity) = &block_entity {
-            ctx = ctx.with_block_entity(block_entity.as_ref());
+        if let Some(block_entity) = block_entity {
+            ctx = ctx.with_block_entity(block_entity);
         }
         let equipment = context.entity().and_then(loot_equipment);
         if let Some(entity) = context.entity() {

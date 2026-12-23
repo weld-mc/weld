@@ -246,7 +246,7 @@ pub fn wrap_changed_behavior(_registry: &mut BlockBehaviorRegistry, block: &mut 
     let r = super::registered()?;
     let owner = r.changed.get(&block.id())?.owner;
     let inner = std::mem::replace(behavior, Box::new(DefaultBlockBehavior::new(block)));
-    let hooks = hooks::BlockHooks { owner: hooks::ModRef::of(owner), on: hooks::HookSet::default() };
+    let hooks = hooks::BlockHooks { owner: hooks::ModRef::of(owner), on: hooks::HookSet::default(), keeps: false };
     *behavior = Box::new(super::adapter::ModBlockBehavior::around_vanilla(inner, hooks));
     None
 }

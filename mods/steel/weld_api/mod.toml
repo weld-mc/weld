@@ -107,7 +107,7 @@ file = "steel-core/src/behavior/block/mod.rs"
 trait = "BlockBehavior"
 for = "adapter::ModBlockBehavior"
 field = "base"
-own = ["get_drops", "spawn_after_break", "use_item_on", "on_place", "handle_neighbor_changed", "tick", "random_tick", "type_name"]
+own = ["get_drops", "spawn_after_break", "use_item_on", "use_without_item", "new_block_entity", "on_place", "handle_neighbor_changed", "tick", "random_tick", "type_name"]
 
 # World writes from hooks (src/writes.rs, design events.md part A): a write applied inside a `set_block` (from a
 # `placed` hook) carries that call's remaining update limit on, so nesting through mods counts against vanilla's
@@ -448,6 +448,48 @@ count = 1
 fn_args = true
 call_args = true
 hook = "steel_login::weld::player_made"
+
+# ---- Blocks that keep items (src/kept.rs, step9f.md) ----
+
+# How a saved `weld:block` is made.
+[[inject]]
+file = "steel-core/src/block_entity/registry.rs"
+target = "BlockEntityRegistry::new"
+at = "tail"
+hook = "block_entity_factory"
+
+# Clients don't know `weld:block`; its type number would disconnect them.
+[[inject]]
+file = "steel-core/src/chunk/full_chunk/mod.rs"
+target = "FullChunkRef::extract_chunk_data"
+at = "after"
+call = "get_all"
+count = 1
+hook = "hide_from_clients"
+
+# Nothing locks a container or a player's inventory while inside a mod (checked in tests).
+[[inject]]
+file = "steel-core/src/inventory/lock.rs"
+target = "ContainerLockGuard::lock_storage"
+at = "head"
+hook = "no_container_inside_a_mod"
+
+[[inject]]
+file = "steel-core/src/player/mod.rs"
+target = "Player::with_equipment_slot"
+at = "head"
+hook = "no_inventory_inside_a_mod"
+
+# A container's name and lock, as vanilla's containers have them.
+[[widen]]
+file = "steel-core/src/block_entity/mod.rs"
+visibility = "crate"
+target = "container_properties"
+
+[[widen]]
+file = "steel-core/src/block_entity/mod.rs"
+visibility = "crate"
+target = "BlockEntityBase::is_removed"
 
 # A mod screen closing runs its waiting button presses before its items go back (client.md 8c, bug M8).
 [[inject]]

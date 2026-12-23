@@ -29,6 +29,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use steel_registry::items::ItemRef;
 use steel_registry::items::item::BlockHitResult;
 use steel_utils::types::InteractionHand;
 use steel_utils::{BlockPos, BlockStateId, Direction, Identifier};
@@ -42,13 +43,34 @@ use crate::player::chat::OutgoingChatMessage;
 use crate::server::Server;
 use crate::world::World as SteelWorld;
 
-use super::events::{Verdict, Who, after, events};
+use super::events::{Asked, Verdict, Who, after, events};
 use super::hooks::{Face, Hand, Held, Hook, Limits, ModRef, Pos, State, World};
 
 /// An entity an event is about, read when asked (a view for the handler's call, not a handle to keep).
 #[derive(Clone, Copy)]
 pub struct EntityView<'a> {
     pub(crate) entity: &'a dyn Entity,
+    /// What it held (main hand, off hand) when the view was made.
+    pub(crate) hands: [ItemRef; 2],
+}
+
+impl<'a> EntityView<'a> {
+    /// Reads its hands, which locks a player's inventory: made before a mod is entered (`events::Asked`).
+    pub(crate) fn of(entity: &'a dyn Entity) -> Self {
+        use steel_registry::equipment::EquipmentSlot;
+        let held = |slot| {
+            let mut item: ItemRef = &steel_registry::vanilla_items::AIR;
+            if let Some(living) = entity.as_living_entity() {
+                living.with_equipment_slot(slot, &mut |stack| {
+                    if !stack.is_empty() {
+                        item = stack.item;
+                    }
+                });
+            }
+            item
+        };
+        Self { entity, hands: [held(EquipmentSlot::MainHand), held(EquipmentSlot::OffHand)] }
+    }
 }
 
 impl EntityView<'_> {
@@ -76,23 +98,12 @@ impl EntityView<'_> {
     /// without hands).
     #[must_use]
     pub fn main_hand(&self) -> String {
-        self.held(steel_registry::equipment::EquipmentSlot::MainHand)
+        self.hands[0].key.to_string()
     }
     /// What it holds in its off hand.
     #[must_use]
     pub fn off_hand(&self) -> String {
-        self.held(steel_registry::equipment::EquipmentSlot::OffHand)
-    }
-    fn held(&self, slot: steel_registry::equipment::EquipmentSlot) -> String {
-        let mut item = String::from("minecraft:air");
-        if let Some(living) = self.entity.as_living_entity() {
-            living.with_equipment_slot(slot, &mut |stack| {
-                if !stack.is_empty() {
-                    item = stack.item.key.to_string();
-                }
-            });
-        }
-        item
+        self.hands[1].key.to_string()
     }
     /// Whether it's a player.
     #[must_use]
@@ -116,14 +127,21 @@ fn tell_in(world: Option<&SteelWorld>, player_id: &str, message: &str) {
     }
 }
 
-/// The damage's type, its causing entity and its direct one, shared by the three entity events.
+/// The entities a hit is about: who caused it, and what hit.
+fn hit_by(source: &DamageSource) -> (Option<EntityView<'_>>, Option<EntityView<'_>>) {
+    (source.causing_entity().map(|e| EntityView::of(e.as_ref())), source.direct_entity().map(|e| EntityView::of(e.as_ref())))
+}
+
+/// The damage's type, shared by the three entity events.
 fn damage_type(source: &DamageSource) -> String {
     source.damage_type.key.to_string()
 }
 
 /// What `on_entity_damage` handlers get: a living entity is about to be hurt.
 pub struct DamageEvent<'a> {
-    pub(crate) entity: &'a dyn Entity,
+    pub(crate) entity: EntityView<'a>,
+    pub(crate) attacker: Option<EntityView<'a>>,
+    pub(crate) direct: Option<EntityView<'a>>,
     pub(crate) source: &'a DamageSource,
     pub(crate) amount: std::cell::Cell<f32>,
 }
@@ -132,7 +150,7 @@ impl DamageEvent<'_> {
     /// The entity being hurt.
     #[must_use]
     pub const fn entity(&self) -> EntityView<'_> {
-        EntityView { entity: self.entity }
+        self.entity
     }
     /// The damage type, `"minecraft:fall"`, `"minecraft:player_attack"`.
     #[must_use]
@@ -150,23 +168,25 @@ impl DamageEvent<'_> {
     }
     /// The entity that caused it (the shooter, the attacker), if any.
     #[must_use]
-    pub fn attacker(&self) -> Option<EntityView<'_>> {
-        self.source.causing_entity().map(|e| EntityView { entity: e.as_ref() })
+    pub const fn attacker(&self) -> Option<EntityView<'_>> {
+        self.attacker
     }
     /// The entity that hit (the arrow), if any; the attacker for a melee hit.
     #[must_use]
-    pub fn direct(&self) -> Option<EntityView<'_>> {
-        self.source.direct_entity().map(|e| EntityView { entity: e.as_ref() })
+    pub const fn direct(&self) -> Option<EntityView<'_>> {
+        self.direct
     }
     /// Sends a player in the entity's world (by id: the entity's or the attacker's `uuid()`) a chat message.
     pub fn tell(&self, player_id: &str, message: &str) {
-        tell_in(self.entity.level().as_deref(), player_id, message);
+        tell_in(self.entity.entity.level().as_deref(), player_id, message);
     }
 }
 
 /// What `on_entity_damaged` and `on_entity_death` handlers get: a hit landed, or an entity died of it.
 pub struct HurtEvent<'a> {
-    pub(crate) entity: &'a dyn Entity,
+    pub(crate) entity: EntityView<'a>,
+    pub(crate) attacker: Option<EntityView<'a>>,
+    pub(crate) direct: Option<EntityView<'a>>,
     pub(crate) source: &'a DamageSource,
     pub(crate) amount: f32,
     pub(crate) world: Arc<SteelWorld>,
@@ -182,7 +202,7 @@ impl HurtEvent<'_> {
     /// The entity hurt, or that died.
     #[must_use]
     pub const fn entity(&self) -> EntityView<'_> {
-        EntityView { entity: self.entity }
+        self.entity
     }
     /// The damage type.
     #[must_use]
@@ -196,13 +216,13 @@ impl HurtEvent<'_> {
     }
     /// The entity that caused it (for a death, the killer), if any.
     #[must_use]
-    pub fn attacker(&self) -> Option<EntityView<'_>> {
-        self.source.causing_entity().map(|e| EntityView { entity: e.as_ref() })
+    pub const fn attacker(&self) -> Option<EntityView<'_>> {
+        self.attacker
     }
     /// The entity that hit (the arrow), if any.
     #[must_use]
-    pub fn direct(&self) -> Option<EntityView<'_>> {
-        self.source.direct_entity().map(|e| EntityView { entity: e.as_ref() })
+    pub const fn direct(&self) -> Option<EntityView<'_>> {
+        self.direct
     }
     /// The entity's world, to change it (applied when the handler returns).
     #[must_use]
@@ -297,9 +317,8 @@ pub struct UseEvent<'a> {
     pub(super) hand: InteractionHand,
     pub(super) held: Held,
     pub(super) block: Option<(BlockPos, Direction, BlockStateId)>,
-    pub(super) entity: Option<&'a dyn Entity>,
-    pub(super) gifts: RefCell<Vec<(String, i32)>>,
-    pub(super) breaks: RefCell<Vec<BlockPos>>,
+    pub(super) entity: Option<EntityView<'a>>,
+    pub(super) asked: Asked,
 }
 
 /// What `on_item_use` handlers get (right-click with an item, not at a block).
@@ -360,8 +379,8 @@ impl UseEvent<'_> {
     }
     /// The entity clicked, for an entity use.
     #[must_use]
-    pub fn entity(&self) -> Option<EntityView<'_>> {
-        self.entity.map(|entity| EntityView { entity })
+    pub const fn entity(&self) -> Option<EntityView<'_>> {
+        self.entity
     }
     /// Sends the player a chat message (at once, also when the use is cancelled).
     pub fn tell_player(&self, message: &str) {
@@ -374,7 +393,7 @@ impl UseEvent<'_> {
     }
     /// Gives the player `count` of an item, unless a mod cancels the use.
     pub fn give(&self, item: &str, count: i32) {
-        self.gifts.borrow_mut().push((item.to_owned(), count));
+        self.asked.give(item, count);
     }
     /// The player's world, to change it (applied unless a mod cancels the use).
     #[must_use]
@@ -384,7 +403,7 @@ impl UseEvent<'_> {
     /// Breaks a block as the player at their next tick (unless a mod cancels the use): see
     /// `BrokenEvent::break_block_as_player`.
     pub fn break_block_as_player(&self, pos: Pos) {
-        self.breaks.borrow_mut().push(pos.into());
+        self.asked.break_block(self.player, pos.into());
     }
 }
 
@@ -433,6 +452,7 @@ pub struct PlayerEvent<'a> {
     pub(super) world: &'a Arc<SteelWorld>,
     pub(super) owner: &'static str,
     pub(super) after_death: bool,
+    pub(super) asked: Asked,
 }
 
 /// What `on_player_tick` handlers get.
@@ -475,9 +495,9 @@ impl PlayerEvent<'_> {
     pub fn hud(&self) -> super::hud::Hud<'_> {
         super::hud::Hud { player: self.player }
     }
-    /// Gives the player `count` of an item; what doesn't fit drops at their feet.
+    /// Gives the player `count` of an item when the handler returns; what doesn't fit drops at their feet.
     pub fn give(&self, item: &str, count: i32) {
-        give(self.player, self.owner, vec![(item.to_owned(), count)]);
+        self.asked.give(item, count);
     }
     /// The player's world, to change it (applied when the handler returns).
     #[must_use]
@@ -486,7 +506,7 @@ impl PlayerEvent<'_> {
     }
     /// Breaks a block as the player at their next tick: see `BrokenEvent::break_block_as_player`.
     pub fn break_block_as_player(&self, pos: Pos) {
-        super::player_breaks::queue(self.player, pos.into());
+        self.asked.break_block(self.player, pos.into());
     }
     /// Sends `data` to the mod's client part in this player's game, on `channel`; dropped for a player whose
     /// game doesn't run it (`has_client_code`).
@@ -500,16 +520,11 @@ impl PlayerEvent<'_> {
     }
 }
 
-fn give(player: &Player, owner: &'static str, gifts: Vec<(String, i32)>) {
-    for stack in super::hooks::stacks(owner, gifts) {
-        player.add_item_or_drop(stack, crate::player::player_inventory::Prediction::ServerOnly);
-    }
-}
-
 impl super::events::Events {
     /// Whether the hit goes ahead (`false`: a mod cancelled it); `amount` is what mods set.
     pub(crate) fn entity_damage(&self, entity: &dyn Entity, source: &DamageSource, amount: &mut f32) -> bool {
-        let ev = DamageEvent { entity, source, amount: std::cell::Cell::new(*amount) };
+        let (attacker, direct) = hit_by(source);
+        let ev = DamageEvent { entity: EntityView::of(entity), attacker, direct, source, amount: std::cell::Cell::new(*amount) };
         for (owner, hook) in &self.entity_damage {
             let verdict = match hook {
                 Hook::Native(f) => owner.call("on_entity_damage", || f(&ev)),
@@ -526,7 +541,8 @@ impl super::events::Events {
     fn hurt(&self, list: &[(ModRef, Hook<HurtHandler>)], name: &str, entity: &dyn Entity, source: &DamageSource, amount: f32, death: bool) {
         let Some(world) = entity.level() else { return };
         for (owner, hook) in list {
-            let ev = HurtEvent { entity, source, amount, world: Arc::clone(&world), owner: owner.id() };
+            let (attacker, direct) = hit_by(source);
+            let ev = HurtEvent { entity: EntityView::of(entity), attacker, direct, source, amount, world: Arc::clone(&world), owner: owner.id() };
             after(*owner, name, hook, &ev, |live, n, ev| super::package::call_entity_hurt(live, n, ev, death));
         }
     }
@@ -568,6 +584,7 @@ impl super::events::Events {
         entity: Option<&dyn Entity>,
     ) -> UseVerdict {
         let held = Held::new(player.inventory.lock().get_item_in_hand(hand).clone());
+        let entity = entity.map(EntityView::of);
         let mut held_back = Vec::new();
         let mut verdict = UseVerdict::Pass;
         for (owner, hook) in list {
@@ -579,27 +596,23 @@ impl super::events::Events {
                 held: held.clone(),
                 block,
                 entity,
-                gifts: RefCell::new(Vec::new()),
-                breaks: RefCell::new(Vec::new()),
+                asked: Asked::default(),
             };
             let done = match hook {
                 Hook::Native(f) => owner.enter_writing(name, Limits::from_settings(), |_| Ok(f(&ev))),
                 Hook::Wasm(n) => owner.enter_writing(name, Limits::from_settings(), |live| super::package::call_use(live, *n, &ev)),
             };
             let Some((answer, writes)) = done else { continue };
-            held_back.push((*owner, writes, ev.gifts.into_inner(), ev.breaks.into_inner()));
+            held_back.push((*owner, writes, ev.asked));
             if answer != UseVerdict::Pass {
                 verdict = answer;
                 break;
             }
         }
         if verdict != UseVerdict::Cancel {
-            for (owner, writes, gifts, breaks) in held_back {
+            for (owner, writes, asked) in held_back {
                 writes.apply(owner);
-                give(player, owner.id(), gifts);
-                for pos in breaks {
-                    super::player_breaks::queue(player, pos);
-                }
+                asked.deliver(player, owner.id());
             }
         }
         verdict
@@ -608,8 +621,10 @@ impl super::events::Events {
     pub(crate) fn player_event(&self, list: &[(ModRef, Hook<PlayerHandler>)], name: &str, player: &Player, world: &Arc<SteelWorld>, after_death: bool) {
         let respawn = name == "on_player_respawned";
         for (owner, hook) in list {
-            let ev = PlayerEvent { player, world, owner: owner.id(), after_death };
-            after(*owner, name, hook, &ev, |live, n, ev| super::package::call_player_event(live, n, ev, respawn));
+            let ev = PlayerEvent { player, world, owner: owner.id(), after_death, asked: Asked::default() };
+            if after(*owner, name, hook, &ev, |live, n, ev| super::package::call_player_event(live, n, ev, respawn)) {
+                ev.asked.deliver(player, owner.id());
+            }
         }
     }
 }
@@ -954,7 +969,7 @@ mod tests {
     fn the_entity_view_reads_held_items() {
         let (_fixture, pig) = pig("events_ii_view");
         pig.with_equipment_slot_mut(EquipmentSlot::OffHand, &mut |stack| *stack = ItemStack::new(&vanilla_items::DIAMOND));
-        let view = super::EntityView { entity: pig.as_ref() };
+        let view = super::EntityView::of(pig.as_ref());
         assert_eq!((view.main_hand().as_str(), view.off_hand().as_str()), ("minecraft:air", "minecraft:diamond"));
         assert!(!view.is_player() && view.player_name().is_none());
     }
@@ -1061,7 +1076,7 @@ mod tests {
         let mut events = Events::default();
         events.block_broken.push((ModRef::of("break_test"), Hook::Native(Arc::new(move |ev| b.lock().unwrap().push(ev.by_mod())))));
         let _events = set_test_events(events);
-        super::super::player_breaks::queue(&player, STONE_AT);
+        super::super::player_breaks::queue(&player, STONE_AT, player.get_world().get_block_state(STONE_AT));
         assert!(!fixture.world.get_block_state(STONE_AT).is_air(), "not yet");
         super::player_tick(&player);
         assert!(fixture.world.get_block_state(STONE_AT).is_air(), "broken at the tick");
@@ -1075,18 +1090,18 @@ mod tests {
         let world = &fixture.world;
         let flags = steel_utils::types::UpdateFlags::UPDATE_ALL;
         // The block changed meanwhile: skipped.
-        super::super::player_breaks::queue(&player, STONE_AT);
+        super::super::player_breaks::queue(&player, STONE_AT, player.get_world().get_block_state(STONE_AT));
         world.set_block(STONE_AT, steel_registry::vanilla_blocks::DIRT.default_state(), flags);
         super::super::player_breaks::run(&player);
         assert!(!world.get_block_state(STONE_AT).is_air());
         // Bedrock, outside Creative: skipped.
         world.set_block(STONE_AT, BEDROCK.default_state(), flags);
-        super::super::player_breaks::queue(&player, STONE_AT);
+        super::super::player_breaks::queue(&player, STONE_AT, player.get_world().get_block_state(STONE_AT));
         super::super::player_breaks::run(&player);
         assert!(!world.get_block_state(STONE_AT).is_air());
         // Another item in hand: skipped (a pickaxe that broke).
         world.set_block(STONE_AT, STONE.default_state(), flags);
-        super::super::player_breaks::queue(&player, STONE_AT);
+        super::super::player_breaks::queue(&player, STONE_AT, player.get_world().get_block_state(STONE_AT));
         player.inventory.lock().set_selected_slot(3);
         super::super::player_breaks::run(&player);
         assert!(!world.get_block_state(STONE_AT).is_air());
@@ -1095,13 +1110,13 @@ mod tests {
         let mut events = Events::default();
         events.block_break.push((ModRef::of("protect"), Hook::Native(Arc::new(|_| Verdict::Cancel))));
         let guard = set_test_events(events);
-        super::super::player_breaks::queue(&player, STONE_AT);
+        super::super::player_breaks::queue(&player, STONE_AT, player.get_world().get_block_state(STONE_AT));
         super::super::player_breaks::run(&player);
         assert!(!world.get_block_state(STONE_AT).is_air());
         drop(guard);
         // At most 64 wait.
         for _ in 0..100 {
-            super::super::player_breaks::queue(&player, STONE_AT);
+            super::super::player_breaks::queue(&player, STONE_AT, player.get_world().get_block_state(STONE_AT));
         }
         let mut broken = Events::default();
         let count = Arc::new(AtomicU32::new(0));
