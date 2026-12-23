@@ -79,6 +79,7 @@ pub mod load;
 pub mod loot;
 pub mod menus;
 pub mod migrate;
+pub(crate) mod mob_model;
 pub mod mobs;
 #[cfg(test)]
 mod names_tests;

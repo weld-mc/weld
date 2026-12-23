@@ -10,7 +10,11 @@ Design: `docs/design/step9i.md`. Needs Weld Client 0.1.15 on servers with mods' 
   .goals(|g| g.float().melee(1.0).stroll(0.6).look_around()).targets(|t| t.who_hurt_me()).drops(..).register()`. `/summon` makes one,
   and it's saved with the world. A creature or a monster (`.kind(MobKind::Monster)`: not in Peaceful, no lead, goes away far from players).
 - `.spawn_egg()` adds its egg to the mod's creative tab.
-- For now it's drawn as a plain box of its size with `textures/entity/<name>.png`; models come next.
+- **Models from Blockbench**: export a Bedrock model to `assets/<mod>/geo/<name>.geo.json`, its picture to `textures/entity/<name>.png`,
+  and that's how it looks; no code. It's checked at start, every mistake named with its bone. A bone called `head` turns to where the mob
+  looks. Box UV only. Without a model it's a plain box of its size. An egg with a picture (`textures/item/<name>_spawn_egg.png`) needs
+  nothing else.
+- Example Gems: a **ruby golem**.
 - **Every player needs Weld Client** on a server with mods' mobs: `require_companion = false` stops the start, naming the mob.
 - A removed mod's mobs can't be taken out of a save yet; the server says so at start.
 - WebAssembly mods: the same calls (`weld:api@0.1.19`).

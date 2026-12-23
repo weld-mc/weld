@@ -427,7 +427,7 @@ pub fn register(reg: &mut Registrar) {
         })))
         .register();
 
-    // Step 9i: a ruby golem, from its egg or `/summon example_gems:ruby_golem`. It strolls about, fights zombies and whoever hits it, and
+    // Step 9i: a ruby golem, from its egg or `/summon example_gems:ruby_golem`. It strolls about, fights blazes and whoever hits it, and
     // drops a few rubies.
     reg.mob("ruby_golem")
         .size(1.4, 2.7)
@@ -438,7 +438,7 @@ pub fn register(reg: &mut Registrar) {
         .xp(5)
         .sounds(MobSounds::of("minecraft:iron_golem"))
         .goals(|g| g.float().melee(1.0).stroll(0.6).look_at_players(6.0).look_around())
-        .targets(|t| t.who_hurt_me().nearest("minecraft:zombie"))
+        .targets(|t| t.who_hurt_me().nearest("minecraft:blaze"))
         .drops(Loot::new().item("example_gems:ruby").count(1..=3))
         .spawn_egg()
         .register();

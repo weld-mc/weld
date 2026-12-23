@@ -255,7 +255,7 @@ everything that reads names finds it; the egg's item is renamed along |
    hour of monsters coming and going, counted; what `on_tick` costs a package.
 1. 🧪 **9i-1 Mobs on the server**: `reg.mob`, kinds, goals and targets, sounds, drops, the egg (its number in `entity_data` needs the types
    registered before the items on the client), saving; drawn as a plain box.
-2. ⬜ **9i-2 Models**: the geo file, its checks, the renderer. Example Gems: a ruby golem that stands, walks, fights.
+2. 🧪 **9i-2 Models**: the geo file, its checks, the renderer. Example Gems: a ruby golem that stands, walks, fights.
 3. ⬜ **9i-3 Animations**: the file, the four names, `play`.
 4. ⬜ **9i-4 Code**: `on_tick`, `on_use`, orders, kept values, `spawn`. The golem mends itself, takes a ruby, guards a place.
 5. ⬜ **9i-5 Removal and renames**, in all the places. Until then a server with mobs says at start that they can't be removed yet.

@@ -43,9 +43,10 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.14.jar` (branch `holiday` t
 | 36 | 9h-4 | Mine ten ruby ore (placed ones count too) | "Ruby Miner" at the tenth. If you had ten already, at the next one |
 | 37 | 9h-5 | Eat a ruby candy; craft a ruby pickaxe (also with shift) | "Sweet Tooth"; "Sharper Than Iron" |
 | 38 | 9i-1 | With Weld Client 0.1.15: take the Ruby Golem's egg from the Example Gems tab and use it on the ground; also `/summon example_gems:ruby_golem` | A ruby golem that strolls about and looks at you, named "Ruby Golem" when it kills you |
-| 39 | 9i-1 | Put it near a zombie (at night, or in the shade); then hit it in survival | It fights the zombie, then you: about four hearts a hit without armor |
+| 39 | 9i-1 | `/summon minecraft:blaze` near it (SteelMC has no zombies yet); then hit it in survival | It goes for the blaze, then you: about four hearts a hit without armor |
 | 40 | 9i-1 | Kill one | 1 to 3 rubies and a little experience, with an iron golem's sounds |
 | 41 | 9i-1 | Leave, have the server restarted, come back | The golems are where they were, hurt ones still hurt |
+| 42 | 9i-2 | Look at a golem from all sides, and walk round it | Dark stone with red crystals, a tilted diamond on its chest; its head follows you. Its legs don't move yet (9i-3) |
 
 ## Decided by Claude meanwhile (easy to change)
 

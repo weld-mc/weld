@@ -1,0 +1,133 @@
+{
+	"format_version": "1.12.0",
+	"minecraft:geometry": [
+		{
+			"description": {
+				"identifier": "geometry.ruby_golem",
+				"texture_width": 128,
+				"texture_height": 64,
+				"visible_bounds_width": 3,
+				"visible_bounds_height": 4,
+				"visible_bounds_offset": [0, 1.5, 0]
+			},
+			"bones": [
+				{
+					"name": "root",
+					"pivot": [0, 0, 0]
+				},
+				{
+					"name": "body",
+					"parent": "root",
+					"pivot": [0, 14, 0],
+					"cubes": [
+						{
+							"origin": [-9, 14, -5],
+							"size": [18, 14, 10],
+							"uv": [0, 0]
+						},
+						{
+							"origin": [-4, 17, -6.5],
+							"size": [8, 8, 2],
+							"uv": [48, 24],
+							"pivot": [0, 21, -5.5],
+							"rotation": [0, 0, 45]
+						}
+					]
+				},
+				{
+					"name": "head",
+					"parent": "body",
+					"pivot": [0, 28, -2],
+					"cubes": [
+						{
+							"origin": [-4, 28, -6],
+							"size": [8, 8, 8],
+							"uv": [56, 0]
+						},
+						{
+							"origin": [-2, 35, -4],
+							"size": [4, 7, 4],
+							"uv": [88, 0],
+							"pivot": [0, 35, -2],
+							"rotation": [-8, 45, 0]
+						}
+					]
+				},
+				{
+					"name": "right_arm",
+					"parent": "body",
+					"pivot": [-11, 26, 0],
+					"cubes": [
+						{
+							"origin": [-14, 6, -3],
+							"size": [5, 22, 6],
+							"uv": [0, 24]
+						},
+						{
+							"origin": [-14.5, 4, -3.5],
+							"size": [6, 5, 7],
+							"uv": [68, 24]
+						},
+						{
+							"origin": [-13, 26, -1.5],
+							"size": [3, 9, 3],
+							"uv": [104, 0],
+							"pivot": [-11.5, 27, 0],
+							"rotation": [0, 0, -24]
+						}
+					]
+				},
+				{
+					"name": "left_arm",
+					"parent": "body",
+					"pivot": [11, 26, 0],
+					"mirror": true,
+					"cubes": [
+						{
+							"origin": [9, 6, -3],
+							"size": [5, 22, 6],
+							"uv": [0, 24]
+						},
+						{
+							"origin": [8.5, 4, -3.5],
+							"size": [6, 5, 7],
+							"uv": [68, 24]
+						},
+						{
+							"origin": [10, 26, -1.5],
+							"size": [3, 9, 3],
+							"uv": [104, 0],
+							"pivot": [11.5, 27, 0],
+							"rotation": [0, 0, 24]
+						}
+					]
+				},
+				{
+					"name": "right_leg",
+					"parent": "root",
+					"pivot": [-5, 14, 0],
+					"cubes": [
+						{
+							"origin": [-8, 0, -3],
+							"size": [6, 14, 6],
+							"uv": [24, 24]
+						}
+					]
+				},
+				{
+					"name": "left_leg",
+					"parent": "root",
+					"pivot": [5, 14, 0],
+					"mirror": true,
+					"cubes": [
+						{
+							"origin": [2, 0, -3],
+							"size": [6, 14, 6],
+							"uv": [24, 24]
+						}
+					]
+				}
+			]
+		}
+	]
+}

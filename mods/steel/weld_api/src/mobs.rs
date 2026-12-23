@@ -8,7 +8,7 @@
 //! - **Drops** are a loot table of their own, `<mod>:entities/<name>`; SteelMC would look in vanilla's namespace.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use glam::DVec3;
 use simdnbt::borrow::NbtCompound as BorrowedNbtCompoundView;
@@ -44,6 +44,7 @@ use crate::physics::MoveResult;
 use crate::world::World;
 
 use super::loot::Loot;
+use super::mob_model::Model;
 use super::sounds::did_you_mean;
 use super::{ClientEntry, Kind, LookAlike, Registered, Registrar};
 
@@ -67,6 +68,10 @@ const STEP_VOLUME: f32 = 0.15;
 #[derive(Debug)]
 pub struct MobDef {
     pub id: Identifier,
+    /// Its mod.
+    owner: &'static str,
+    /// How it looks (`geo/<name>.geo.json`); a plain box without one.
+    look: OnceLock<Model>,
     pub name: String,
     pub entity_type: EntityTypeRef,
     pub kind: MobKind,
@@ -188,6 +193,8 @@ impl<'r, 'a> MobBuilder<'r, 'a> {
         }
         reg.out.mobs.push(Arc::new(MobDef {
             name: shown,
+            owner: reg.owner,
+            look: OnceLock::new(),
             entity_type,
             kind: spec.kind,
             loot,
@@ -242,6 +249,34 @@ fn spawn_egg(reg: &mut Registrar<'_>, mob: EntityTypeRef, name: &str, sounds_lik
     });
 }
 
+/// Reads the mobs' models from the mods' files. What's wrong in one stops the start; what's missing is a warning.
+fn read_models(mobs: &[Arc<MobDef>], assets: &[(&str, &[u8])]) -> (Vec<(&'static str, String)>, Vec<String>) {
+    let (mut errors, mut warnings) = (Vec::new(), Vec::new());
+    let file = |path: &str| assets.iter().rev().find(|(p, _)| *p == path).map(|(_, bytes)| *bytes);
+    for m in mobs {
+        let path = format!("assets/{}/geo/{}.geo.json", m.id.namespace, m.id.path);
+        match file(&path).map(Model::read) {
+            None => warnings.push(format!("mob \"{}\" has no model ({path}, from Blockbench), so it's a plain box", m.id)),
+            Some(Ok(model)) => {
+                let _ = m.look.set(model);
+            }
+            Some(Err(wrong)) => errors.extend(wrong.into_iter().map(|e| (m.owner, format!("{path}: {e}")))),
+        }
+        let picture = format!("assets/{}/textures/entity/{}.png", m.id.namespace, m.id.path);
+        if file(&picture).is_none() {
+            warnings.push(format!("mob \"{}\" has no picture ({picture})", m.id));
+        }
+    }
+    for (path, _) in assets {
+        let Some((namespace, name)) = path.strip_prefix("assets/").and_then(|p| p.split_once("/geo/")) else { continue };
+        let name = name.strip_suffix(".geo.json").unwrap_or(name);
+        if !mobs.iter().any(|m| m.id.namespace == namespace && m.id.path == name) {
+            warnings.push(format!("{path}: `{namespace}` has no mob \"{name}\", so nobody has this model"));
+        }
+    }
+    (errors, warnings)
+}
+
 /// Once every mod registered: a player whose game doesn't know the mobs can't be let in, so that setting stops the start.
 pub(super) fn check_start(reg: &mut Registrar<'_>) {
     let Some(first) = reg.out.mobs.first().map(|m| m.id.clone()) else { return };
@@ -251,6 +286,14 @@ pub(super) fn check_start(reg: &mut Registrar<'_>) {
             "`require_companion = false` in config/weld/weld_api.toml can't go with mods' mobs (\"{first}\"): a game without Weld Client doesn't know them and \
              would be disconnected. Set it to true, or leave the mod out"
         ));
+    }
+    let (errors, warnings) = read_models(&reg.out.mobs, &super::bundle::assets(&reg.out));
+    for (owner, error) in errors {
+        reg.owner = owner;
+        reg.error(format_args!("{error}"));
+    }
+    for warning in warnings {
+        log::warn!("[Weld API] {warning}");
     }
     log::warn!("[Weld API] mobs of mods on this server: {}. A removed mod's mobs can't be taken out of a save yet, so back it up before removing one", reg.out.mobs.len());
 }
@@ -265,7 +308,7 @@ pub(crate) fn json(registered: &Registered) -> String {
         let size = &m.entity_type.dimensions;
         let vanilla = m.entity_type.default_attributes.iter().map(|(name, value)| json!({ "id": format!("minecraft:{name}"), "value": value }));
         let of_mods = m.of_mods.iter().map(|(id, value)| json!({ "id": id.to_string(), "value": value }));
-        json!({
+        let mut mob = json!({
             "id": m.id.to_string(),
             "kind": if m.monster() { "monster" } else { "creature" },
             "width": size.width,
@@ -273,7 +316,11 @@ pub(crate) fn json(registered: &Registered) -> String {
             "eyes": size.eye_height,
             "fire_immune": m.entity_type.fire_immune,
             "attributes": vanilla.chain(of_mods).collect::<Vec<_>>(),
-        })
+        });
+        if let Some(look) = m.look.get() {
+            mob["model"] = look.json();
+        }
+        mob
     });
     format!("  \"vanilla_entity_types\": {},\n  \"mobs\": {},\n", registered.vanilla_entity_types, serde_json::Value::Array(mobs.collect()))
 }
@@ -688,11 +735,20 @@ impl Monster for ModMobEntity {}
 
 impl PathfinderMob for ModMobEntity {}
 
-/// The mobs' names, in the bundle's language files; a mod's own text wins.
+/// The mobs' names, in the bundle's language files (a mod's own text wins), and how an egg with a picture of its own is drawn.
 pub(crate) fn add_files(registered: &Registered, files: &mut BTreeMap<String, Vec<u8>>) {
     for m in &registered.mobs {
         let key = format!("entity.{}.{}", m.id.namespace, m.id.path.replace('/', "."));
         super::sounds::add_texts(files, &m.id.namespace, [(key, m.name.clone())]);
+        let (mod_id, egg) = (&m.id.namespace, format!("{}_spawn_egg", m.id.path));
+        if !files.contains_key(&format!("assets/{mod_id}/textures/item/{egg}.png")) {
+            continue;
+        }
+        let model = format!("{mod_id}:item/{egg}");
+        let flat = serde_json::json!({ "parent": "minecraft:item/generated", "textures": { "layer0": model } });
+        let item = serde_json::json!({ "model": { "type": "minecraft:model", "model": model } });
+        files.entry(format!("assets/{mod_id}/models/item/{egg}.json")).or_insert_with(|| flat.to_string().into_bytes());
+        files.entry(format!("assets/{mod_id}/items/{egg}.json")).or_insert_with(|| item.to_string().into_bytes());
     }
 }
 
@@ -770,8 +826,12 @@ pub(crate) mod tests {
         let list: serde_json::Value = serde_json::from_str(&crate::mods::weld_api::bundle::content_json(r, &BTreeMap::new())).unwrap();
         assert_eq!(list["bundle_format"], 17);
         let own = b"{ \"entity.weld_api.cow\": \"Moo\" }".to_vec();
-        let mut files = BTreeMap::from([("assets/weld_api/lang/en_us.json".to_owned(), own)]);
+        let picture = "assets/weld_api/textures/item/test_golem_spawn_egg.png".to_owned();
+        let mut files = BTreeMap::from([("assets/weld_api/lang/en_us.json".to_owned(), own), (picture, Vec::new())]);
         add_files(r, &mut files);
+        let drawn: serde_json::Value = serde_json::from_slice(&files["assets/weld_api/items/test_golem_spawn_egg.json"]).unwrap();
+        assert_eq!(drawn["model"]["model"], "weld_api:item/test_golem_spawn_egg");
+        assert!(files.contains_key("assets/weld_api/models/item/test_golem_spawn_egg.json"));
         let texts: serde_json::Value = serde_json::from_slice(&files["assets/weld_api/lang/en_us.json"]).unwrap();
         assert_eq!((&texts["entity.weld_api.cow"], &texts["entity.weld_api.test_golem"]), (&"Moo".into(), &"Test Golem".into()));
         let first = list["vanilla_entity_types"].as_u64().unwrap() as usize;
@@ -784,6 +844,28 @@ pub(crate) mod tests {
         assert!(golem["attributes"].as_array().unwrap().contains(&serde_json::json!({ "id": "minecraft:max_health", "value": 60.0 })));
         let entry = list["entries"].as_array().unwrap().iter().find(|e| e["id"] == "weld_api:test_golem_spawn_egg").unwrap();
         assert_eq!((&entry["kind"], &entry["mob"]), (&"spawn_egg".into(), &"weld_api:test_golem".into()));
+    }
+
+    #[test]
+    fn models_come_from_the_mods_files() {
+        init_globals();
+        let r = crate::mods::weld_api::registered().unwrap();
+        let find = |name: &str| r.mobs.iter().find(|m| &*m.id.path == name).unwrap();
+        // Example Gems' own, woven in: read at start.
+        let golem = find("ruby_golem").look.get().expect("it has a model");
+        assert!(golem.parts.iter().any(|p| p.name == "head"));
+        assert!(find("test_golem").look.get().is_none());
+
+        let mobs = [Arc::clone(find("test_golem")), Arc::clone(find("cow"))];
+        let files: [(&str, &[u8]); 3] =
+            [("assets/weld_api/geo/cow.geo.json", b"{}"), ("assets/weld_api/geo/cwo.geo.json", b"{}"), ("assets/weld_api/textures/entity/cow.png", b"")];
+        let (errors, warnings) = read_models(&mobs, &files);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].1.starts_with("assets/weld_api/geo/cow.geo.json: "));
+        for part in ["\"weld_api:test_golem\" has no model", "\"weld_api:test_golem\" has no picture", "has no mob \"cwo\""] {
+            assert!(warnings.iter().any(|w| w.contains(part)), "{part}: {warnings:?}");
+        }
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
     }
 
     /// Its own table by its own namespace, and nothing of vanilla's cow for a mod's `cow`.
