@@ -1471,3 +1471,30 @@ target = "PlayerAdvancement::is_first_packet"
 file = "steel-core/src/player/advancement/mod.rs"
 visibility = "crate"
 target = "PlayerAdvancement::progress_changed"
+
+# What players eat, craft and smelt (step9h.md, 9h-5).
+[[inject]]
+file = "steel-core/src/behavior/item.rs"
+target = "finish_consuming_stack"
+at = "before"
+call = "emit_consume_particles_and_sounds"
+count = 1
+fn_args = true
+hook = "item_consumed"
+
+[[inject]]
+file = "steel-core/src/inventory/slots/crafting_slots.rs"
+target = "<CraftingHandler as ResultHandler>::on_result_taken"
+at = "head"
+hook = "result_taken"
+
+[[inject]]
+file = "steel-core/src/inventory/slots/furnace_slots.rs"
+target = "<FurnaceResultSlot as Slot>::on_take"
+at = "head"
+hook = "furnace_taken"
+
+[[widen]]
+file = "steel-core/src/block_entity/entities/abstract_furnace.rs"
+visibility = "crate"
+target = "FurnaceContainer::recipes_used"

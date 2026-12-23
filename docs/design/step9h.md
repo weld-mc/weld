@@ -191,7 +191,7 @@ Weld Client**; the icon can be a mod's item, as items are known there already.
 | `minecraft:location` | dimension, biome, structure | the player's tick, once a second | 9h-4 |
 | `minecraft:inventory_changed` | `items` | a new hook where the menu notices changed slots | 9h-4, as nearly every mod uses it |
 | `minecraft:consume_item` | `item` | a new hook (`behavior/item.rs:621`) | 9h-5 |
-| `minecraft:recipe_crafted` | `recipe_id` | new hooks (`crafting_slots.rs:89`, `furnace_slots.rs:168`) | 9h-5 |
+| `minecraft:recipe_crafted` | `recipes`, `ingredients` | new hooks (`crafting_slots.rs:89`, `furnace_slots.rs:168`) | 9h-5 |
 | `minecraft:changed_dimension` | `from`, `to` | a new hook | 9h-5 |
 | `minecraft:slept_in_bed` | dimension, biome | a new hook (`sleep.rs:235`) | 9h-5 |
 
@@ -277,7 +277,7 @@ Measured with SteelMC's chunk generation test (`chunk_stage_hashes.rs`), on a qu
 2. ✅ **9h-2 Loot tables of every kind**: reading, `emit_raw`, `change_loot`, `roll_loot`. Before structures, as their chests need it.
 3. ✅ **9h-3 Structures**: files, `building`, `add_to_pool`, the check at start. Example Gems: a small ruby shrine with a chest.
 4. ✅ **9h-4 Advancements**: the file, the first triggers, `award`. Example Gems: "First ruby", "Shrine finder".
-5. ⏭️ **9h-5 The other triggers.**
+5. ✅ **9h-5 The other triggers.**
 
 Each: both forms, tests, Example Gems, docs, commit.
 
@@ -342,6 +342,15 @@ Each: both forms, tests, Example Gems, docs, commit.
 - Measured with 20 `inventory_changed` advancements: 0.97 µs for a changed slot (budget 2), and 0.6 µs a tick for a player when
   nothing changed, which is the comparing.
 - SteelMC's build leaves an icon's components out (vanilla's decorated pot shows without its sherds). A mod's icon keeps them.
+
+### As built: 9h-5
+
+- Three hooks instead of five: eating and drinking, a result taken from a crafting grid, one taken from a furnace. **Sleeping and a change of
+  dimension are seen in the player's tick**, by comparing with the last one. A respawn after a death isn't a journey, as in vanilla.
+- 26.3's field is `recipes` (one name or a list), not `recipe_id`; a name that isn't there is an error at start. `ingredients` each
+  need an item of their own, as in vanilla. A furnace counts for whoever empties it by hand.
+- Moving into another group of worlds isn't counted: the player's advancements there are others.
+- Of vanilla's 2,160 conditions with these ten triggers, 2,157 can be read; the same three as in 9h-4 can't.
 
 ### Changes to other documents when built
 

@@ -30,7 +30,8 @@ Design: `docs/design/step9h.md`. Nothing new in Weld Client.
 - What a removed mod had planned in chunks that aren't finished is left out, where SteelMC would stop.
 - **Advancements** in vanilla's format: `data/<mod>/advancement/first_ruby.json`, shown in the game's own screen, with
   rewards. Earned by `inventory_changed`, `location` (a biome, dimension or structure), `placed_block`,
-  `player_killed_entity`, `entity_killed_player` and `tick`; `impossible` for the ones only code gives.
+  `player_killed_entity`, `entity_killed_player`, `consume_item`, `recipe_crafted`, `changed_dimension`, `slept_in_bed`
+  and `tick`; `impossible` for the ones only code gives.
 - `player.award("example_gems:ruby_miner")`, `.award_part(..)`, `.revoke(..)`, `.has_advancement(..)`, and `reg.on_advancement(|ev| ..)`
   when a player completes one. A removed mod's progress is kept for when it returns.
 - The weaver: `[[insert]]` can copy a file of the server's (`copy`, `rename`), and a hook's target can be a `static` set up by
@@ -38,7 +39,7 @@ Design: `docs/design/step9h.md`. Nothing new in Weld Client.
 - WebAssembly mods: WIT `weld:api@0.1.19`; `weld-mod` gains the same calls.
 - Example Gems: **ruby ore generates**, about six small veins in each chunk; rubies in village weaponsmiths' chests and now and
   then on a blaze; `/gems treasure`; a **ruby shrine** in forests and a **gem stall** in plains villages;
-  the advancements "First Ruby", "Shrine Finder" and "Ruby Miner".
+  the advancements "First Ruby", "Shrine Finder", "Ruby Miner", "Sweet Tooth" and "Sharper Than Iron".
 
 ## Next (branch `holiday`): Phase 2 step 9g, sounds, particles, effects and more
 

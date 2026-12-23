@@ -38,9 +38,10 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.14.jar` (branch `holiday` t
 | 31 | 9h-2 | `/summon minecraft:blaze` and kill some, best with a Looting sword (SteelMC has no zombies yet); open a new village weaponsmith's chest | A ruby from about one blaze in twenty (one in five with Looting 3); one to three rubies in every second chest, with vanilla's own loot |
 | 32 | 9h-3 | `/locate structure example_gems:ruby_shrine`, go there (on the test world it's at -1088 -1024) | A stone brick floor level with the ground, four pillars with lanterns, a ruby block on a pedestal, and a chest with rubies and other loot |
 | 33 | 9h-3 | `/locate structure minecraft:village_plains`, look round a few new villages | More than half of them have an open stall with a red roof, a ruby polisher that works, a ruby block and a barrel with loot, its step at the street |
-| 34 | 9h-4 | Pick up or take a ruby, then open the advancements (L) | The message "First Ruby" at the top right and in chat, a line about the off hand from the mod, and a new tab with three advancements |
+| 34 | 9h-4 | Pick up or take a ruby, then open the advancements (L) | The message "First Ruby" at the top right and in chat, a line about the off hand from the mod, and a new tab with the mod's advancements |
 | 35 | 9h-4 | Go into the ruby shrine of row 32 (inside, between the pillars) and wait a second | "Shrine Finder", 30 experience and three ruby candies |
 | 36 | 9h-4 | Mine ten ruby ore (placed ones count too) | "Ruby Miner" at the tenth. If you had ten already, at the next one |
+| 37 | 9h-5 | Eat a ruby candy; craft a ruby pickaxe (also with shift) | "Sweet Tooth"; "Sharper Than Iron" |
 
 ## Decided by Claude meanwhile (easy to change)
 

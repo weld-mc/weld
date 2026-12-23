@@ -6,5 +6,9 @@
   "advancements.example_gems.shrine_finder.title": "Shrine Finder",
   "advancements.example_gems.shrine_finder.description": "Step into a ruby shrine",
   "advancements.example_gems.ruby_miner.title": "Ruby Miner",
-  "advancements.example_gems.ruby_miner.description": "Mine ten ruby ore"
+  "advancements.example_gems.ruby_miner.description": "Mine ten ruby ore",
+  "advancements.example_gems.sweet_tooth.title": "Sweet Tooth",
+  "advancements.example_gems.sweet_tooth.description": "Eat a ruby candy",
+  "advancements.example_gems.sharper_than_iron.title": "Sharper Than Iron",
+  "advancements.example_gems.sharper_than_iron.description": "Craft a ruby pickaxe"
 }

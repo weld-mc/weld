@@ -45,6 +45,13 @@ pub(crate) enum On {
     Placed(Option<Check>),
     Killed { entity: Option<Check>, blow: Option<Check> },
     KilledBy { entity: Option<Check>, blow: Option<Check> },
+    /// Eaten or drunk up.
+    Consumed(Option<ItemCheck>),
+    /// Taken from a crafting grid or a furnace.
+    Crafted { recipes: Vec<Identifier>, ingredients: Vec<ItemCheck> },
+    /// Into another dimension.
+    Went { from: Option<Identifier>, to: Option<Identifier> },
+    Slept,
 }
 
 /// How many of the player's slots are taken, full and free.
@@ -74,18 +81,27 @@ fn trigger(r: &mut Reader<'_>, name: &str, conditions: Option<&Value>, at: &str,
         "tick" => Some(On::Tick),
         "location" => Some(On::Location),
         "inventory_changed" => {
-            let list = match c.get("items") {
-                None => &[][..],
-                Some(v) => v.as_array().ok_or_else(|| format!("{}: must be a list", c.at("items")))?,
-            };
-            let at = c.at("items");
-            let items = list.iter().enumerate().map(|(i, v)| r.item_check(v, &format!("{at}[{i}]"))).collect::<Result<_, _>>()?;
+            let items = item_checks(r, &mut c, "items")?;
             let slots = c.get("slots").map(|v| slots(v, &c.at("slots"))).transpose()?.unwrap_or_default();
             Some(On::Inventory { items, slots })
         }
         "placed_block" => Some(On::Placed(check(r, &mut c, "location", Look::Block)?)),
         "player_killed_entity" => Some(On::Killed { entity: check(r, &mut c, "entity", Look::Entity)?, blow: blow(r, &mut c)? }),
         "entity_killed_player" => Some(On::KilledBy { entity: check(r, &mut c, "entity", Look::Entity)?, blow: blow(r, &mut c)? }),
+        "consume_item" => {
+            let at = c.at("item");
+            Some(On::Consumed(c.get("item").map(|v| r.item_check(v, &at)).transpose()?))
+        }
+        "recipe_crafted" => {
+            let recipes = recipes(r, c.need("recipes")?, &c.at("recipes"))?;
+            Some(On::Crafted { recipes, ingredients: item_checks(r, &mut c, "ingredients")? })
+        }
+        "changed_dimension" => {
+            let mut world = |key: &'static str| c.text(key)?.map(|t| id(t, &c.at(key))).transpose();
+            let (from, to) = (world("from")?, world("to")?);
+            Some(On::Went { from, to })
+        }
+        "slept_in_bed" => Some(On::Slept),
         _ => return Err(format!("{trigger_at}: SteelMC doesn't have \"{name}\" yet; {INSTEAD}")),
     };
     let player = if on.is_some() { check(r, &mut c, "player", Look::Entity)? } else { None };
@@ -93,6 +109,27 @@ fn trigger(r: &mut Reader<'_>, name: &str, conditions: Option<&Value>, at: &str,
         return Err(format!("{}: Weld doesn't read this condition; {INSTEAD}", c.at(k)));
     }
     Ok(on.map(|on| (player, on)))
+}
+
+fn item_checks(r: &Reader<'_>, c: &mut Obj<'_>, key: &'static str) -> Result<Vec<ItemCheck>, String> {
+    let at = c.at(key);
+    let Some(v) = c.get(key) else { return Ok(Vec::new()) };
+    let list = v.as_array().ok_or_else(|| format!("{at}: must be a list"))?;
+    list.iter().enumerate().map(|(i, v)| r.item_check(v, &format!("{at}[{i}]"))).collect()
+}
+
+/// One recipe's name, or a list of them.
+fn recipes(r: &Reader<'_>, v: &Value, at: &str) -> Result<Vec<Identifier>, String> {
+    let names = v.as_array().map_or_else(|| std::slice::from_ref(v), Vec::as_slice);
+    let mut read = Vec::with_capacity(names.len());
+    for name in names {
+        let key = id(name.as_str().ok_or_else(|| format!("{at}: must be a recipe's name, or a list of them"))?, at)?;
+        if !r.registry.recipes.iter().any(|known| *known.key() == key) {
+            return Err(format!("{at}: there's no recipe \"{key}\"{}", did_you_mean(&key.to_string(), r.registry.recipes.iter().map(|known| known.key()))));
+        }
+        read.push(key);
+    }
+    Ok(read)
 }
 
 fn check(r: &mut Reader<'_>, c: &mut Obj<'_>, key: &'static str, look: Look) -> Result<Option<Check>, String> {

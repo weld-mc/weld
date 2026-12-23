@@ -24,7 +24,11 @@ use uuid::Uuid;
 
 use crate::entity::damage::DamageSource;
 use crate::entity::{Entity, LivingEntity, SharedEntity, entity_loot_ref, get_kill_credit, loot_equipment};
-use crate::inventory::container::Container as _;
+use crate::block_entity::entities::FurnaceContainer;
+use crate::inventory::container::{Container as _, CraftingContainer};
+use crate::inventory::lock::ContainerLockGuard;
+use crate::inventory::recipe_manager::find_recipe;
+use crate::inventory::slots::{CraftingHandler, FurnaceResultSlot, Slot as _};
 use crate::loot::{DamageSourceInfo, LootContext};
 use crate::player::Player;
 use crate::player::advancement::progress::AdvancementProgress;
@@ -32,7 +36,7 @@ use crate::player::advancement::{PersistedAdvancements, PlayerAdvancement};
 use crate::world::World as SteelWorld;
 
 use super::data::advancements::{Listener, On};
-use super::data::loot::Check;
+use super::data::loot::{Check, ItemCheck};
 use super::entities::{Ask, ask};
 use super::events::{Asked, after, events};
 use super::events_ii::{EntityView, PlayerEvent};
@@ -92,10 +96,12 @@ pub(crate) enum Job {
     Placed { pos: BlockPos, state: BlockStateId, tool: ItemStack },
     Killed { who: SharedEntity, source: DamageSource },
     KilledBy { who: SharedEntity, source: DamageSource },
+    Consumed(ItemStack),
+    Crafted { recipe: Identifier, items: Vec<ItemStack> },
 }
 
 /// The listeners by what they wait for, by number.
-const KINDS: usize = 6;
+const KINDS: usize = 10;
 
 impl On {
     const fn kind(&self) -> usize {
@@ -106,6 +112,10 @@ impl On {
             Self::Placed(_) => 3,
             Self::Killed { .. } => 4,
             Self::KilledBy { .. } => 5,
+            Self::Consumed(_) => 6,
+            Self::Crafted { .. } => 7,
+            Self::Went { .. } => 8,
+            Self::Slept => 9,
         }
     }
 }
@@ -122,6 +132,8 @@ struct State {
     /// The inventory when last looked at.
     items: Vec<ItemStack>,
     ticks: u32,
+    /// The dimension they were in alive at the last tick, and its group of worlds.
+    was_in: Option<(Identifier, String)>,
 }
 
 static STATES: Mutex<Option<HashMap<Uuid, State>>> = Mutex::new(None);
@@ -272,6 +284,12 @@ fn same(a: &ItemStack, b: &ItemStack) -> bool {
     }
 }
 
+/// Whether each of `wanted` finds an item of its own among `items`.
+fn all_there(wanted: &[ItemCheck], items: &[ItemStack]) -> bool {
+    let mut left: Vec<&ItemStack> = items.iter().filter(|s| !s.is_empty()).collect();
+    wanted.iter().all(|w| left.iter().position(|s| w.fits(s)).map(|n| left.swap_remove(n)).is_some())
+}
+
 /// Compares the inventory with `before`, which becomes it, and adds the conditions a change met. The slots are compared one
 /// by one: SteelMC notes only what the player's game doesn't know yet, and it knows what they moved themselves.
 fn look_in_inventory(listeners: &[Listener], open: &[usize], player: &Player, before: &mut Vec<ItemStack>, met: &mut Vec<usize>) {
@@ -297,17 +315,31 @@ fn look_in_inventory(listeners: &[Listener], open: &[usize], player: &Player, be
 pub(crate) fn tick(player: &Player) {
     let id = player.gameprofile.id();
     let alive = !player.is_dead_or_dying();
-    let (jobs, open, items, second) = {
+    let world = player.get_world();
+    let (jobs, open, items, second, came_from) = {
         let mut states = lock(&STATES);
         let Some(s) = states.as_mut().and_then(|s| s.get_mut(&id)) else { return };
         s.ticks = s.ticks.wrapping_add(1);
+        // A respawn isn't a journey.
+        let before = std::mem::take(&mut s.was_in);
+        if alive {
+            s.was_in = Some(match before.clone() {
+                Some(same) if same.0 == world.key => same,
+                _ => (world.key.clone(), world.domain().to_owned()),
+            });
+        }
+        let came_from = before.filter(|(key, _)| alive && *key != world.key);
+        if came_from.as_ref().is_some_and(|(_, domain)| domain != world.domain()) {
+            // Another group of worlds has advancements of its own: what they have there is copied when it's sent.
+            (s.ready, s.done, s.open, s.items) = (false, HashSet::new(), Arc::default(), Vec::new());
+        }
+        let came_from = came_from.map(|(key, _)| key).filter(|_| !s.open[8].is_empty());
         let looks = alive && !s.open[2].is_empty();
-        if s.jobs.is_empty() && s.open[0].is_empty() && s.open[1].is_empty() && !looks {
+        if s.jobs.is_empty() && s.open[0].is_empty() && s.open[1].is_empty() && s.open[9].is_empty() && came_from.is_none() && !looks {
             return;
         }
-        (std::mem::take(&mut s.jobs), Arc::clone(&s.open), looks.then(|| std::mem::take(&mut s.items)), s.ticks % 20 == 0)
+        (std::mem::take(&mut s.jobs), Arc::clone(&s.open), looks.then(|| std::mem::take(&mut s.items)), s.ticks % 20 == 0, came_from)
     };
-    let world = player.get_world();
     let listeners = watched();
     let mut met: Vec<usize> = Vec::new();
     if alive {
@@ -318,6 +350,14 @@ pub(crate) fn tick(player: &Player) {
         if let Some(mut items) = items {
             look_in_inventory(listeners, &open[2], player, &mut items, &mut met);
             with_state(id, |s| s.items = items);
+        }
+        if let Some(came_from) = came_from {
+            met.extend(open[8].iter().copied().filter(|&n| {
+                matches!(&listeners[n].on, On::Went { from, to } if from.as_ref().is_none_or(|f| *f == came_from) && to.as_ref().is_none_or(|t| *t == world.key))
+            }));
+        }
+        if !open[9].is_empty() && player.is_sleeping() {
+            met.extend(&open[9]);
         }
         let scene = Scene { player, world: &world, placed: None, source: None };
         met.retain(|&n| scene.meets(listeners[n].player.as_ref(), player));
@@ -340,6 +380,14 @@ pub(crate) fn tick(player: &Player) {
                     matches!(&l.on, On::Placed(at) if scene.meets(at.as_ref(), player)) && scene.meets(l.player.as_ref(), player)
                 }));
             }
+            Job::Consumed(stack) => met.extend(open[6].iter().copied().filter(|&n| {
+                let l = &listeners[n];
+                matches!(&l.on, On::Consumed(item) if item.as_ref().is_none_or(|i| i.fits(&stack))) && scene.meets(l.player.as_ref(), player)
+            })),
+            Job::Crafted { recipe, items } => met.extend(open[7].iter().copied().filter(|&n| {
+                let l = &listeners[n];
+                matches!(&l.on, On::Crafted { recipes, ingredients } if recipes.contains(&recipe) && all_there(ingredients, &items)) && scene.meets(l.player.as_ref(), player)
+            })),
             Job::Killed { ref who, ref source } | Job::KilledBy { ref who, ref source } => {
                 let kind = if matches!(job, Job::Killed { .. }) { 4 } else { 5 };
                 let scene = Scene { source: Some(source), ..scene };
@@ -446,6 +494,42 @@ pub(crate) fn died(victim: &dyn LivingEntity, source: &DamageSource) {
 }
 
 // ---- Where SteelMC calls in (mod.toml) ----
+
+/// `before` the `emit_consume_particles_and_sounds` call in `finish_consuming_stack`: eaten or drunk up.
+pub(crate) fn item_consumed<R>(stack: &&ItemStack, _world: &&Arc<SteelWorld>, user: &&dyn LivingEntity) -> Option<R> {
+    if let Some(player) = user.as_player()
+        && waits(player.gameprofile.id(), 6)
+    {
+        push(player.gameprofile.id(), Job::Consumed((*stack).clone()));
+    }
+    None
+}
+
+/// `head` on `CraftingHandler::on_result_taken`: a result is taken, once for each with shift, and the grid is still full.
+pub(crate) fn result_taken<S>(handler: &CraftingHandler, guard: &mut &mut ContainerLockGuard, player: &mut &Player) -> Option<S> {
+    let id = player.gameprofile.id();
+    if waits(id, 7)
+        && let Some(grid) = guard.get_typed::<CraftingContainer>(handler.crafting_id())
+        && let Some(recipe) = find_recipe(grid)
+    {
+        push(id, Job::Crafted { recipe: recipe.key().clone(), items: grid.items().to_vec() });
+    }
+    None
+}
+
+/// `head` on `FurnaceResultSlot::on_take`: what the furnace made since somebody last took it.
+pub(crate) fn furnace_taken<S>(slot: &FurnaceResultSlot, guard: &mut &mut ContainerLockGuard, _stack: &mut &ItemStack, player: &mut &Player) -> Option<S> {
+    let id = player.gameprofile.id();
+    if waits(id, 7)
+        && let Some((container, _)) = slot.storage().physical_backing()
+        && let Some(furnace) = guard.get_typed::<FurnaceContainer>(container.container_id())
+    {
+        for recipe in furnace.recipes_used.keys() {
+            push(id, Job::Crafted { recipe: recipe.clone(), items: furnace.items().to_vec() });
+        }
+    }
+    None
+}
 
 /// `head` on `PlayerAdvancement::flush_dirty`, which a living player's tick runs: copies what changed, by a command too.
 pub(crate) fn advancements_flushed(advancements: &mut PlayerAdvancement, player: &mut &Player, _show: &mut bool) -> Option<()> {

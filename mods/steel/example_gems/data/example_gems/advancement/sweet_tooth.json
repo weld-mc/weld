@@ -1,0 +1,24 @@
+{
+  "parent": "example_gems:first_ruby",
+  "display": {
+    "title": {
+      "translate": "advancements.example_gems.sweet_tooth.title"
+    },
+    "description": {
+      "translate": "advancements.example_gems.sweet_tooth.description"
+    },
+    "icon": {
+      "id": "example_gems:ruby_candy"
+    }
+  },
+  "criteria": {
+    "ate_candy": {
+      "trigger": "minecraft:consume_item",
+      "conditions": {
+        "item": {
+          "items": "example_gems:ruby_candy"
+        }
+      }
+    }
+  }
+}

@@ -17,7 +17,7 @@ use super::*;
 use crate::entity::entities::PigEntity;
 use crate::entity::next_entity_id;
 use crate::player::player_data_storage::PlayerDataStorage;
-use crate::test_support::insert_ready_full_chunk;
+use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
 
 thread_local! {
     /// A test's own conditions, on its thread.
@@ -64,6 +64,12 @@ fn player(name: &'static str, n: u128) -> (Test, Arc<Player>) {
     let player = on.join(n, "Advancer");
     player.try_set_position(DVec3::new(8.5, 65.0, 8.5)).unwrap();
     (on, player)
+}
+
+/// An advancement's first condition.
+fn first(name: &str) -> String {
+    let tree = REGISTRY.advancements.snapshot();
+    tree.value_by_idx(tree.get_idx_by_key(&id(name)).unwrap()).criteria_ids().into_iter().next().unwrap().to_owned()
 }
 
 /// A tick, as SteelMC runs it: the jobs, then what changed is sent.
@@ -185,10 +191,6 @@ fn places_ticks_blocks_and_deaths_are_watched() {
     let biome = world.biome_at(BlockPos::new(8, 65, 8)).unwrap().key.to_string();
     let here = world.key.to_string();
     let names = ["minecraft:story/root", "minecraft:story/mine_stone", "minecraft:story/smelt_iron", "minecraft:story/mine_diamond", "minecraft:nether/root", "minecraft:adventure/root", "minecraft:end/root", "minecraft:husbandry/root"];
-    let first = |name: &str| {
-        let tree = REGISTRY.advancements.snapshot();
-        tree.value_by_idx(tree.get_idx_by_key(&id(name)).unwrap()).criteria_ids().into_iter().next().unwrap().to_owned()
-    };
     let parts: Vec<String> = names.iter().map(|n| first(n)).collect();
     let conditions = [
         json!({"trigger": "minecraft:tick"}),
@@ -243,6 +245,118 @@ fn places_ticks_blocks_and_deaths_are_watched() {
     assert!(player.is_dead_or_dying());
     tick(&player);
     assert!(done(&player, names[6]) && !done(&player, names[7]), "also while they lie there");
+    leave(&player);
+}
+
+/// Eating, crafting, smelting and sleeping (9h-5), each through SteelMC's own code for it.
+#[test]
+fn what_players_eat_make_and_sleep_in_is_watched() {
+    use steel_utils::locks::IntoShared as _;
+
+    use crate::block_entity::BlockEntity as _;
+    use crate::block_entity::entities::FurnaceBlockEntity;
+    use crate::inventory::container::ResultContainer;
+    use crate::inventory::lock::ContainerRef;
+    use crate::inventory::slots::ResultHandler as _;
+    let (on, player) = player("advancement_make", 9408);
+    let world = &on.fixture.world;
+    let recipe = |recipes: Value, ingredients: Value| json!({"trigger": "minecraft:recipe_crafted", "conditions": {"recipes": recipes, "ingredients": ingredients}});
+    let planks = json!({"items": "#minecraft:planks"});
+    let names = ["minecraft:story/root", "minecraft:story/mine_stone", "minecraft:story/smelt_iron", "minecraft:nether/root", "minecraft:adventure/root", "minecraft:end/root", "minecraft:husbandry/root", "minecraft:story/mine_diamond"];
+    let parts: Vec<String> = names.iter().map(|n| first(n)).collect();
+    let conditions = [
+        json!({"trigger": "minecraft:consume_item", "conditions": {"item": {"items": "minecraft:apple"}}}),
+        json!({"trigger": "minecraft:consume_item"}),
+        recipe(json!("minecraft:stick"), json!([planks, planks])),
+        recipe(json!("minecraft:stick"), json!([planks, planks, planks])),
+        recipe(json!(["minecraft:iron_ingot_from_smelting_iron_ore", "minecraft:crafting_table"]), json!([])),
+        json!({"trigger": "minecraft:slept_in_bed"}),
+        json!({"trigger": "minecraft:slept_in_bed", "conditions": {"player": {"type": "minecraft:entity_properties", "entity": "this", "predicate": {"minecraft:location": {"dimension": "minecraft:the_moon"}}}}}),
+        json!({"trigger": "minecraft:changed_dimension"}),
+    ];
+    watch(&names.iter().zip(&parts).zip(&conditions).map(|((n, p), c)| (*n, p.as_str(), c.clone())).collect::<Vec<_>>());
+    ticks(&player, 2);
+    let have = || names.iter().map(|n| done(&player, n)).collect::<Vec<_>>();
+    assert_eq!(have(), [false; 8], "arriving isn't a change of dimension");
+
+    use crate::behavior::ItemBehavior as _;
+    let eater = Arc::clone(&player) as SharedEntity;
+    let eat = |item| {
+        crate::behavior::DefaultItemBehavior.finish_using(&mut ItemStack::new(item), world, crate::entity::LivingEntityRef::new(&eater).unwrap());
+        ticks(&player, 1);
+    };
+    eat(&vanilla_items::BREAD);
+    assert_eq!(have()[..2], [false, true]);
+    eat(&vanilla_items::APPLE);
+    assert!(have()[0]);
+
+    let (grid, result) = (CraftingContainer::new(2, 2).into_shared(), ResultContainer::new().into_shared());
+    let handler = CraftingHandler::new(Arc::clone(&grid), Arc::clone(&result), 2);
+    grid.lock().set_item(0, ItemStack::with_count(&vanilla_items::OAK_PLANKS, 2));
+    grid.lock().set_item(2, ItemStack::with_count(&vanilla_items::BIRCH_PLANKS, 2));
+    {
+        let mut guard = ContainerLockGuard::lock_all(&[ContainerRef::from(Arc::clone(&grid)), ContainerRef::from(Arc::clone(&result))]).unwrap();
+        handler.update_result(&mut guard);
+        handler.on_result_taken(&mut guard, &player);
+    }
+    ticks(&player, 1);
+    assert_eq!(have()[2..5], [true, false, false], "two planks aren't three");
+
+    let furnace = FurnaceBlockEntity::new(Arc::downgrade(world), BlockPos::new(3, 65, 3), vanilla_blocks::FURNACE.default_state());
+    let container = furnace.container_ref().unwrap();
+    let slot = FurnaceResultSlot::new(container.clone(), 2);
+    let take = || {
+        let mut guard = ContainerLockGuard::lock_all(std::slice::from_ref(&container)).unwrap();
+        slot.on_take(&mut guard, &ItemStack::new(&vanilla_items::IRON_INGOT), &player);
+        drop(guard);
+        ticks(&player, 1);
+    };
+    take();
+    assert!(!have()[4], "it has made nothing");
+    ContainerLockGuard::lock_all(std::slice::from_ref(&container)).unwrap().get_typed_mut::<FurnaceContainer>(container.container_id()).unwrap().recipes_used.insert(id("minecraft:iron_ingot_from_smelting_iron_ore"), 1);
+    take();
+    assert!(have()[4]);
+
+    world.set_block(BlockPos::new(8, 65, 8), vanilla_blocks::RED_BED.default_state(), steel_utils::types::UpdateFlags::UPDATE_ALL);
+    player.start_sleeping(BlockPos::new(8, 65, 8)).unwrap();
+    ticks(&player, 1);
+    assert_eq!(have()[5..], [true, false, false]);
+    leave(&player);
+}
+
+/// Bug: a respawn in the overworld after a death in the Nether would count as a journey.
+#[test]
+fn a_change_of_dimension_is_a_journey_not_a_respawn() {
+    let (on, player) = player("advancement_journey", 9409);
+    let other = fresh_test_world("advancement_journey_other");
+    insert_ready_full_chunk(&other.world, ChunkPos::new(0, 0));
+    let (here, there) = (on.fixture.world.key.to_string(), other.world.key.to_string());
+    assert_ne!(here, there);
+    let go = |from: Option<&str>, to: Option<&str>| {
+        let mut c = serde_json::Map::new();
+        for (k, v) in [("from", from), ("to", to)] {
+            if let Some(v) = v {
+                c.insert(k.into(), v.into());
+            }
+        }
+        json!({"trigger": "minecraft:changed_dimension", "conditions": c})
+    };
+    watch(&[(ROOT, "crafting_table", go(None, Some(&there))), (STONE, "get_stone", go(Some(&there), Some(&here))), ("minecraft:story/smelt_iron", "iron", go(Some(&here), Some(&here)))]);
+    let was = |key: &str| {
+        with_state(player.gameprofile.id(), |s| s.was_in = Some((id(key), on.fixture.world.domain().to_owned())));
+    };
+    ticks(&player, 2);
+    assert!(!done(&player, STONE));
+    // They died there, and stand here now.
+    was(&there);
+    player.set_health(0.0);
+    tick(&player);
+    player.set_health(20.0);
+    ticks(&player, 2);
+    assert!(!done(&player, STONE));
+    was(&there);
+    ticks(&player, 1);
+    assert!(done(&player, STONE) && !done(&player, ROOT) && !done(&player, "minecraft:story/smelt_iron"));
     leave(&player);
 }
 
@@ -362,7 +476,7 @@ fn vanillas_files_read_as_steelmc_reads_them() {
     }
     assert_eq!(read_all, vanilla.len());
     // And the conditions Weld watches, by trigger.
-    let ours = ["tick", "location", "inventory_changed", "placed_block", "player_killed_entity", "entity_killed_player"];
+    let ours = ["tick", "location", "inventory_changed", "placed_block", "player_killed_entity", "entity_killed_player", "consume_item", "recipe_crafted", "changed_dimension", "slept_in_bed"];
     let mut one_by_one = Vec::new();
     for (key, json) in &vanilla {
         for (name, c) in json["criteria"].as_object().unwrap() {
@@ -399,6 +513,8 @@ fn mistakes_in_files_are_told_together() {
         ("gems/advancement/field", with(json!({"trigger": "minecraft:tick", "conditions": {"moon": 1}}))),
         ("gems/advancement/tool", with(json!({"trigger": "minecraft:location", "conditions": {"player": {"type": "minecraft:match_tool", "predicate": {}}}}))),
         ("gems/advancement/place", with(json!({"trigger": "minecraft:location", "conditions": {"player": {"type": "minecraft:entity_properties", "entity": "this", "predicate": {"minecraft:location": {"structures": "gems:nope"}}}}}))),
+        ("gems/advancement/recipe", with(json!({"trigger": "minecraft:recipe_crafted", "conditions": {"recipes": "minecraft:stik"}}))),
+        ("gems/advancement/recipe_id", with(json!({"trigger": "minecraft:recipe_crafted", "conditions": {"recipe_id": "minecraft:stick"}}))),
         ("gems/advancement/none", json!({"criteria": {}})),
         ("gems/advancement/wrong", json!({"criteria": {"a": ok}, "requirements": [["b"]]})),
         ("gems/advancement/left", json!({"criteria": {"a": ok, "b": ok}, "requirements": [["b"]]})),
@@ -417,6 +533,8 @@ fn mistakes_in_files_are_told_together() {
         ("field", "criteria.it.conditions.moon: Weld doesn't read"),
         ("tool", "there's no Tool to look at"),
         ("place", "structures: \"gems:nope\" is not a known structure"),
+        ("recipe", "criteria.it.conditions.recipes: there's no recipe \"minecraft:stik\""),
+        ("recipe_id", "recipes"),
         ("none", "at least one condition"),
         ("wrong", "\"b\" isn't one of the conditions"),
         ("left", "the condition \"a\" isn't in it"),

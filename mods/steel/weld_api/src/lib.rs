@@ -117,6 +117,7 @@ pub use loot_event::loot_generated;
 pub use menus::{forget_player, mark_with_client, menu_removed};
 pub use attributes::{attributes_loaded, effects_restored, for_entity, respawn_restored};
 pub use data::entries::packets;
+pub(crate) use advancements::{furnace_taken, item_consumed, result_taken};
 pub(crate) use advancements::{advancement_completed, advancements_flushed, advancements_loaded, advancements_saving};
 pub use effects::{effect_behaviors, effects_changed, effects_loaded, effects_tick, player_effects_restored, respawning};
 pub use features::{biome_allows, replaced_kind, replaced_placed};

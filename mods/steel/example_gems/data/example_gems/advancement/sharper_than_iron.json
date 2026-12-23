@@ -1,0 +1,22 @@
+{
+  "parent": "example_gems:first_ruby",
+  "display": {
+    "title": {
+      "translate": "advancements.example_gems.sharper_than_iron.title"
+    },
+    "description": {
+      "translate": "advancements.example_gems.sharper_than_iron.description"
+    },
+    "icon": {
+      "id": "example_gems:ruby_pickaxe"
+    }
+  },
+  "criteria": {
+    "made_pickaxe": {
+      "trigger": "minecraft:recipe_crafted",
+      "conditions": {
+        "recipes": "example_gems:ruby_pickaxe"
+      }
+    }
+  }
+}
