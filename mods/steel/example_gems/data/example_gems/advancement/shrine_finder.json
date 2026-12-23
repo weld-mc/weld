@@ -1,0 +1,37 @@
+{
+  "parent": "example_gems:first_ruby",
+  "display": {
+    "title": {
+      "translate": "advancements.example_gems.shrine_finder.title"
+    },
+    "description": {
+      "translate": "advancements.example_gems.shrine_finder.description"
+    },
+    "icon": {
+      "id": "minecraft:compass"
+    },
+    "frame": "goal"
+  },
+  "criteria": {
+    "in_shrine": {
+      "trigger": "minecraft:location",
+      "conditions": {
+        "player": {
+          "type": "minecraft:entity_properties",
+          "entity": "this",
+          "predicate": {
+            "minecraft:location": {
+              "structures": "example_gems:ruby_shrine"
+            }
+          }
+        }
+      }
+    }
+  },
+  "rewards": {
+    "experience": 30,
+    "loot": [
+      "example_gems:gifts/shrine_finder"
+    ]
+  }
+}

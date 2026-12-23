@@ -5,6 +5,7 @@
 //! Tags (`tags`, 9a-1), recipes (`recipes`, 9a-2) and block loot tables with their predicates (`loot`, 9a-3). Every mistake goes to the registrar's errors with
 //! the mod and the file named, so one start lists them all.
 
+pub mod advancements;
 pub mod conditions;
 pub(crate) mod components;
 pub(crate) mod decor;
@@ -48,7 +49,9 @@ pub(crate) enum Kind {
     Template { key: String },
     /// `data/<ns>/worldgen/<feature, placed_feature, processor_list, template_pool, structure, structure_set>/<path>.json`.
     World { folder: World, key: String },
-    /// `data/<ns>/predicate/<path>.json`: the predicate `<ns>:<path>`, which loot tables may name.
+    /// `data/<ns>/advancement/<path>.json`: the advancement `<ns>:<path>`.
+    Advancement { key: String },
+    /// `data/<ns>/predicate/<path>.json`: the predicate `<ns>:<path>`, which loot tables and advancements may name.
     Predicate { key: String },
 }
 
@@ -158,9 +161,10 @@ pub(crate) fn classify(path: &str) -> Result<Kind, String> {
             }
             Ok(Kind::Tag { folder, tag: format!("{ns}:{name}") })
         }
-        "recipe" | "loot_table" | "predicate" | "enchantment" | "damage_type" | "trim_material" | "trim_pattern" | "jukebox_song" | "banner_pattern" => {
+        "recipe" | "loot_table" | "advancement" | "predicate" | "enchantment" | "damage_type" | "trim_material" | "trim_pattern" | "jukebox_song" | "banner_pattern" => {
             let what = kind.replace('_', " ");
-            let Some(name) = inner.strip_suffix(".json") else { return Err(format!("a {what} file must be a .json file")) };
+            let a = if kind.starts_with(['a', 'e']) { "an" } else { "a" };
+            let Some(name) = inner.strip_suffix(".json") else { return Err(format!("{a} {what} file must be a .json file")) };
             if name.is_empty() || !name.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/')) {
                 return Err(format!("\"{name}\" is not a valid {what} name (a-z, 0-9, _, -, . and /)"));
             }
@@ -168,6 +172,7 @@ pub(crate) fn classify(path: &str) -> Result<Kind, String> {
             Ok(match kind {
                 "recipe" => Kind::Recipe { key },
                 "loot_table" => Kind::LootTable { key },
+                "advancement" => Kind::Advancement { key },
                 _ if let Some(of) = entries::of_folder(kind) => Kind::Entry { of, key },
                 _ => Kind::Predicate { key },
             })
@@ -198,7 +203,7 @@ pub(crate) fn classify(path: &str) -> Result<Kind, String> {
             }
             Ok(Kind::Template { key: format!("{ns}:{name}") })
         }
-        "recipes" | "loot_tables" | "structures" => Err(format!("`{kind}/` is the folder's old name; since 1.21 it's `{}/`", kind.trim_end_matches('s'))),
+        "recipes" | "loot_tables" | "structures" | "advancements" => Err(format!("`{kind}/` is the folder's old name; since 1.21 it's `{}/`", kind.trim_end_matches('s'))),
         _ => Err(format!("Weld doesn't read `{kind}` data files")),
     }
 }
@@ -235,11 +240,11 @@ mod tests {
         crate::bootstrap::init_globals();
         let mut registry = Registry::new_vanilla();
         let mut reg = Registrar::new(&mut registry);
-        let file = |lenient| DataFile { owner: "t", path: "data/t/advancement/a.json".into(), bytes: Cow::Borrowed(b"{}"), lenient };
+        let file = |lenient| DataFile { owner: "t", path: "data/t/dialog/a.json".into(), bytes: Cow::Borrowed(b"{}"), lenient };
         read_tags(&mut reg, &[file(true)]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         read_tags(&mut reg, &[file(false)]);
-        assert_eq!(reg.errors, ["mod `t`: data/t/advancement/a.json: Weld doesn't read `advancement` data files"]);
+        assert_eq!(reg.errors, ["mod `t`: data/t/dialog/a.json: Weld doesn't read `dialog` data files"]);
     }
 
     #[test]
@@ -251,6 +256,7 @@ mod tests {
         assert_eq!(classify("data/gems/recipe/tools/ruby_pick.json"), Ok(Kind::Recipe { key: "gems:tools/ruby_pick".into() }));
         assert_eq!(classify("data/gems/loot_table/blocks/ore.json"), Ok(Kind::LootTable { key: "gems:blocks/ore".into() }));
         assert_eq!(classify("data/gems/enchantment/a/b.json"), Ok(Kind::Entry { of: Of::Enchantment, key: "gems:a/b".into() }));
+        assert_eq!(classify("data/gems/advancement/a/b.json"), Ok(Kind::Advancement { key: "gems:a/b".into() }));
         assert_eq!(classify("data/gems/predicate/rare.json"), Ok(Kind::Predicate { key: "gems:rare".into() }));
         for (path, want) in [
             ("data/c/tags/game_event/x.json", "aren't supported"),
@@ -261,7 +267,8 @@ mod tests {
             ("data/gems/loot_table/A.json", "not a valid loot table name"),
             ("data/gems/recipe/A.json", "not a valid recipe name"),
             ("data/gems/recipes/a.json", "old name"),
-            ("data/gems/advancement/a.json", "doesn't read `advancement`"),
+            ("data/gems/dialog/a.json", "doesn't read `dialog`"),
+            ("data/gems/advancements/a.json", "old name"),
             ("data/pack.mcmeta", "under a namespace"),
         ] {
             let err = classify(path).expect_err(path);

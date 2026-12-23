@@ -1000,6 +1000,17 @@ pub(crate) enum FileOf {
     World,
     Server,
     Region,
+    /// SteelMC's own file of a player's advancements, a mod's among them.
+    Advancements,
+}
+
+/// Every player's advancements, in each domain.
+fn advancement_files(root: &Path) -> Vec<PathBuf> {
+    let folders = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()).collect::<Vec<_>>();
+    let mut found: Vec<PathBuf> = folders(root).iter().flat_map(|domain| folders(&domain.join("players").join("advancements"))).collect();
+    found.retain(|f| f.extension().is_some_and(|e| e == "json"));
+    found.sort();
+    found
 }
 
 /// Every Weld data file of a save: each domain's player side files, and in each world folder (a region folder's
@@ -1047,6 +1058,8 @@ fn owner_of(key: &str) -> &str {
 /// Each entry of a file: its key, its scope and its size.
 fn file_entries(bytes: &[u8], kind: FileOf) -> io::Result<Vec<(String, Scope, usize)>> {
     let scope = match kind {
+        // Not Weld's data: only `forget` goes through these.
+        FileOf::Advancements => return Ok(Vec::new()),
         FileOf::Player => Scope::Player,
         FileOf::World => Scope::World,
         FileOf::Server => Scope::Server,
@@ -1067,6 +1080,15 @@ fn file_entries(bytes: &[u8], kind: FileOf) -> io::Result<Vec<(String, Scope, us
 /// A file's bytes without the entries of `mods`: `None` when nothing goes, `Some(None)` when nothing is left.
 fn file_without(bytes: &[u8], kind: FileOf, mods: &std::collections::BTreeSet<String>) -> io::Result<Option<(usize, Option<Vec<u8>>)>> {
     let mut gone = 0;
+    if kind == FileOf::Advancements {
+        let mut all: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(bytes)?;
+        if let Some(entries) = all.get_mut("entries").and_then(serde_json::Value::as_object_mut) {
+            let before = entries.len();
+            entries.retain(|k, _| !mods.contains(owner_of(k)));
+            gone = before - entries.len();
+        }
+        return Ok(if gone == 0 { None } else { Some((gone, Some(serde_json::to_vec_pretty(&all)?))) });
+    }
     let mut keep = |entries: &mut Entries| {
         let before = entries.len();
         entries.retain(|k, _| !mods.contains(owner_of(k)));
@@ -1154,7 +1176,8 @@ pub(crate) struct Forgot {
 pub(crate) fn forget(root: &Path, worlds: &[PathBuf], mods: &std::collections::BTreeSet<String>) -> Result<Forgot, String> {
     let mut out = Forgot::default();
     let mut changes = Vec::new();
-    for (file, kind) in data_files(root, worlds) {
+    let advancements = advancement_files(root).into_iter().map(|f| (f, FileOf::Advancements));
+    for (file, kind) in data_files(root, worlds).into_iter().chain(advancements) {
         match std::fs::read(&file).and_then(|b| file_without(&b, kind, mods)) {
             Ok(Some((gone, bytes))) => {
                 out.entries += gone;

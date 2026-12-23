@@ -353,6 +353,10 @@ pub fn register(reg: &mut Registrar) {
     reg.on_block_broken(move |ev| {
         if ev.state().is("example_gems:ruby_ore") {
             mined.update(&ev.player_id(), |n| *n.get_or_insert(0) += 1);
+            // Step 9h-4: an advancement only code gives. It's given once, however often this asks.
+            if mined.get(&ev.player_id()).unwrap_or(0) >= 10 {
+                ev.player().award("example_gems:ruby_miner");
+            }
             everyone.update(&ev.world(), |n| *n.get_or_insert(0) += 1);
         }
     });
@@ -368,6 +372,13 @@ pub fn register(reg: &mut Registrar) {
         "minecraft:entities/blaze",
         Loot::current().chance_by_level("minecraft:looting", [0.05, 0.1, 0.15, 0.2], |l| l.item("example_gems:ruby")),
     );
+
+    // Step 9h-4: the advancements are files (`advancement/`). `first_ruby` and `shrine_finder` are earned by playing.
+    reg.on_advancement(|ev| {
+        if ev.name() == "example_gems:first_ruby" {
+            ev.tell_player("Keep a ruby in your off hand for softer landings.");
+        }
+    });
 
     // Step 9d's commands: `/gems` (or `/rubies`) tells your count and everyone's; `/gems reset <player>` sets a
     // player's back to 0, for ops or a group given `example_gems.command.gems.reset`.

@@ -1,4 +1,10 @@
 {
   "death.attack.example_gems.polisher": "%1$s was polished to nothing",
-  "death.attack.example_gems.polisher.player": "%1$s was polished to nothing whilst trying to escape %2$s"
+  "death.attack.example_gems.polisher.player": "%1$s was polished to nothing whilst trying to escape %2$s",
+  "advancements.example_gems.first_ruby.title": "First Ruby",
+  "advancements.example_gems.first_ruby.description": "Get a ruby",
+  "advancements.example_gems.shrine_finder.title": "Shrine Finder",
+  "advancements.example_gems.shrine_finder.description": "Step into a ruby shrine",
+  "advancements.example_gems.ruby_miner.title": "Ruby Miner",
+  "advancements.example_gems.ruby_miner.description": "Mine ten ruby ore"
 }

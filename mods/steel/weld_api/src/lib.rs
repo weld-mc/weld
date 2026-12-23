@@ -54,6 +54,7 @@ pub mod commands;
 pub(crate) use commands::{add_mod_commands, mod_commands_built};
 pub mod companion;
 pub mod adapter;
+pub mod advancements;
 pub mod attributes;
 pub mod content;
 pub mod changes;
@@ -116,6 +117,7 @@ pub use loot_event::loot_generated;
 pub use menus::{forget_player, mark_with_client, menu_removed};
 pub use attributes::{attributes_loaded, effects_restored, for_entity, respawn_restored};
 pub use data::entries::packets;
+pub(crate) use advancements::{advancement_completed, advancements_flushed, advancements_loaded, advancements_saving};
 pub use effects::{effect_behaviors, effects_changed, effects_loaded, effects_tick, player_effects_restored, respawning};
 pub use features::{biome_allows, replaced_kind, replaced_placed};
 pub(crate) use features::more_features;
@@ -272,6 +274,8 @@ pub struct Registered {
     pub changed: std::collections::HashMap<usize, loot::Declared>,
     /// The loot tables read from data files (`Rule::File`), and the blocks whose table one overrides.
     pub loot_files: data::loot::FileTables,
+    /// The mods' advancements, and the conditions Weld watches (`advancements`).
+    pub advancements: data::advancements::Advancements,
     /// Enchantments and damage types from data files (step9g.md).
     pub data: data::entries::FromFiles,
     /// The light of each modded block state whose block set its own (`light`, `light_when`).
@@ -437,6 +441,8 @@ pub struct Registrar<'a> {
     changes: Vec<changes::Change>,
     /// `change_loot`: the mod, the table, and what to make of it (`data::loot`).
     loot_changes: Vec<(&'static str, String, loot::Loot)>,
+    /// The predicate files and every loot table's name, once those are read: advancements name them.
+    pub(crate) loot_names: (std::collections::HashMap<Identifier, serde_json::Value>, std::collections::HashSet<Identifier>),
     /// The mods that change drops or go through blocks, in load order (`changes::Registrar::note_order`).
     change_order: Vec<&'static str>,
     /// Blocks whose table a data file overrides, and the mod: a replacing `change_drops` conflicts (api.md 9a-3).
@@ -493,6 +499,7 @@ impl<'a> Registrar<'a> {
             late: Vec::new(),
             changes: Vec::new(),
             loot_changes: Vec::new(),
+            loot_names: Default::default(),
             change_order: Vec::new(),
             loot_replaced: std::collections::HashMap::new(),
             package_handles: std::collections::HashMap::new(),
@@ -612,6 +619,12 @@ impl<'a> Registrar<'a> {
     /// A player is back in the world after dying (`ev.after_death()`) or leaving the End.
     pub fn on_player_respawned(&mut self, handler: impl Fn(&events_ii::RespawnEvent<'_>) + Send + Sync + 'static) {
         self.events.player_respawned.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+
+    /// A player has completed an advancement, any mod's or vanilla's, by playing or by a command: `ev.name()`. It runs at
+    /// their next tick, after its rewards.
+    pub fn on_advancement(&mut self, handler: impl Fn(&advancements::AdvancementEvent<'_>) + Send + Sync + 'static) {
+        self.events.advancement.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
     }
 
     /// Runs on every loot roll (block drops, chests, mobs, fishing...), and may change its items
@@ -1806,6 +1819,7 @@ fn register_all(registry: &mut Registry) {
     std::mem::take(&mut reg.settings).publish();
     steel_registry::weld::set_light_overrides(&reg.out.light);
     steel_worldgen::weld::set(std::mem::take(&mut reg.out.structures.generators));
+    steel_registry::weld::set_advancements(reg.out.advancements.all.clone());
     let _ = REGISTERED.set(reg.out);
     data::loot::check_order();
 }
@@ -1828,6 +1842,7 @@ pub(crate) fn data_and_late_pass(reg: &mut Registrar<'_>, woven: &[&str]) {
     features::biomes(reg);
     // Recipes last: they may name any item, and their tag ingredients and conditions need the resolved tags.
     data::recipes::apply(reg, &files);
+    data::advancements::apply(reg, &files);
 }
 
 /// The client parts of the mods that registered (8f): the woven ones (`CLIENT_CODE`, built and checked by the

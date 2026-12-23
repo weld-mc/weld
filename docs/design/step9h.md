@@ -276,8 +276,8 @@ Measured with SteelMC's chunk generation test (`chunk_stage_hashes.rs`), on a qu
 1. ✅ **9h-1 Features**: the reader, the two files, `ore`, `generate`, `dont_generate`. Example Gems: ruby ore generates.
 2. ✅ **9h-2 Loot tables of every kind**: reading, `emit_raw`, `change_loot`, `roll_loot`. Before structures, as their chests need it.
 3. ✅ **9h-3 Structures**: files, `building`, `add_to_pool`, the check at start. Example Gems: a small ruby shrine with a chest.
-4. ⏭️ **9h-4 Advancements**: the file, the first triggers, `award`. Example Gems: "First ruby", "Shrine finder".
-5. ⬜ **9h-5 The other triggers.**
+4. ✅ **9h-4 Advancements**: the file, the first triggers, `award`. Example Gems: "First ruby", "Shrine finder".
+5. ⏭️ **9h-5 The other triggers.**
 
 Each: both forms, tests, Example Gems, docs, commit.
 
@@ -323,6 +323,25 @@ Each: both forms, tests, Example Gems, docs, commit.
   40 plains villages. The slow one builds shrines in a real forest. It needs `STEEL_HASH_DEBUG_STAGE=minecraft:features`: a building
   shapes the land, so SteelMC's test otherwise stops at the terrain, before any block of a building is placed.
 - SteelMC has `/locate structure`, but no `/place`.
+
+### As built: 9h-4
+
+- `player.award(name)`, `.award_part(name, part)`, `.revoke(name)` and `.has_advancement(name)`, on every player a mod gets
+  (`ctx.player()`, `ev.player()`). They are allowed where nothing may be changed, such as in `on_loot`: giving waits for the
+  player's next tick anyway. `on_advancement` hears of vanilla's too, and of ones a command gave.
+- **Every trigger also takes `player`**, a condition of the loot kind about the player and where they are, as in vanilla. Of
+  the 2,087 conditions in vanilla's own files that use these six triggers, 2,084 can be read; the other three ask for something
+  SteelMC doesn't have (`distance`, `stepping_on`, a banner's exact components).
+- **The inventory is compared by Weld, once a tick**, slot by slot with a copy: SteelMC's own list of changed slots leaves out what
+  the player moved themselves. The copy is only kept for a player who has such an advancement left to earn.
+- A structure as a condition means inside one of its pieces, as in vanilla, not in the box round the whole.
+- Checked at start, all together: names, parents (also circles, which SteelMC drops silently), requirements against
+  the conditions, loot tables in the rewards, and a `background` for one without a parent, as it makes a tab.
+- `recipes` in the rewards is refused, as SteelMC has no recipe book yet; `function` too.
+- Progress in a removed mod's advancements stays in the player's file. `weld <server> world forget <mod>` takes it out, after a copy.
+- Measured with 20 `inventory_changed` advancements: 0.97 µs for a changed slot (budget 2), and 0.6 µs a tick for a player when
+  nothing changed, which is the comparing.
+- SteelMC's build leaves an icon's components out (vanilla's decorated pot shows without its sherds). A mod's icon keeps them.
 
 ### Changes to other documents when built
 

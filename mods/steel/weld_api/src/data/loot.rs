@@ -158,6 +158,8 @@ enum Kind {
     InOpenWater(bool),
     /// It rides something that fits.
     Riding(Box<EntityPred>),
+    /// Where it stands.
+    At { biomes: Option<Names>, dimension: Option<Identifier>, structures: Option<Names> },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -609,8 +611,69 @@ impl EntityPred {
                     let equipment = crate::entity::loot_equipment(&*v);
                     vehicle.matches(crate::entity::entity_loot_ref(&*v, equipment.as_ref()))
                 }),
+                Kind::At { biomes, dimension, structures } => e.entity.and_then(|e| e.level().map(|world| (world, e.block_position()))).is_some_and(|(world, at)| {
+                    dimension.as_ref().is_none_or(|d| world.key == *d)
+                        && biomes.as_ref().is_none_or(|names| world.biome_at(at).is_some_and(|b| names.has(&b.key, |tag| REGISTRY.biomes.is_in_tag(b, tag))))
+                        && structures.as_ref().is_none_or(|names| in_structure(&world, at, names))
+                }),
             })
     }
+}
+
+impl Names {
+    fn has(&self, key: &Identifier, in_tag: impl Fn(&Identifier) -> bool) -> bool {
+        match self {
+            Self::Some(list) => list.contains(key),
+            Self::Tag(tag) => in_tag(tag),
+        }
+    }
+}
+
+/// Whether `at` is inside a piece of one of these buildings, as vanilla's `getStructureWithPieceAt`. One whose first chunk
+/// isn't loaded doesn't count: nothing is loaded for this.
+fn in_structure(world: &crate::world::World, at: BlockPos, names: &Names) -> bool {
+    use crate::chunk::status::ChunkStatus;
+    let fits = |key: &Identifier| names.has(key, |tag| REGISTRY.structures.by_key(key).is_some_and(|s| REGISTRY.structures.is_in_tag(s, tag)));
+    let near = world.chunk_map.with_chunk_at_status(steel_utils::ChunkPos::from_block_pos(at), ChunkStatus::Full, |chunk| {
+        chunk.structure_references().iter().filter(|(key, _)| fits(key)).map(|(key, starts)| (key.clone(), starts.iter().copied().collect::<Vec<_>>())).collect::<Vec<_>>()
+    });
+    near.into_iter().flatten().any(|(key, starts)| {
+        starts.into_iter().any(|start| {
+            let inside = |chunk: &crate::chunk::Chunk| chunk.structure_starts().get(&key).is_some_and(|s| s.pieces.iter().any(|p| p.bounding_box.contains_blockpos(at)));
+            world.chunk_map.with_chunk_at_status(start, ChunkStatus::StructureStarts, inside).unwrap_or(false)
+        })
+    })
+}
+
+/// A condition outside a table: what an advancement asks (`data::advancements`).
+#[derive(Debug)]
+pub(crate) struct Check(Cond);
+
+impl Check {
+    pub fn holds(&self, ctx: &mut LootContext<'_>) -> bool {
+        self.0.holds(ctx)
+    }
+}
+
+/// An item an advancement asks for.
+#[derive(Debug)]
+pub(crate) struct ItemCheck(ItemPred);
+
+impl ItemCheck {
+    pub fn fits(&self, item: &ItemStack) -> bool {
+        self.0.matches(item)
+    }
+}
+
+/// What a [`Check`] has to look at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Look {
+    /// Somebody, from where the player is.
+    Entity,
+    /// A block the player placed.
+    Block,
+    /// What killed somebody.
+    Damage,
 }
 
 impl ItemPred {
@@ -1046,6 +1109,10 @@ impl<'j> Obj<'j> {
         let at = self.at(key);
         self.get(key).map_or(Ok(default), |v| v.as_bool().ok_or_else(|| format!("{at}: must be true or false")))
     }
+    /// A key nobody read.
+    pub fn unread(&self) -> Option<&'j str> {
+        self.map.keys().map(String::as_str).find(|k| !self.seen.contains(k))
+    }
     /// Every key was read (vanilla's `deny_unknown_fields`), besides `type` and the load conditions.
     pub fn done(&self) -> Result<(), String> {
         let extra = self.map.keys().find(|k| *k != "type" && !self.seen.contains(&k.as_str()) && !super::conditions::KEYS.contains(&k.as_str()));
@@ -1101,6 +1168,30 @@ where
 impl<'r> Reader<'r> {
     pub fn new(registry: &'r Registry, predicates: &'r HashMap<Identifier, Value>, tables: &'r HashSet<Identifier>) -> Self {
         Self { registry, predicates, tables, stack: Vec::new(), offsets: Vec::new(), named: Vec::new(), needs: Vec::new(), beyond: false }
+    }
+
+    /// A condition outside a table, which may ask only of what's there.
+    pub fn check(&mut self, v: &Value, at: &str, look: Look) -> Result<Check, String> {
+        let there = match look {
+            Look::Entity => &[Part::Origin, Part::This][..],
+            Look::Block => &[Part::Origin, Part::This, Part::Tool, Part::BlockState],
+            Look::Damage => &[Part::Origin, Part::This, Part::Damage],
+        };
+        let before = self.needs.len();
+        let cond = self.cond(v, at)?;
+        if let Some((part, at)) = self.needs.split_off(before).into_iter().find(|(part, _)| !there.contains(part)) {
+            return Err(format!("{at}: there's no {part:?} to look at here"));
+        }
+        Ok(Check(cond))
+    }
+
+    pub fn item_check(&self, v: &Value, at: &str) -> Result<ItemCheck, String> {
+        self.item_pred(v, at).map(ItemCheck)
+    }
+
+    /// A damage predicate by itself, `killing_blow`.
+    pub fn damage_check(&mut self, v: &Value, at: &str) -> Result<Check, String> {
+        self.check(&serde_json::json!({ "type": "minecraft:damage_source_properties", "predicate": v }), at, Look::Damage)
     }
 
     /// A whole table file.
@@ -1465,6 +1556,17 @@ impl<'r> Reader<'r> {
             // SteelMC stops at this check, and then the whole table gives nothing.
             self.beyond = true;
             p.kind.push(Kind::Riding(Box::new(self.entity_pred(vehicle, &o.at("minecraft:vehicle"))?)));
+        }
+        if let Some(place) = o.get("minecraft:location") {
+            self.beyond = true;
+            let mut l = obj(place, &o.at("minecraft:location"))?;
+            let biomes = l.get("biomes").map(|v| names(v, &l.at("biomes"), "biome", &self.registry.biomes)).transpose()?;
+            let structures = l.get("structures").map(|v| names(v, &l.at("structures"), "structure", &self.registry.structures)).transpose()?;
+            let dimension = l.text("dimension")?.map(|d| id(d, &l.at("dimension"))).transpose()?;
+            if let Some(k) = l.unread() {
+                return Err(format!("{}: only `biomes`, `structures` and `dimension` are read of where somebody is", l.at(k)));
+            }
+            p.kind.push(Kind::At { biomes, dimension, structures });
         }
         if let Some(k) = o.map.keys().find(|k| !o.seen.contains(&k.as_str())) {
             return Err(format!("{}: entity predicate \"{k}\" isn't supported yet", o.at(k)));
@@ -1857,6 +1959,8 @@ pub(crate) fn apply(reg: &mut super::super::Registrar<'_>, files: &[super::DataF
     change(reg, &tables);
     named.extend(reg.out.loot_files.changed.keys().cloned());
     read_vanillas(reg, &predicates, &tables, named);
+    // Advancements name both, once everything else is there.
+    reg.loot_names = (predicates, tables);
 }
 
 impl FileTables {

@@ -581,6 +581,24 @@ pub mod events_ii {
             let how = crate::attributes::how(how);
             self.ask(&host::EntityChange::Change((attribute.to_owned(), name.to_owned(), how, amount, lasting)));
         }
+        /// Gives a player an advancement, all of it, at their next tick: `award("example_gems:first_ruby")`. Nothing for anyone
+        /// else, or when they have it.
+        pub fn award(&self, advancement: &str) {
+            self.ask(&host::EntityChange::Advancement((advancement.to_owned(), None, true)));
+        }
+        /// Meets one condition of an advancement, by its name in the file.
+        pub fn award_part(&self, advancement: &str, condition: &str) {
+            self.ask(&host::EntityChange::Advancement((advancement.to_owned(), Some(condition.to_owned()), true)));
+        }
+        /// Takes an advancement away again, at their next tick. They can earn it once more.
+        pub fn revoke(&self, advancement: &str) {
+            self.ask(&host::EntityChange::Advancement((advancement.to_owned(), None, false)));
+        }
+        /// Whether a player has completed an advancement, as of their last tick.
+        #[must_use]
+        pub fn has_advancement(&self, advancement: &str) -> bool {
+            host::has_advancement(&self.0.uuid, advancement)
+        }
         /// Takes the mod's own change of this name off, when the hook returns.
         pub fn unchange(&self, attribute: impl AsRef<str>, name: &str) {
             self.ask(&host::EntityChange::Unchange((attribute.as_ref().to_owned(), name.to_owned())));
@@ -928,6 +946,27 @@ pub mod events_ii {
         }
     }
 
+    /// What `on_advancement` handlers get: a player has just completed an advancement, any mod's or vanilla's. Everything of
+    /// `PlayerEvent` works too (`ev.player()`, `ev.tell_player(..)`, `ev.give(..)`).
+    pub struct AdvancementEvent<'a> {
+        on: PlayerEvent<'a>,
+        name: String,
+    }
+    impl AdvancementEvent<'_> {
+        /// The advancement, `"example_gems:first_ruby"`.
+        #[must_use]
+        pub fn name(&self) -> &str {
+            &self.name
+        }
+    }
+    impl<'a> std::ops::Deref for AdvancementEvent<'a> {
+        type Target = PlayerEvent<'a>;
+        fn deref(&self) -> &PlayerEvent<'a> {
+            &self.on
+        }
+    }
+
+    type AdvancementHandler = Box<dyn Fn(&AdvancementEvent<'_>) + Send + Sync>;
     type UseHandler = Box<dyn Fn(&UseEvent<'_>) -> UseVerdict + Send + Sync>;
     type ChatHandler = Box<dyn Fn(&ChatEvent<'_>) -> Verdict + Send + Sync>;
     type PlayerHandler = Box<dyn Fn(&PlayerEvent<'_>) + Send + Sync>;
@@ -947,6 +986,7 @@ pub mod events_ii {
         static CHAT: RefCell<Vec<ChatHandler>> = const { RefCell::new(Vec::new()) };
         static PLAYER_TICK: RefCell<Vec<PlayerHandler>> = const { RefCell::new(Vec::new()) };
         static RESPAWNED: RefCell<Vec<PlayerHandler>> = const { RefCell::new(Vec::new()) };
+        static ADVANCEMENT: RefCell<Vec<AdvancementHandler>> = const { RefCell::new(Vec::new()) };
     }
 
     fn add<H>(list: &'static std::thread::LocalKey<RefCell<Vec<H>>>, handler: H) -> u32 {
@@ -978,6 +1018,13 @@ pub mod events_ii {
     }
     pub(super) fn add_player(respawn: bool, h: PlayerHandler) -> u32 {
         if respawn { add(&RESPAWNED, h) } else { add(&PLAYER_TICK, h) }
+    }
+    pub(super) fn add_advancement(h: AdvancementHandler) -> u32 {
+        add(&ADVANCEMENT, h)
+    }
+    #[doc(hidden)]
+    pub fn __call_advancement(n: u32, ev: &host::PlayerEvent, name: String) {
+        run(&ADVANCEMENT, n, "advancement", |h| h(&AdvancementEvent { on: PlayerEvent(ev), name }));
     }
     #[doc(hidden)]
     pub fn __call_use(n: u32, ev: &host::UseEvent) -> host::UseVerdict {
@@ -3982,6 +4029,11 @@ impl Registrar {
     pub fn on_player_respawned(&mut self, handler: impl Fn(&events_ii::RespawnEvent<'_>) + Send + Sync + 'static) {
         host::on_player_respawned(events_ii::add_player(true, Box::new(handler)));
     }
+    /// A player has completed an advancement, any mod's or vanilla's, by playing or by a command: `ev.name()`. It runs at
+    /// their next tick, after its rewards.
+    pub fn on_advancement(&mut self, handler: impl Fn(&events_ii::AdvancementEvent<'_>) + Send + Sync + 'static) {
+        host::on_advancement(events_ii::add_advancement(Box::new(handler)));
+    }
 
     /// Declares a permission of the mod's own, `<mod id>.<name>` (api.md 9d): no for players until a group or rule
     /// allows it (ops have it), or yes until one denies it with `.everyone()`. Ask it in hooks:
@@ -4964,6 +5016,9 @@ macro_rules! export {
             }
             fn call_player_respawned(hook: u32, ev: &$crate::bindings::weld::api::hooks::PlayerEvent) {
                 $crate::events_ii::__call_player(true, hook, ev)
+            }
+            fn call_advancement(hook: u32, ev: &$crate::bindings::weld::api::hooks::PlayerEvent, name: ::std::string::String) {
+                $crate::events_ii::__call_advancement(hook, ev, name)
             }
             fn call_command(hook: u32, cmd: &$crate::bindings::weld::api::hooks::CommandEvent) -> ::std::result::Result<i32, ::std::string::String> {
                 $crate::commands::__call_command(hook, cmd)

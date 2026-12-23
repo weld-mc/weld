@@ -428,6 +428,15 @@ pub fn register(reg: &mut Registrar) {
     reg.dont_generate_structure("minecraft:swamp_hut");
     // Other loot than blocks' (step 9h-2): a changed table, and one of its own.
     reg.change_loot("minecraft:chests/simple_dungeon", Loot::current().item("minecraft:stick").count(7));
+    // Advancements (step 9h-4): given, asked about and taken in code, and told of.
+    reg.on_advancement(|ev| {
+        ev.give("minecraft:cookie", 1);
+        if ev.name() == "minecraft:story/root" && !ev.player().has_advancement("minecraft:story/mine_stone") {
+            ev.player().award("minecraft:story/mine_stone");
+            ev.player().revoke("minecraft:story/root");
+            ev.player().award_part("minecraft:story/smelt_iron", "iron");
+        }
+    });
 }
 
 fn is_lit(state: &State) -> bool {

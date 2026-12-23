@@ -438,6 +438,7 @@ pub mod weld_mod {
             PlayerEvent, PlayerTickEvent, RespawnEvent, ServerEvent, UseEvent, UseVerdict,
         };
         pub use super::super::weld_api::entities::EffectLeft;
+        pub use super::super::weld_api::advancements::AdvancementEvent;
     }
 
     /// Commands (api.md 9d): `reg.command("gems").executes(..).then(literal("reset")..).register()`.

@@ -298,15 +298,27 @@ impl Look for Maker<'_> {
 
 /// The files of one folder, by name. A mod's own come first; one other mod may replace each.
 pub(super) fn collect(reg: &mut Registrar<'_>, mods: &[&str], data: &[DataFile], folder: World, exists: impl Fn(&Registry, &Identifier) -> bool) -> Sources {
-    let mut out = Sources::new();
-    let wanted = |f: &DataFile| match classify(&f.path) {
-        Ok(Kind::World { folder: of, key }) if of == folder => Some(key),
+    let wanted = |kind: Kind| match kind {
+        Kind::World { folder: of, key } if of == folder => Some(key),
         _ => None,
     };
-    let found: Vec<(&DataFile, String)> = data.iter().filter_map(|f| wanted(f).map(|k| (f, k))).collect();
+    collect_as(reg, mods, data, (folder.word(), "worldgen"), false, wanted, exists)
+}
+
+/// The same for any kind of file: what one is, its folder, and whether the tags are done.
+pub(super) fn collect_as(
+    reg: &mut Registrar<'_>,
+    mods: &[&str],
+    data: &[DataFile],
+    (word, dir): (&str, &str),
+    tags_ready: bool,
+    wanted: impl Fn(Kind) -> Option<String>,
+    exists: impl Fn(&Registry, &Identifier) -> bool,
+) -> Sources {
+    let mut out = Sources::new();
+    let found: Vec<(&DataFile, String)> = data.iter().filter_map(|f| classify(&f.path).ok().and_then(&wanted).map(|k| (f, k))).collect();
     let own = |f: &DataFile, key: &str| key.split_once(':').is_some_and(|(ns, _)| ns == f.owner);
     let ordered = found.iter().filter(|(f, k)| own(f, k)).chain(found.iter().filter(|(f, k)| !own(f, k)));
-    let word = folder.word();
     for (f, key) in ordered {
         let whose = format!("mod `{}`: {}", f.owner, f.path);
         if f.lenient {
@@ -320,7 +332,7 @@ pub(super) fn collect(reg: &mut Registrar<'_>, mods: &[&str], data: &[DataFile],
                 continue;
             }
         };
-        let mut ctx = conditions::Ctx { mods, registry: &*reg.registry, tags_ready: false, warnings: Vec::new() };
+        let mut ctx = conditions::Ctx { mods, registry: &*reg.registry, tags_ready, warnings: Vec::new() };
         let met = conditions::met(&json, &mut ctx);
         for w in ctx.warnings {
             log::warn!("[Weld API] {whose}: {w}");
@@ -339,7 +351,7 @@ pub(super) fn collect(reg: &mut Registrar<'_>, mods: &[&str], data: &[DataFile],
                     continue;
                 }
                 None if !exists(reg.registry, &id) => {
-                    reg.errors.push(format!("{whose}: there's no {word} \"{key}\" to replace (the mod's own go under data/{}/worldgen/)", f.owner));
+                    reg.errors.push(format!("{whose}: there's no {word} \"{key}\" to replace (the mod's own go under data/{}/{dir}/)", f.owner));
                     continue;
                 }
                 _ => {}

@@ -467,6 +467,7 @@ pub(crate) struct Events {
     pub(crate) chat: Vec<(ModRef, Hook<super::events_ii::ChatHandler>)>,
     pub(crate) player_tick: Vec<(ModRef, Hook<super::events_ii::PlayerHandler>)>,
     pub(crate) player_respawned: Vec<(ModRef, Hook<super::events_ii::PlayerHandler>)>,
+    pub(crate) advancement: Vec<(ModRef, Hook<super::advancements::AdvancementHandler>)>,
 }
 
 /// The run's handlers, fixed when registration ends (`freeze`).
@@ -706,10 +707,11 @@ pub fn block_broken<M, R>(
 
 /// After place: woven `before` the `BLOCK_PLACE` game event in `BlockItem::place_with_policy`. Only a player's
 /// placement, and only when the placed block is still there.
-pub fn block_placed<T, E, R>(_item: &T, _event: &E, pos: &BlockPos, ctx: &&GameEventContext<'_>) -> Option<R> {
-    let events = events().filter(|e| !e.block_placed.is_empty())?;
+pub fn block_placed<E, R>(item: &crate::behavior::items::BlockItem, _event: &E, pos: &BlockPos, ctx: &&GameEventContext<'_>) -> Option<R> {
     let player = ctx.source_entity().and_then(crate::entity::Entity::as_player)?;
     let placed = ctx.affected_state()?;
+    super::advancements::placed(player, &item.block.key, *pos, placed);
+    let events = events().filter(|e| !e.block_placed.is_empty())?;
     let world = player.get_world();
     if world.get_block_state(*pos) == placed {
         events.block_placed(player, &world, *pos, placed);
@@ -736,6 +738,7 @@ pub fn player_left_event<S>(_server: &S, player: &mut &Player) -> Option<()> {
     super::messages::forget_player(player);
     super::menus::forget_player(player.gameprofile.id());
     super::player_breaks::forget(player);
+    super::advancements::leave(player);
     if let Some(events) = events().filter(|e| !e.player_left.is_empty()) {
         events.player_left(player, &player.get_world());
     }

@@ -1420,3 +1420,54 @@ target = "empty_proto_chunk"
 file = "steel-core/src/worldgen/mod.rs"
 visibility = "crate"
 target = "chunk_stage_hashes"
+
+# Advancements (step9h.md): what players complete and what they have left is copied each tick it changed; `/reload` keeps the
+# mods' own; and the progress of a mod that's gone stays in the player's file.
+[[inject]]
+file = "steel-core/src/player/advancement/mod.rs"
+target = "PlayerAdvancement::flush_dirty"
+at = "head"
+hook = "advancements_flushed"
+
+[[inject]]
+file = "steel-core/src/player/advancement/mod.rs"
+target = "PlayerAdvancement::award"
+at = "before"
+call = "mark_for_visibility_update"
+count = 1
+fn_args = true
+hook = "advancement_completed"
+
+[[inject]]
+file = "steel-registry/src/advancement/registry.rs"
+target = "AdvancementRegistry::reset_to_vanilla"
+at = "tail"
+hook = "steel_registry::weld::put_back_advancements"
+
+[[inject]]
+file = "steel-core/src/player/player_data_storage/file_storage.rs"
+target = "FilePlayerDataStorage::load_domain_player_advancements"
+at = "after"
+call = "from_slice"
+count = 1
+fn_args = true
+hook = "advancements_loaded"
+
+[[inject]]
+file = "steel-core/src/player/player_data_storage/file_storage.rs"
+target = "FilePlayerDataStorage::save_domain_player_advancements"
+at = "after"
+call = "to_vec_pretty"
+count = 1
+fn_args = true
+hook = "advancements_saving"
+
+[[widen]]
+file = "steel-core/src/player/advancement/mod.rs"
+visibility = "crate"
+target = "PlayerAdvancement::is_first_packet"
+
+[[widen]]
+file = "steel-core/src/player/advancement/mod.rs"
+visibility = "crate"
+target = "PlayerAdvancement::progress_changed"

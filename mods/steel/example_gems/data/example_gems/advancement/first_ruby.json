@@ -1,0 +1,26 @@
+{
+  "display": {
+    "title": {
+      "translate": "advancements.example_gems.first_ruby.title"
+    },
+    "description": {
+      "translate": "advancements.example_gems.first_ruby.description"
+    },
+    "icon": {
+      "id": "example_gems:ruby"
+    },
+    "background": "minecraft:gui/advancements/backgrounds/adventure"
+  },
+  "criteria": {
+    "has_ruby": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": "example_gems:ruby"
+          }
+        ]
+      }
+    }
+  }
+}

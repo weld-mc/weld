@@ -1,0 +1,41 @@
+{
+  "display": {
+    "title": {
+      "text": "Medal"
+    },
+    "description": {
+      "text": "Say it and mean it"
+    },
+    "icon": {
+      "id": "hello_wasm:glow_dust"
+    },
+    "background": "minecraft:gui/advancements/backgrounds/stone"
+  },
+  "criteria": {
+    "said": {
+      "trigger": "minecraft:impossible"
+    },
+    "meant": {
+      "trigger": "minecraft:impossible"
+    },
+    "glow": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": "hello_wasm:glow_dust"
+          }
+        ]
+      }
+    }
+  },
+  "requirements": [
+    [
+      "said"
+    ],
+    [
+      "meant",
+      "glow"
+    ]
+  ]
+}

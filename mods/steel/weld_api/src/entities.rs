@@ -29,6 +29,8 @@ pub(crate) enum Do {
     Heal(f32),
     Hurt { kind: DamageTypeRef, amount: f32, by: Option<Uuid> },
     Attribute { attribute: AttributeRef, name: String, to: Option<(Change, f64)>, lasting: bool },
+    /// An advancement, or one condition of it, given or taken (`advancements`).
+    Advancement { key: Identifier, part: Option<String>, give: bool },
 }
 
 /// The same with names, as the interface has it.
@@ -39,6 +41,7 @@ pub(crate) enum Ask {
     Heal(f32),
     Hurt { kind: String, amount: f32, by: Option<String> },
     Attribute { attribute: String, name: String, to: Option<(Change, f64)>, lasting: bool },
+    Advancement { name: String, part: Option<String>, give: bool },
 }
 
 macro_rules! find {
@@ -69,12 +72,22 @@ impl Ask {
                 }
                 Do::Attribute { attribute: find!(attributes, &attribute, "an attribute")?, name, to, lasting }
             }
+            Self::Advancement { name, part, give } => Do::Advancement { key: super::advancements::look_up(&name, part.as_deref())?, part, give },
         })
     }
 }
 
 /// Queues it for the entity; a wrong name is an error in the log.
 pub(crate) fn ask(entity: &dyn crate::entity::Entity, what: Ask) {
+    // Advancements wait for the player's tick anyway, so a hook that can't change the world (`on_loot`) may give them.
+    if matches!(what, Ask::Advancement { .. }) && !writes::is_open() {
+        match what.look_up() {
+            Ok(Do::Advancement { key, part, give }) => super::advancements::ask_award(entity, key, part, give),
+            Ok(_) => {}
+            Err(why) => log::error!("[Weld API] no advancement is given: {why}"),
+        }
+        return;
+    }
     if !writes::is_open() {
         let shown = format!("{what:?}");
         super::saved::warn_once("entity change outside a hook that may", || {
@@ -109,6 +122,10 @@ pub(crate) fn find(id: &str) -> Option<SharedEntity> {
 /// Does a queued change.
 pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
     let Some(entity) = find_in(world, id) else { return };
+    if let Do::Advancement { key, part, give } = what {
+        super::advancements::ask_award(entity.as_ref(), key, part, give);
+        return;
+    }
     let Some(living) = entity.as_living_entity() else { return };
     match what {
         Do::Effect { effect, ticks, level } => {
@@ -128,6 +145,7 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
             entity.hurt(world, &source, amount);
         }
         Do::Attribute { attribute, name, to, lasting } => super::attributes::change(living, owner, attribute, &name, to, lasting),
+        Do::Advancement { .. } => {}
     }
 }
 

@@ -735,7 +735,7 @@ pub fn entity_damaged<E: LivingEntity + ?Sized>(entity: &E, _world: &&crate::wor
 /// Death, before the `die` call: notes whether this call will process the death (both `die`s return early for
 /// an entity already removed or already processed; after the call the two cases look the same).
 pub fn entity_dies<E: LivingEntity + ?Sized>(entity: &E, _source: &&DamageSource) -> Option<bool> {
-    if events().is_some_and(|e| !e.entity_death.is_empty()) {
+    if super::advancements::watches_deaths() || events().is_some_and(|e| !e.entity_death.is_empty()) {
         let will = !entity.is_removed() && !entity.living_base().is_death_processed();
         DYING.with(|d| d.borrow_mut().push(will));
     }
@@ -744,9 +744,14 @@ pub fn entity_dies<E: LivingEntity + ?Sized>(entity: &E, _source: &&DamageSource
 
 /// Death, after the `die` call: fires `on_entity_death` when the call before said it would process it.
 pub fn entity_died<E: LivingEntity + ?Sized>(entity: &E, source: &&DamageSource, _result: &mut ()) {
-    let Some(events) = events().filter(|e| !e.entity_death.is_empty()) else { return };
+    let events = events().filter(|e| !e.entity_death.is_empty());
+    if events.is_none() && !super::advancements::watches_deaths() {
+        return;
+    }
     let Some(true) = DYING.with(|d| d.borrow_mut().pop()) else { return };
-    if let Some(living) = entity.as_living_entity() {
+    let Some(living) = entity.as_living_entity() else { return };
+    super::advancements::died(living, source);
+    if let Some(events) = events {
         // `die` runs right after `actually_hurt` in the same call, which noted the killing hit.
         events.hurt(&events.entity_death, "on_entity_death", living, source, LAST_HIT.with(std::cell::Cell::get), true);
     }
@@ -863,6 +868,7 @@ pub fn player_respawned<S, W, T, D, P, K: std::fmt::Debug, R>(
 /// `on_player_tick`. A dead player isn't ticked by mods.
 pub(crate) fn player_tick(player: &Player) {
     super::player_breaks::run(player);
+    super::advancements::tick(player);
     let Some(events) = events().filter(|e| !e.player_tick.is_empty()) else { return };
     if player.is_dead_or_dying() {
         return;

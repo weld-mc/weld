@@ -557,6 +557,7 @@ enum EventKind {
     Chat,
     PlayerTick,
     PlayerRespawned,
+    Advancement,
 }
 
 /// A block being built by a package (the `block-builder` resource).
@@ -1592,6 +1593,9 @@ impl weld::api::registrar::Host for State {
     fn on_player_respawned(&mut self, hook: u32) {
         self.ops.push(Op::Event(EventKind::PlayerRespawned, hook));
     }
+    fn on_advancement(&mut self, hook: u32) {
+        self.ops.push(Op::Event(EventKind::Advancement, hook));
+    }
     fn declare_data(&mut self, scope: weld::api::registrar::DataScope, key: String) {
         use weld::api::registrar::DataScope as D;
         let scope = match scope {
@@ -2312,6 +2316,9 @@ impl weld::api::hooks::Host for State {
     fn entity_effect(&mut self, id: String, effect: String) -> Option<(u32, i32)> {
         super::events_ii::EntityView::shared(super::entities::find(&id)?).effect(effect).map(|e| (e.level, e.ticks))
     }
+    fn has_advancement(&mut self, player_id: String, advancement: String) -> bool {
+        super::entities::find(&player_id).is_some_and(|e| super::events_ii::EntityView::shared(e).has_advancement(&advancement))
+    }
     fn change_entity(&mut self, id: String, what: weld::api::hooks::EntityChange) {
         use super::entities::Ask;
         use weld::api::hooks::EntityChange as W;
@@ -2325,6 +2332,7 @@ impl weld::api::hooks::Host for State {
                 Ask::Attribute { attribute, name, to: Some((hook_wire::change_how(how), amount)), lasting }
             }
             W::Unchange((attribute, name)) => Ask::Attribute { attribute, name, to: None, lasting: true },
+            W::Advancement((name, part, give)) => Ask::Advancement { name, part, give },
         };
         super::entities::ask(entity.as_ref(), what);
     }
@@ -3620,6 +3628,14 @@ pub(crate) fn call_player_event(live: Option<&mut Live>, n: u32, ev: &super::eve
     Ok(())
 }
 
+/// A WebAssembly mod's `on_advancement` handler number `n`.
+pub(crate) fn call_advancement(live: Option<&mut Live>, n: u32, ev: &super::advancements::AdvancementEvent<'_>) -> Result<(), String> {
+    let call = EventCall::new(ev.world, ev.owner, ev.player, ev.pos());
+    let ((), PlayerCall(call)): ((), PlayerCall) = call_hook(live, "call-advancement", PlayerCall(call), |c| (n, c, ev.name().to_owned()))?;
+    deliver(ev.player, ev.owner, call, &ev.asked);
+    Ok(())
+}
+
 /// A WebAssembly mod's `on_entity_damage` handler number `n`: its verdict, and the amount it set.
 pub(crate) fn call_entity_damage(live: Option<&mut Live>, n: u32, ev: &super::events_ii::DamageEvent<'_>) -> Result<super::events::Verdict, String> {
     let call = DamageCall {
@@ -4127,6 +4143,7 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                     EventKind::Chat => e.chat.push((owner, Hook::Wasm(n))),
                     EventKind::PlayerTick => e.player_tick.push((owner, Hook::Wasm(n))),
                     EventKind::PlayerRespawned => e.player_respawned.push((owner, Hook::Wasm(n))),
+                    EventKind::Advancement => e.advancement.push((owner, Hook::Wasm(n))),
                 }
             }
             Op::ChangeDrops(block, loot) => reg.change_drops(block, loot),
@@ -5397,6 +5414,43 @@ mod tests {
         world.set_block(at, steel_registry::vanilla_blocks::AIR.default_state(), steel_utils::types::UpdateFlags::UPDATE_ALL);
         assert_eq!(read(&mark, "hello_wasm:marked"), None);
         super::super::saved::forget_player(player.gameprofile.id());
+    }
+
+    /// 9h-4: a package's advancement files, and its code that gives, asks, takes and hears of them.
+    #[test]
+    fn a_packages_advancements_work() {
+        use crate::inventory::container::Container as _;
+        use crate::mods::weld_api::advancements::tests::{done, ticks};
+        use crate::mods::weld_api::commands::tests::Test;
+        use crate::mods::weld_api::data;
+
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        let files = data::files(&mut reg, &[]);
+        reg.errors.clear();
+        data::advancements::apply(&mut reg, &files);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        assert_eq!(reg.out.advancements.all.iter().map(|a| a.key().to_string()).collect::<Vec<_>>(), ["hello_wasm:medal"]);
+        assert_eq!(reg.out.advancements.listeners.len(), 1, "only the one playing can meet");
+
+        let events = std::mem::take(&mut reg.events);
+        drop(reg);
+        let t = Test::new("wasm_advancements", Vec::new(), &[]).unwrap();
+        crate::test_support::insert_ready_full_chunk(&t.fixture.world, steel_utils::ChunkPos::new(0, 0));
+        let player = t.join(4106, "Medallist");
+        crate::mods::weld_api::saved::test_world(&t.fixture.world);
+        let _events = crate::mods::weld_api::events::set_test_events(events);
+        crate::mods::weld_api::events_ii::EntityView::player(&player).award("minecraft:story/root");
+        ticks(&player, 6);
+        assert!(!done(&player, "minecraft:story/root"), "taken again by its code");
+        assert!(done(&player, "minecraft:story/mine_stone") && done(&player, "minecraft:story/smelt_iron"));
+        let cookies: i32 = player.inventory.lock().items().iter().filter(|s| s.item().key.path == "cookie").map(|s| s.count).sum();
+        assert_eq!(cookies, 3, "told of each once");
+        crate::mods::weld_api::advancements::leave(&player);
     }
 
     #[test]

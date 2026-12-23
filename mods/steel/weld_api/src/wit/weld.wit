@@ -109,6 +109,8 @@ interface hooks {
         change(tuple<string, string, change-how, f64, bool>),
         /// The attribute and the name.
         unchange(tuple<string, string>),
+        /// An advancement to give a player (true) or take away, at their next tick: all of it, or one condition.
+        advancement(tuple<string, option<string>, bool>),
     }
 
     /// An entity, by id (0.1.19); none when it's gone.
@@ -120,6 +122,8 @@ interface hooks {
     entity-enchantment: func(id: string, enchantment: string) -> u32;
     entity-effect: func(id: string, effect: string) -> option<tuple<u32, s32>>;
     change-entity: func(id: string, what: entity-change);
+    /// Whether a player, by id, has completed an advancement (0.1.19), as of their last tick; false when they're offline.
+    has-advancement: func(player-id: string, advancement: string) -> bool;
 
     /// What some of vanilla's particles take with them (0.1.19): colours are 0xRRGGBB, dust has a size too, and one can
     /// fade from the first colour to the second; a block or item by its full name.
@@ -1009,6 +1013,8 @@ interface registrar {
     on-chat: func(hook: u32);
     on-player-tick: func(hook: u32);
     on-player-respawned: func(hook: u32);
+    /// A player has completed an advancement, any mod's or vanilla's (0.1.19).
+    on-advancement: func(hook: u32);
 
     /// Where a saved data key's values live (0.1.15).
     enum data-scope { player, %world, server }
@@ -1124,6 +1130,8 @@ world weld-mod {
     export call-chat: func(hook: u32, ev: borrow<chat-event>) -> verdict;
     export call-player-tick: func(hook: u32, ev: borrow<player-event>);
     export call-player-respawned: func(hook: u32, ev: borrow<player-event>);
+    /// The advancement's name is the last one.
+    export call-advancement: func(hook: u32, ev: borrow<player-event>, advancement: string);
     /// A command's executor (0.1.16): its result (what `/execute store` sees), or its red reply. A trap is the
     /// mod's failure.
     export call-command: func(hook: u32, cmd: borrow<command-event>) -> result<s32, string>;

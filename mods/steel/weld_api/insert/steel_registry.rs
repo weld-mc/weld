@@ -12,6 +12,7 @@ use simdnbt::borrow::{NbtCompound, NbtTag};
 use steel_utils::Identifier;
 use steel_utils::weld::decode_scope;
 
+use crate::advancement::registry::{AdvancementHolder, AdvancementRegistry};
 use crate::{REGISTRY, Registry, RegistryExt as _};
 
 static REGISTER_HOOK: OnceLock<fn(&mut Registry)> = OnceLock::new();
@@ -27,6 +28,45 @@ pub fn set_register_hook(hook: fn(&mut Registry)) {
 pub fn run_register_hook(registry: &mut Registry) {
     if let Some(hook) = REGISTER_HOOK.get() {
         hook(registry);
+    }
+}
+
+/// An advancement of a mod's. Its conditions are "impossible" to SteelMC, as vanilla's are: Weld watches them. `rewards`:
+/// experience, and loot tables.
+#[must_use]
+pub fn advancement(
+    key: Identifier,
+    parent: Option<Identifier>,
+    criteria: Vec<String>,
+    display: Option<crate::advancement::display::DisplayInfo>,
+    send_telemetry_event: bool,
+    requirements: Vec<Vec<String>>,
+    rewards: (i32, Vec<Identifier>),
+) -> AdvancementHolder {
+    use crate::advancement::criterion::{AnyCriterion, Criterion, ImpossibleInstance, ImpossibleTrigger};
+    let criterion = || Box::new(Criterion::<ImpossibleInstance, ImpossibleTrigger>::default()) as Box<dyn AnyCriterion>;
+    AdvancementHolder::Dynamic(std::sync::Arc::new(crate::advancement::Advancement {
+        key,
+        parent,
+        criteria: criteria.into_iter().map(|name| (name, criterion())).collect(),
+        display,
+        send_telemetry_event,
+        requirements: crate::advancement::AdvancementRequirement { requirements: requirements.into_iter().map(|any| any.into_iter().map(Into::into).collect()).collect() },
+        rewards: crate::advancement::AdvancementRewards { experience: rewards.0, loots: rewards.1, ..Default::default() },
+    }))
+}
+
+static ADVANCEMENTS: OnceLock<Vec<AdvancementHolder>> = OnceLock::new();
+
+/// The mods' advancements, for when `/reload` goes back to vanilla's.
+pub fn set_advancements(all: Vec<AdvancementHolder>) {
+    let _ = ADVANCEMENTS.set(all);
+}
+
+/// Hook (`tail` on `AdvancementRegistry::reset_to_vanilla`): the mods' own again, which would be gone after a second reload.
+pub fn put_back_advancements(registry: &AdvancementRegistry, _done: &mut ()) {
+    if let Some(all) = ADVANCEMENTS.get() {
+        registry.register_all(all);
     }
 }
 
