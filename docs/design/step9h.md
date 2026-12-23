@@ -274,8 +274,8 @@ Measured with SteelMC's chunk generation test (`chunk_stage_hashes.rs`), on a qu
 0. ✅ **9h-0 Try-outs**: the weave can copy a server file with its paths renamed (`[[insert]] copy`), and hook a static's set-up;
    every vanilla feature, placed feature and processor list reads as SteelMC compiled it.
 1. ✅ **9h-1 Features**: the reader, the two files, `ore`, `generate`, `dont_generate`. Example Gems: ruby ore generates.
-2. ⏭️ **9h-2 Loot tables of every kind**: reading, `emit_raw`, `change_loot`, `roll_loot`. Before structures, as their chests need it.
-3. ⬜ **9h-3 Structures**: files, `building`, `add_to_pool`, the check at start. Example Gems: a small ruby shrine with a chest.
+2. ✅ **9h-2 Loot tables of every kind**: reading, `emit_raw`, `change_loot`, `roll_loot`. Before structures, as their chests need it.
+3. ⏭️ **9h-3 Structures**: files, `building`, `add_to_pool`, the check at start. Example Gems: a small ruby shrine with a chest.
 4. ⬜ **9h-4 Advancements**: the file, the first triggers, `award`. Example Gems: "First ruby", "Shrine finder".
 5. ⬜ **9h-5 The other triggers.**
 
@@ -293,6 +293,20 @@ Each: both forms, tests, Example Gems, docs, commit.
   from later steps that met an ore. Not measured yet: the time an ore costs (budget above), for a quiet PC.
 - An unknown feature, biome or biome tag in `generate` and `dont_generate` is an error with the nearest name; taking away a
   feature from biomes that don't have it does nothing.
+
+### As built: 9h-2
+
+- **`change_loot` takes the same `Loot` as `change_drops`**, not a closure: `Loot::current()` is the table as it stands, also
+  for conflicts (two mods that both leave it out is an error). A level in it (`chance_by_level`) is the tool's, or without a tool the
+  attacker's, so Looting works.
+- **Vanilla's chests are empty in SteelMC today**: most use `enchant_randomly` or another function it doesn't have, and then the
+  whole chest fails. Weld reads vanilla's own file for a table a mod changes or names, so that one is whole. It leaves the
+  others to SteelMC *(Claude's)*, see question 4.
+- `exploration_map` stays refused: SteelMC can't make such a map. Also what only mobs SteelMC doesn't have
+  could be asked (a frog's kind, a slime's size, a raid's captain), item modifier files, `time_check`, `weather_check`.
+- `roll_loot` became `world.drop_loot(pos, table)`: a list of names and counts would have lost the enchantments.
+- SteelMC has no `/loot` command, so Example Gems has `/gems treasure`.
+- The functions SteelMC does have are SteelMC's own here too (`modifiers.rs`, `predicates.rs`, widened), not copies.
 
 ### Changes to other documents when built
 
@@ -314,3 +328,5 @@ work; more ways to stop the server; the wrong case of a removed mod. Added: `add
 2. **Features written in code** (a mod decides block by block)? Recommended: later, with the performance work; ores,
    trees, patches and buildings are covered by files.
 3. **Vanilla's advancements**: leave them to SteelMC? Recommended: yes, as above.
+4. **Vanilla's empty chests**: should Weld fill them, by reading every vanilla table SteelMC can't roll? The code is there (9h-2), it's one
+   switch. Recommended: yes, as a setting that's on, until SteelMC does it.

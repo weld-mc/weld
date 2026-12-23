@@ -127,8 +127,8 @@ fn unexpected(stmt: &str) -> ! {
 }
 
 /// The folders of vanilla's data that `weld_api` reads (api.md 9a): the tags, for the tag graph, and the
-/// predicates loot tables name (`minecraft:tool/can_silk_touch`).
-const VANILLA_FOLDERS: &[&str] = &["tags", "predicate"];
+/// predicates loot tables name (`minecraft:tool/can_silk_touch`), and the loot tables that aren't a block's (9h-2).
+const VANILLA_FOLDERS: &[&str] = &["tags", "predicate", "loot_table"];
 
 /// Hook (`after` the `loot_tables::build` call in `main`): writes `weld_vanilla_data.rs` to `OUT_DIR`, vanilla's
 /// data files as `("data/minecraft/...", include_bytes!(...))`, sorted by path, for `weld_api::data`. Done here,
@@ -143,6 +143,7 @@ pub fn write_vanilla_data<T>(_: &mut T) {
         println!("cargo:rerun-if-changed={}", dir.display());
         walk(&dir, &mut files);
     }
+    files.retain(|p| !p.starts_with(root.join("loot_table/blocks")));
     let mut entries: Vec<(String, String)> = files
         .iter()
         .map(|p| {

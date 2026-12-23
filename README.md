@@ -28,7 +28,7 @@ mods stay as fast as the server's own code. The goal: the modpacks you like, on 
 ## What mods can do today
 
 - ✅ New blocks and items, with their own textures, models and names
-- ✅ Recipes, tags and loot tables in the same files Fabric mods use
+- ✅ Recipes, tags and loot tables (blocks, chests, mobs, fishing) in the same files Fabric mods use
 - ✅ Ores, trees and other things the world generates, without moving what vanilla puts there
 - ✅ Their own screens, HUD elements and key bindings (with Weld Client)
 - ✅ Gameplay: reacting to breaking, placing, using, damage, death, chat, respawning and more

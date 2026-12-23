@@ -124,6 +124,13 @@ pub(crate) struct Env<'e> {
     pub mined_with: Option<&'e ItemStack>,
     /// The loot tables data files gave (`Rule::File`, and overrides `Loot::like` follows).
     pub files: &'e FileTables,
+    /// The table a `change_loot` changes: `Rule::File` of it is what it gives without the change.
+    pub table: Option<&'e Identifier>,
+}
+
+/// The level on the tool, or else on what the attacker holds and wears (a mob's loot has no tool).
+fn level_of(ctx: &LootContext<'_>, enchantment: &Identifier) -> i32 {
+    ctx.tool.map_or_else(|| ctx.attacker_enchantment_level(enchantment), |t| t.get_enchantment_level(enchantment))
 }
 
 fn item_named(key: &str) -> Option<ItemRef> {
@@ -140,7 +147,7 @@ impl Condition {
             Self::SilkTouch => tool.is_some_and(|t| t.get_enchantment_level(&Identifier::vanilla_static("silk_touch")) > 0),
             Self::Shears => tool.is_some_and(|t| t.item.key == Identifier::vanilla_static("shears")),
             Self::Enchantment(id, min, max) => {
-                let level = id.parse::<Identifier>().map_or(0, |id| tool.map_or(0, |t| t.get_enchantment_level(&id)));
+                let level = id.parse::<Identifier>().map_or(0, |id| level_of(ctx, &id));
                 level > 0 && (*min..=*max).contains(&level)
             }
             Self::Tool(item) => tool.is_some_and(|t| t.item.key.to_string() == *item),
@@ -230,7 +237,7 @@ impl Loot {
                     }
                 }
                 Rule::ChanceByLevel(id, chances, l) => {
-                    let level = id.parse::<Identifier>().map_or(0, |id| ctx.tool.map_or(0, |t| t.get_enchantment_level(&id)));
+                    let level = id.parse::<Identifier>().map_or(0, |id| level_of(ctx, &id));
                     let p = chances.get(level as usize).or(chances.last()).copied().unwrap_or(0.0);
                     if ctx.rng.next_f32() < p {
                         l.run(ctx, env, itself, proof, out)?;
@@ -259,7 +266,15 @@ impl Loot {
                 }
                 Rule::File(key) => {
                     let Ok(id) = key.parse::<Identifier>() else { continue };
-                    out.extend(env.files.items(&id, ctx)?);
+                    if env.table == Some(&id) {
+                        // What vanilla gives may be out of reach (`read_vanillas` warned): what the mods add still comes.
+                        match env.files.unchanged(&id, ctx) {
+                            Ok(items) => out.extend(items),
+                            Err(error) => log::warn!("[Weld API] loot table \"{id}\" gives only what mods add to it: {error}"),
+                        }
+                    } else {
+                        out.extend(env.files.items(&id, ctx)?);
+                    }
                 }
                 Rule::Like(key) => {
                     let Some(source) = key.parse::<Identifier>().ok().and_then(|id| REGISTRY.blocks.by_key(&id)) else {
@@ -503,7 +518,7 @@ pub fn drops(state: BlockStateId, context: &BlockLootContext<'_>) -> Option<Vec<
     let empty = ItemStack::empty();
     let tool = context.tool().unwrap_or(&empty);
     let files = super::registered().map_or_else(FileTables::none, |r| &r.loot_files);
-    let env = Env { block, state, mined_with: player_mined.then_some(tool), files };
+    let env = Env { block, state, mined_with: player_mined.then_some(tool), files, table: None };
     let itself = REGISTRY.items.by_block(block);
     let world = context.world();
     let result = world.with_loot_random(Some(declared.table), 0, |rng| {
@@ -578,7 +593,7 @@ mod tests {
                     ctx = ctx.with_explosion(r);
                 }
                 let items = if ours {
-                    let env = Env { block, state, mined_with: None, files: FileTables::none() };
+                    let env = Env { block, state, mined_with: None, files: FileTables::none(), table: None };
                     loot.evaluate(&mut ctx, &env, itself).unwrap()
                 } else {
                     table.get_random_items(&mut ctx).unwrap()
@@ -634,7 +649,7 @@ mod tests {
     fn drops_in(loot: &Loot, block: BlockRef, state: BlockStateId, held: &ItemStack, mined: bool) -> Vec<(String, i32)> {
         let mut rng = RandomSource::Legacy(LegacyRandom::from_seed(1));
         let mut ctx = LootContext::new(&mut rng).with_tool(held).with_block_state(state);
-        let env = Env { block, state, mined_with: mined.then_some(held), files: FileTables::none() };
+        let env = Env { block, state, mined_with: mined.then_some(held), files: FileTables::none(), table: None };
         summary(&loot.evaluate(&mut ctx, &env, REGISTRY.items.by_block(block)).unwrap())
     }
 
@@ -748,7 +763,7 @@ mod tests {
             let mut rng = RandomSource::Legacy(LegacyRandom::from_seed(seed));
             let mut ctx = LootContext::new(&mut rng).with_tool(&held).with_explosion(1000.0);
             let state = REGISTRY.blocks.get_default_state_id(block);
-            let env = Env { block, state, mined_with: None, files: FileTables::none() };
+            let env = Env { block, state, mined_with: None, files: FileTables::none(), table: None };
             let loot = Loot::new().item("minecraft:coal").count(2..=4).explosion_proof();
             let got = summary(&loot.evaluate(&mut ctx, &env, REGISTRY.items.by_block(block)).unwrap());
             assert!(matches!(got.as_slice(), [(k, 2..=4)] if k == "minecraft:coal"), "{got:?}");

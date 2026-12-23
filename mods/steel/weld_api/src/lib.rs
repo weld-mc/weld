@@ -110,6 +110,7 @@ pub use loot::{destroy_block_ended, drop_block_loot, requires_correct_tool, tool
 pub use hooks::{flush_random_ticks, no_container_inside_a_mod, no_inventory_inside_a_mod};
 pub use kept::{block_entity_factory, dont_empty, hide_from_clients, flush_block_ticks, make_missing_entities};
 pub use changes::{changed_defaults, wrap_changed_behavior};
+pub(crate) use data::loot::{emitted, more_tables};
 pub use loot_event::loot_generated;
 pub use menus::{forget_player, mark_with_client, menu_removed};
 pub use attributes::{attributes_loaded, effects_restored, for_entity, respawn_restored};
@@ -430,6 +431,8 @@ pub struct Registrar<'a> {
     /// `blocks().each` handlers and drops changes, for the late pass (`changes`).
     late: Vec<changes::Late>,
     changes: Vec<changes::Change>,
+    /// `change_loot`: the mod, the table, and what to make of it (`data::loot`).
+    loot_changes: Vec<(&'static str, String, loot::Loot)>,
     /// The mods that change drops or go through blocks, in load order (`changes::Registrar::note_order`).
     change_order: Vec<&'static str>,
     /// Blocks whose table a data file overrides, and the mod: a replacing `change_drops` conflicts (api.md 9a-3).
@@ -483,6 +486,7 @@ impl<'a> Registrar<'a> {
             events: events::Events::default(),
             late: Vec::new(),
             changes: Vec::new(),
+            loot_changes: Vec::new(),
             change_order: Vec::new(),
             loot_replaced: std::collections::HashMap::new(),
             package_handles: std::collections::HashMap::new(),
@@ -1770,6 +1774,7 @@ fn register_all(registry: &mut Registry) {
     std::mem::take(&mut reg.settings).publish();
     steel_registry::weld::set_light_overrides(&reg.out.light);
     let _ = REGISTERED.set(reg.out);
+    data::loot::check_order();
 }
 
 /// After every mod registered: the data files (api.md 9a: tags, resolved before the late pass, which reads them,

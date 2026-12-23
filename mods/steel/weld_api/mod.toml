@@ -316,6 +316,95 @@ fn_args_mut = true
 call_args = true
 hook = "loot_generated"
 
+# Loot tables that aren't a block's (step 9h-2, `data/loot.rs`): a mod's and a changed one are rolled by Weld, wherever
+# SteelMC rolls a table; and the mods' names are in SteelMC's list.
+[[inject]]
+file = "steel-core/src/loot/table.rs"
+target = "LootTable::emit_raw"
+at = "head"
+hook = "emitted"
+
+[[inject]]
+file = "steel-core/src/loot/table_registry.rs"
+target = "LOOT_TABLES"
+at = "tail"
+hook = "more_tables"
+
+[[widen]]
+file = "steel-core/src/loot/mod.rs"
+visibility = "crate"
+target = "behavior_registry"
+
+[[widen]]
+file = "steel-core/src/loot/mod.rs"
+visibility = "crate"
+target = "modifiers"
+
+[[widen]]
+file = "steel-core/src/loot/mod.rs"
+visibility = "crate"
+target = "predicates"
+
+[[widen]]
+file = "steel-core/src/loot/behavior_registry.rs"
+visibility = "crate"
+target = "VANILLA_TABLES"
+
+[[widen]]
+file = "steel-core/src/loot/behavior_registry.rs"
+visibility = "crate"
+target = "LootTableBehaviorRegistry::functions"
+
+[[widen]]
+file = "steel-core/src/loot/context.rs"
+visibility = "crate"
+target = "LootContext::visited"
+
+[[widen]]
+file = "steel-core/src/loot/table_registry.rs"
+visibility = "crate"
+target = "LootTableRegistry::tables_by_id"
+
+[[widen]]
+file = "steel-core/src/loot/table_registry.rs"
+visibility = "crate"
+target = "LootTableRegistry::tables_by_key"
+
+[[widen]]
+file = "steel-core/src/loot/modifiers.rs"
+visibility = "crate"
+target = "set_enchantment"
+
+[[widen]]
+file = "steel-core/src/loot/modifiers.rs"
+visibility = "crate"
+target = "set_potion"
+
+[[widen]]
+file = "steel-core/src/loot/modifiers.rs"
+visibility = "crate"
+target = "set_damage"
+
+[[widen]]
+file = "steel-core/src/loot/modifiers.rs"
+visibility = "crate"
+target = "smelt"
+
+[[widen]]
+file = "steel-core/src/loot/predicates.rs"
+visibility = "crate"
+target = "damage_has_tag"
+
+[[widen]]
+file = "steel-core/src/loot/predicates.rs"
+visibility = "crate"
+target = "item_enchantment_matches"
+
+[[widen]]
+file = "steel-core/src/loot/predicates.rs"
+visibility = "crate"
+target = "equipment_matches"
+
 # Join: the player is in the world and their inventory sent (the join message comes before that).
 [[inject]]
 file = "steel-core/src/server/player_admission.rs"

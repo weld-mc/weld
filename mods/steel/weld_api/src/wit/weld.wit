@@ -142,6 +142,8 @@ interface hooks {
         schedule-tick: func(pos: pos, delay: s32);
         /// Drops items (key, count) as a broken block does.
         drop-items: func(pos: pos, items: list<tuple<string, s32>>);
+        /// Rolls a loot table and drops what it gives (0.1.19).
+        drop-loot: func(pos: pos, table: string);
         /// Moves up to `n` items (only `item`, or any) from one block to another, as a hopper would (0.1.18).
         move-items: func(%from: pos, to: pos, item: option<string>, n: s32);
         /// A number the block at `pos` keeps (0.1.18); none when it has none of that name.
@@ -1028,6 +1030,8 @@ interface registrar {
     /// stores handler `hook`, which the server runs through `call-each` for every block (with the tag, if
     /// any) after every mod's `register`, with this registrar still open.
     change-drops: func(block: string, loot: list<loot-node>, current: list<u32>);
+    /// The same for a loot table that isn't a block's (0.1.19).
+    change-loot: func(table: string, loot: list<loot-node>, current: list<u32>);
     blocks-each: func(tag: option<string>, hook: u32);
     /// A block of any mod or vanilla, as `blocks-each` hands it over.
     record other-block {

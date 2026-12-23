@@ -292,6 +292,15 @@ impl World<'_> {
         }
     }
 
+    /// Rolls a loot table and drops what it gives at `pos`: `world.drop_loot(pos, "ruby:chests/shrine")`. Any table that
+    /// isn't a block's, vanilla's or a mod's; an unknown one is skipped with an error in the log.
+    pub fn drop_loot(&self, pos: Pos, table: &str) {
+        match table.parse() {
+            Ok(table) => super::writes::queue(self.world, super::writes::Change::Loot { pos: pos.into(), table }),
+            Err(e) => log::error!("[Weld API] mod `{}`: drop_loot: \"{table}\": {e}", self.owner),
+        }
+    }
+
     /// Moves up to `n` items from the block at `from` to the one at `to`, as a hopper would: vanilla's containers and
     /// mods', each by its own rules for what goes in and out. Only `item`, or anything for `None`:
     /// `world.move_items(chest, ctx.pos(), "minecraft:coal", 1)`. Nothing moves where there's no container.

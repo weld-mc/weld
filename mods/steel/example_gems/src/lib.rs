@@ -357,6 +357,14 @@ pub fn register(reg: &mut Registrar) {
         ev.tell_player(&format!("You have mined {mine} ruby ore (everyone: {all})."));
     });
 
+    // Step 9h-2: rubies in village smiths' chests, and now and then on a blaze (more often with Looting). The shrine's own
+    // table is a file, `loot_table/chests/ruby_shrine.json`; `/gems treasure` drops one roll of it.
+    reg.change_loot("minecraft:chests/village/village_weaponsmith", Loot::current().chance(0.5, |l| l.item("example_gems:ruby").count(1..=3)));
+    reg.change_loot(
+        "minecraft:entities/blaze",
+        Loot::current().chance_by_level("minecraft:looting", [0.05, 0.1, 0.15, 0.2], |l| l.item("example_gems:ruby")),
+    );
+
     // Step 9d's commands: `/gems` (or `/rubies`) tells your count and everyone's; `/gems reset <player>` sets a
     // player's back to 0, for ops or a group given `example_gems.command.gems.reset`.
     reg.command("gems")
@@ -383,6 +391,11 @@ pub fn register(reg: &mut Registrar) {
             let luck = me.attribute(luck).unwrap_or(0.0);
             cmd.reply(&format!("Your gem luck is {luck}: each ruby ore drops that many more rubies."));
             Ok(luck as i32)
+        }))
+        .then(literal("treasure").needs_permission().executes(|cmd| {
+            cmd.source_world().drop_loot(cmd.source_pos(), "example_gems:chests/ruby_shrine");
+            cmd.reply("A shrine's treasure.");
+            Ok(1)
         }))
         // Hearts of your own, over restarts and death; 0 takes them off again.
         .then(literal("hearts").needs_permission().then(argument("more", Arg::int(0, 1500)).executes(|cmd| {

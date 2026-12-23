@@ -40,6 +40,8 @@ pub(crate) enum Change {
     Block { pos: BlockPos, state: BlockStateId },
     Tick { pos: BlockPos, block: BlockRef, delay: i32 },
     Drop { pos: BlockPos, stacks: Vec<ItemStack> },
+    /// What a loot table gives, rolled then (`data::loot`).
+    Loot { pos: BlockPos, table: steel_utils::Identifier },
     /// Items, or part of a number, from one block to another (`kept::moving`).
     Items { from: BlockPos, to: BlockPos, item: Option<ItemRef>, n: i32 },
     Number { from: BlockPos, to: BlockPos, name: String, n: i32 },
@@ -177,6 +179,7 @@ impl Writes {
                         w.world.pop_resource(pos, stack);
                     }
                 }
+                Change::Loot { pos, table } => super::data::loot::drop_at(&w.world, owner.id(), pos, &table),
                 Change::Items { from, to, item, n } => super::kept::moving::items(&w.world, from, to, item, n, w.by),
                 Change::Number { from, to, name, n } => super::kept::moving::amount(&w.world, from, to, &name, n),
                 Change::Sound { pos, sound, source, volume, pitch } => super::sounds::play(&w.world, pos, sound, source, volume, pitch),

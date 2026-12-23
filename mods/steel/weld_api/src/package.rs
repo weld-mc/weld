@@ -415,6 +415,7 @@ enum Op {
     Event(EventKind, u32),
     /// Changing another block's drops (0.1.5).
     ChangeDrops(String, super::loot::Loot),
+    ChangeLoot(String, super::loot::Loot),
     /// A `blocks-each` handler (0.1.5): the tag, if any, and the handler number.
     Each(Option<String>, u32),
     /// A mod screen (0.1.9).
@@ -1372,6 +1373,23 @@ impl weld::api::registrar::HostSettingBuilder for State {
     }
 }
 
+impl State {
+    /// The `Loot` a package sends, with `Loot::current()` at the nodes in `current`.
+    fn changed_loot(&mut self, call: &str, what: &str, loot: Vec<weld::api::loot::LootNode>, current: &[u32]) -> Option<super::loot::Loot> {
+        let mut nodes: Vec<_> = loot.into_iter().map(wire::node).collect();
+        for &i in current {
+            match nodes.get_mut(i as usize) {
+                Some(n @ super::loot::Node::Pick(_)) => *n = super::loot::Node::Current,
+                _ => {
+                    self.misuse.push(format!("`{call}(\"{what}\")`: loot node {i} isn't a `Loot::current()` place"));
+                    return None;
+                }
+            }
+        }
+        super::loot::Loot::from_nodes(&nodes).map_err(|e| self.misuse.push(format!("`{call}(\"{what}\")`: {e}"))).ok()
+    }
+}
+
 impl weld::api::registrar::Host for State {
     fn attribute(
         &mut self,
@@ -1580,19 +1598,13 @@ impl weld::api::registrar::Host for State {
         self.ops.push(Op::ClientMessage(channel, hook));
     }
     fn change_drops(&mut self, block: String, loot: Vec<weld::api::loot::LootNode>, current: Vec<u32>) {
-        let mut nodes: Vec<_> = loot.into_iter().map(wire::node).collect();
-        for i in current {
-            match nodes.get_mut(i as usize) {
-                Some(n @ super::loot::Node::Pick(_)) => *n = super::loot::Node::Current,
-                _ => {
-                    self.misuse.push(format!("`change_drops(\"{block}\")`: loot node {i} isn't a `Loot::current()` place"));
-                    return;
-                }
-            }
+        if let Some(loot) = self.changed_loot("change_drops", &block, loot, &current) {
+            self.ops.push(Op::ChangeDrops(block, loot));
         }
-        match super::loot::Loot::from_nodes(&nodes) {
-            Ok(loot) => self.ops.push(Op::ChangeDrops(block, loot)),
-            Err(e) => self.misuse.push(format!("`change_drops(\"{block}\")`: {e}")),
+    }
+    fn change_loot(&mut self, table: String, loot: Vec<weld::api::loot::LootNode>, current: Vec<u32>) {
+        if let Some(loot) = self.changed_loot("change_loot", &table, loot, &current) {
+            self.ops.push(Op::ChangeLoot(table, loot));
         }
     }
     fn blocks_each(&mut self, tag: Option<String>, hook: u32) {
@@ -2331,6 +2343,11 @@ impl weld::api::hooks::HostWorld for State {
     fn schedule_tick(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, delay: i32) {
         if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
             w.schedule_tick(hook_wire::from_pos(pos), delay);
+        }
+    }
+    fn drop_loot(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, table: String) {
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            w.drop_loot(hook_wire::from_pos(pos), &table);
         }
     }
     fn drop_items(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, items: Vec<(String, i32)>) {
@@ -4096,6 +4113,7 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 }
             }
             Op::ChangeDrops(block, loot) => reg.change_drops(block, loot),
+            Op::ChangeLoot(table, loot) => reg.change_loot(&table, loot),
             Op::Menu(spec) => menus.push(replay_menu(reg, spec)),
             Op::Sound(name, subtitle, range) => {
                 let mut b = reg.sound(&name);

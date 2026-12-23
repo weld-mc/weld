@@ -7,6 +7,11 @@
 //! `copy_state`, and `location_check` for blocks. `dynamic` (a decorated pot's sherds) is refused when the file is
 //! read: SteelMC keeps no sherds. A `Loot` reaches a table through
 //! `Rule::File(key)`; the tables live in `FileTables`, kept with what registration produced.
+//!
+//! **Tables that aren't a block's** (step 9h-2: chests, mobs, fishing, ..) are rolled by SteelMC itself, by name, in a dozen
+//! places. `emitted` stands in for a file's or a changed table (`change_loot`) wherever that happens, and `more_tables` puts
+//! the mods' names in SteelMC's list. Vanilla's tables with a function SteelMC doesn't have (`enchant_randomly`: most
+//! chests) can't be rolled by SteelMC; where a mod changes one or refers to it, Weld reads vanilla's own file instead.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -14,13 +19,23 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value};
 use steel_registry::blocks::BlockRef;
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
+use steel_registry::enchantment::EnchantmentRef;
+use steel_registry::entity_variant::MooshroomVariant;
+use steel_registry::equipment::EquipmentSlot;
+use steel_registry::instrument::InstrumentRef;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::items::ItemRef;
-use steel_registry::{REGISTRY, Registry, RegistryEntry as _, RegistryExt as _, TaggedRegistryExt as _};
+use steel_registry::mob_effect::MobEffectRef;
+use steel_registry::potion::PotionRef;
+use steel_registry::{DyeColor, REGISTRY, Registry, RegistryEntry as _, RegistryExt as _, TaggedRegistryExt as _, vanilla_items};
 use steel_utils::random::Random as _;
 use steel_utils::{BlockPos, BlockStateId, Identifier};
 
-use crate::loot::{LOOT_TABLES, LootContext, LootContextEntity, LootOutput, LootResult};
+use super::super::loot::{Env, Loot};
+use super::super::sounds::did_you_mean;
+use crate::loot::behavior_registry::VANILLA_TABLES;
+use crate::loot::{EntityRef, LootContext, LootContextEntity, LootError, LootOutput, LootResult, LootTable, LootTableRef, LootTableRegistry};
+use crate::loot::{modifiers, predicates};
 
 // ---- The tree ----
 
@@ -84,6 +99,16 @@ enum Cond {
     Entity { target: LootContextEntity, predicate: EntityPred },
     /// `location_check`: the block at this offset from the broken one.
     BlockAt { offset: (i32, i32, i32), blocks: Option<Blocks>, state: Vec<(String, String)> },
+    /// `location_check`: the biome or the dimension there.
+    Place { offset: (i32, i32, i32), biomes: Option<Names>, dimension: Option<Identifier> },
+    Damage { tags: Vec<(Identifier, bool)>, direct: Option<bool>, source: Option<EntityPred>, direct_entity: Option<EntityPred> },
+}
+
+/// Entries of a registry, by name or by tag.
+#[derive(Debug)]
+enum Names {
+    Some(Vec<Identifier>),
+    Tag(Identifier),
 }
 
 #[derive(Debug)]
@@ -118,6 +143,21 @@ enum ItemOrTag {
 struct EntityPred {
     entity_type: Option<(Identifier, bool)>,
     flags: Vec<(Flag, bool)>,
+    equipment: Vec<(EquipmentSlot, ItemPred)>,
+    kind: Vec<Kind>,
+}
+
+/// What only some kinds of entity have.
+#[derive(Debug)]
+enum Kind {
+    SheepColor(DyeColor),
+    /// A sheep, shorn or not.
+    Sheep(Option<bool>),
+    Chicken(Identifier),
+    Mooshroom(MooshroomVariant),
+    InOpenWater(bool),
+    /// It rides something that fits.
+    Riding(Box<EntityPred>),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -155,6 +195,16 @@ enum Function {
     CopyComponents { include: Option<Vec<Identifier>>, exclude: Vec<Identifier> },
     /// `copy_state`: these properties of the broken block, onto its item.
     CopyState { block: BlockRef, properties: Vec<String> },
+    SetEnchantments { levels: Vec<(Identifier, IntP)>, add: bool },
+    EnchantRandomly { options: Option<Names>, only_compatible: bool },
+    EnchantWithLevels { levels: IntP, options: Option<Names> },
+    /// How whole it's left, 0 to 1.
+    SetDamage { damage: FloatP, add: bool },
+    SetPotion(PotionRef),
+    /// One of these; the time in seconds, unless it works at once.
+    SetStewEffect(Vec<(MobEffectRef, bool, IntP)>),
+    SetOminousBottleAmplifier(IntP),
+    SetInstrument(Names),
     /// `copy_components` with nothing to copy.
     Nothing,
     Sequence(Modifier),
@@ -181,6 +231,12 @@ pub struct FileTables {
     pub(crate) overrides: HashMap<usize, Identifier>,
     /// Every offset the tables' `location_check`s look at.
     offsets: Vec<(i32, i32, i32)>,
+    /// Vanilla's tables SteelMC can't roll, for the mods' tables and changes that need them.
+    vanilla: HashMap<Identifier, Table>,
+    /// What mods' `change_loot` made of a table: `Rule::File` of its own name is the table without it.
+    pub(crate) changed: HashMap<Identifier, Loot>,
+    /// The tables only mods have, for SteelMC's list.
+    new: Vec<LootTableRef>,
 }
 
 /// A block a player is breaking, and what stood at the offsets the tables look at.
@@ -231,9 +287,17 @@ impl FileTables {
 
     /// The drops of the file table `key`, split into stacks as `LootTable::get_random_items` does.
     pub(crate) fn items(&self, key: &Identifier, ctx: &mut LootContext<'_>) -> LootResult<Vec<ItemStack>> {
+        Self::stacks(|out| self.emit(key, ctx, out))
+    }
+
+    /// The same, without what `change_loot` did to this table.
+    pub(crate) fn unchanged(&self, key: &Identifier, ctx: &mut LootContext<'_>) -> LootResult<Vec<ItemStack>> {
+        Self::stacks(|out| self.original(key, ctx, out))
+    }
+
+    fn stacks(roll: impl FnOnce(&mut LootOutput<'_>) -> LootResult<()>) -> LootResult<Vec<ItemStack>> {
         let mut items = Vec::new();
-        let mut visited = Vec::new();
-        self.emit(key, ctx, &mut visited, &mut |_, mut item| {
+        roll(&mut |_, mut item| {
             let max = item.max_stack_size();
             if item.count() < max {
                 items.push(item);
@@ -247,35 +311,50 @@ impl FileTables {
         Ok(items)
     }
 
-    fn emit<'t>(&'t self, key: &'t Identifier, ctx: &mut LootContext<'_>, visited: &mut Vec<&'t Identifier>, out: &mut LootOutput<'_>) -> LootResult<()> {
-        match self.tables.get(key) {
-            Some(table) => {
-                if visited.contains(&key) {
-                    log::warn!("Detected infinite loop in loot table {key}");
-                    return Ok(());
-                }
-                visited.push(key);
-                let result = self.table(table, ctx, visited, out);
-                visited.pop();
-                result
-            }
-            None => match LOOT_TABLES.by_key(key) {
-                Some(table) => table.emit_raw(ctx, out),
-                None => Err(crate::loot::LootError::MissingTable(key.clone())),
-            },
-        }
+    /// Whether SteelMC's own roll of this table isn't what it gives.
+    fn has(&self, key: &Identifier) -> bool {
+        self.tables.contains_key(key) || self.changed.contains_key(key)
     }
 
-    fn table<'t>(&'t self, table: &'t Table, ctx: &mut LootContext<'_>, visited: &mut Vec<&'t Identifier>, out: &mut LootOutput<'_>) -> LootResult<()> {
+    fn emit(&self, key: &Identifier, ctx: &mut LootContext<'_>, out: &mut LootOutput<'_>) -> LootResult<()> {
+        if ctx.visited.contains(key) {
+            log::warn!("Detected infinite loop in loot table {key}");
+            return Ok(());
+        }
+        let Some(changed) = self.changed.get(key) else { return self.original(key, ctx, out) };
+        // No block here: `check_changes` let nothing through that asks for one.
+        let block = &steel_registry::vanilla_blocks::AIR;
+        let env = Env { block, state: REGISTRY.blocks.get_default_state_id(block), mined_with: None, files: self, table: Some(key) };
+        for item in changed.evaluate(ctx, &env, &vanilla_items::AIR)? {
+            out(ctx, item)?;
+        }
+        Ok(())
+    }
+
+    fn original(&self, key: &Identifier, ctx: &mut LootContext<'_>, out: &mut LootOutput<'_>) -> LootResult<()> {
+        ctx.visited.push(key.clone());
+        let result = match self.tables.get(key).or_else(|| self.vanilla.get(key)) {
+            Some(table) => self.table(table, ctx, out),
+            // SteelMC's own, past `emitted`.
+            None => match ctx.tables.unwrap_or(&VANILLA_TABLES).functions.get(key).copied() {
+                Some(function) => function(ctx, out),
+                None => Err(LootError::MissingTable(key.clone())),
+            },
+        };
+        ctx.visited.pop();
+        result
+    }
+
+    fn table(&self, table: &Table, ctx: &mut LootContext<'_>, out: &mut LootOutput<'_>) -> LootResult<()> {
         with(ctx, out, table.modifier.as_ref(), |ctx, out| {
             for pool in &table.pools {
-                self.pool(pool, ctx, visited, out)?;
+                self.pool(pool, ctx, out)?;
             }
             Ok(())
         })
     }
 
-    fn pool<'t>(&'t self, pool: &'t Pool, ctx: &mut LootContext<'_>, visited: &mut Vec<&'t Identifier>, out: &mut LootOutput<'_>) -> LootResult<()> {
+    fn pool(&self, pool: &Pool, ctx: &mut LootContext<'_>, out: &mut LootOutput<'_>) -> LootResult<()> {
         if let Some(c) = &pool.condition
             && !c.holds(ctx)
         {
@@ -290,17 +369,17 @@ impl FileTables {
                 for entry in &pool.entries {
                     entry.expand(ctx, &mut candidates)?;
                 }
-                self.select(&candidates, ctx, visited, out)?;
+                self.select(&candidates, ctx, out)?;
             }
             Ok(())
         })
     }
 
     /// `LootCandidate::select`: a single positive entry draws no random number.
-    fn select<'t>(&'t self, candidates: &[Candidate<'t>], ctx: &mut LootContext<'_>, visited: &mut Vec<&'t Identifier>, out: &mut LootOutput<'_>) -> LootResult<()> {
+    fn select(&self, candidates: &[Candidate<'_>], ctx: &mut LootContext<'_>, out: &mut LootOutput<'_>) -> LootResult<()> {
         let mut positive = candidates.iter().filter(|c| c.weight > 0);
         let Some(first) = positive.next() else { return Ok(()) };
-        let Some(second) = positive.next() else { return self.create(first, ctx, visited, out) };
+        let Some(second) = positive.next() else { return self.create(first, ctx, out) };
         let total = positive.fold(first.weight.wrapping_add(second.weight), |sum, c| sum.wrapping_add(c.weight));
         if total == 0 {
             return Ok(());
@@ -309,13 +388,13 @@ impl FileTables {
         for c in candidates.iter().filter(|c| c.weight > 0) {
             choice -= c.weight;
             if choice < 0 {
-                return self.create(c, ctx, visited, out);
+                return self.create(c, ctx, out);
             }
         }
         Ok(())
     }
 
-    fn create<'t>(&'t self, c: &Candidate<'t>, ctx: &mut LootContext<'_>, visited: &mut Vec<&'t Identifier>, out: &mut LootOutput<'_>) -> LootResult<()> {
+    fn create(&self, c: &Candidate<'_>, ctx: &mut LootContext<'_>, out: &mut LootOutput<'_>) -> LootResult<()> {
         let out = &mut |ctx: &mut LootContext<'_>, mut item: ItemStack| {
             for m in &c.modifiers {
                 m.apply(ctx, &mut item)?;
@@ -334,8 +413,8 @@ impl FileTables {
                 }
                 Ok(())
             }
-            What::Table(key) => self.emit(key, ctx, visited, out),
-            What::Inline(table) => self.table(table, ctx, visited, out),
+            What::Table(key) => self.emit(key, ctx, out),
+            What::Inline(table) => self.table(table, ctx, out),
         }
     }
 }
@@ -451,6 +530,25 @@ impl Cond {
                     Some(Blocks::Tag(tag)) => REGISTRY.blocks.is_in_tag(block, tag),
                 }) && state.iter().all(|(k, v)| s.get_property_str(k).is_some_and(|x| x == v))
             }),
+            Self::Place { offset, biomes, dimension } => ctx.world.zip(ctx.origin).is_some_and(|(world, at)| {
+                let at = BlockPos::containing(at.x, at.y, at.z).offset(offset.0, offset.1, offset.2);
+                dimension.as_ref().is_none_or(|d| world.key == *d)
+                    && biomes.as_ref().is_none_or(|names| {
+                        world.biome_at(at).is_some_and(|biome| match names {
+                            Names::Some(list) => list.contains(&biome.key),
+                            Names::Tag(tag) => REGISTRY.biomes.is_in_tag(biome, tag),
+                        })
+                    })
+            }),
+            Self::Damage { tags, direct, source, direct_entity } => {
+                ctx.origin.is_some()
+                    && ctx.damage_source.is_some_and(|damage| {
+                        tags.iter().all(|(tag, want)| predicates::damage_has_tag(damage, tag) == *want)
+                            && direct.is_none_or(|want| damage.is_direct == want)
+                            && source.as_ref().is_none_or(|p| ctx.killer_entity.is_some_and(|e| p.matches(e)))
+                            && direct_entity.as_ref().is_none_or(|p| ctx.direct_killer_entity.is_some_and(|e| p.matches(e)))
+                    })
+            }
             Self::MatchTool(p) => ctx.tool.is_some_and(|item| p.matches(item)),
             Self::RandomChance(p) => {
                 let p = p.get(ctx);
@@ -475,23 +573,38 @@ impl Cond {
             Self::Not(c) => !c.holds(ctx),
             Self::Any(list) => list.iter().any(|c| c.holds(ctx)),
             Self::All(list) => list.iter().all(|c| c.holds(ctx)),
-            Self::Entity { target, predicate } => ctx.get_entity(*target).is_some_and(|e| {
-                predicate.entity_type.as_ref().is_none_or(|(id, tag)| match tag {
-                    false => e.entity_type == Some(id),
-                    true => e.entity_type.and_then(|k| REGISTRY.entity_types.by_key(k)).is_some_and(|k| REGISTRY.entity_types.is_in_tag(k, id)),
-                }) && predicate.flags.iter().all(|(flag, want)| {
-                    let f = &e.flags;
-                    let has = match flag {
-                        Flag::OnFire => f.is_on_fire,
-                        Flag::Sneaking => f.is_sneaking,
-                        Flag::Sprinting => f.is_sprinting,
-                        Flag::Swimming => f.is_swimming,
-                        Flag::Baby => f.is_baby,
-                    };
-                    has == *want
-                })
-            }),
+            Self::Entity { target, predicate } => ctx.get_entity(*target).is_some_and(|e| predicate.matches(e)),
         }
+    }
+}
+
+impl EntityPred {
+    fn matches(&self, e: EntityRef<'_>) -> bool {
+        self.entity_type.as_ref().is_none_or(|(id, tag)| match tag {
+            false => e.entity_type == Some(id),
+            true => e.entity_type.and_then(|k| REGISTRY.entity_types.by_key(k)).is_some_and(|k| REGISTRY.entity_types.is_in_tag(k, id)),
+        }) && self.flags.iter().all(|(flag, want)| {
+            let f = &e.flags;
+            let has = match flag {
+                Flag::OnFire => f.is_on_fire,
+                Flag::Sneaking => f.is_sneaking,
+                Flag::Sprinting => f.is_sprinting,
+                Flag::Swimming => f.is_swimming,
+                Flag::Baby => f.is_baby,
+            };
+            has == *want
+        }) && self.equipment.iter().all(|(slot, p)| predicates::equipment_matches(e, *slot, |item| p.matches(item)))
+            && self.kind.iter().all(|kind| match kind {
+                Kind::SheepColor(c) => e.sheep_color == Some(*c),
+                Kind::Sheep(sheared) => e.sheep_sheared.is_some_and(|s| sheared.is_none_or(|want| s == want)),
+                Kind::Chicken(v) => e.chicken_variant == Some(v),
+                Kind::Mooshroom(v) => e.mooshroom_variant == Some(*v),
+                Kind::InOpenWater(want) => e.fishing_hook_open_water == Some(*want),
+                Kind::Riding(vehicle) => e.entity.and_then(|e| e.vehicle()).is_some_and(|v| {
+                    let equipment = crate::entity::loot_equipment(&*v);
+                    vehicle.matches(crate::entity::entity_loot_ref(&*v, equipment.as_ref()))
+                }),
+            })
     }
 }
 
@@ -503,22 +616,11 @@ impl ItemPred {
             Some(ItemOrTag::Tag(t)) => REGISTRY.items.is_in_tag(item.item, t),
         };
         let count = || self.count.0.is_none_or(|m| item.count() >= m) && self.count.1.is_none_or(|m| item.count() <= m);
-        let enchantments = || self.enchantments.iter().all(|(key, tag, min, max)| enchantment_matches(item, key, *tag, *min, *max));
+        let enchantments = || self.enchantments.iter().all(|(key, tag, min, max)| predicates::item_enchantment_matches(item, key, *tag, *min, *max));
         let presence = || self.presence.iter().all(|id| item.has_component(id));
         // Pure checks (no random numbers), so their order is SteelMC's only in spirit.
         kind() && count() && enchantments() && presence()
     }
-}
-
-/// SteelMC's `item_enchantment_matches`.
-fn enchantment_matches(item: &ItemStack, key: &Identifier, tag: bool, min: i32, max: i32) -> bool {
-    let level_ok = |level| level > 0 && (min..=max).contains(&level);
-    if !tag {
-        return level_ok(item.get_enchantment_level(key));
-    }
-    item.get_enchantments().is_some_and(|list| {
-        list.iter().any(|(id, level)| level_ok(*level as i32) && REGISTRY.enchantments.by_key(id).is_some_and(|e| REGISTRY.enchantments.is_in_tag(e, key)))
-    })
 }
 
 impl Modifier {
@@ -604,7 +706,7 @@ impl Function {
                     item.set_count(item.count().min(m));
                 }
             }
-            Self::FurnaceSmelt(use_input_count) => smelt(item, *use_input_count),
+            Self::FurnaceSmelt(use_input_count) => modifiers::smelt(item, *use_input_count),
             Self::Filtered { filter, on_pass, on_fail } => {
                 let m = if filter.matches(item) { on_pass } else { on_fail };
                 if let Some(m) = m {
@@ -652,6 +754,72 @@ impl Function {
                 }
             }
             Self::Nothing => {}
+            Self::SetEnchantments { levels, add } => {
+                if item.is(&vanilla_items::BOOK) {
+                    item.set_item(&vanilla_items::ENCHANTED_BOOK.key);
+                }
+                if item.get_enchantments_for_crafting().is_some() {
+                    for (key, level) in levels {
+                        let level = level.get(ctx);
+                        modifiers::set_enchantment(item, key.clone(), level, *add);
+                    }
+                }
+            }
+            Self::EnchantRandomly { options, only_compatible } => {
+                let any = item.is(&vanilla_items::BOOK) || !only_compatible;
+                let mut list = enchantments(options.as_ref());
+                list.retain(|e| any || e.can_enchant(item.item));
+                if list.is_empty() {
+                    log::warn!("Couldn't find a compatible enchantment for {}", item.item.key);
+                    return Ok(());
+                }
+                let chosen = list[ctx.rng.next_i32_bounded(list.len() as i32) as usize];
+                let level = if chosen.max_level > 1 { ctx.rng.next_i32_bounded(chosen.max_level as i32) + 1 } else { 1 };
+                enchant(item, &[(chosen.key.clone(), level as u32)]);
+            }
+            Self::EnchantWithLevels { levels, options } => {
+                let levels = levels.get(ctx);
+                let chosen = crate::enchantment_helper::select_enchantment(ctx.rng, item, levels, enchantments(options.as_ref()).into_iter());
+                enchant(item, &chosen.iter().map(|e| (e.enchantment.key.clone(), e.level)).collect::<Vec<_>>());
+            }
+            Self::SetDamage { damage, add } => {
+                if item.is_damageable_item() {
+                    let damage = damage.get(ctx);
+                    modifiers::set_damage(item, damage, *add);
+                } else {
+                    log::warn!("Couldn't set damage of loot item {} {}", item.count(), item.item.key);
+                }
+            }
+            Self::SetPotion(potion) => modifiers::set_potion(item, potion),
+            Self::SetStewEffect(effects) => {
+                use steel_registry::data_components::components::{SuspiciousStewEffect, SuspiciousStewEffects};
+                use steel_registry::data_components::vanilla_components::SUSPICIOUS_STEW_EFFECTS;
+                if item.is(&vanilla_items::SUSPICIOUS_STEW) && !effects.is_empty() {
+                    let (effect, at_once, seconds) = &effects[ctx.rng.next_i32_bounded(effects.len() as i32) as usize];
+                    let time = seconds.get(ctx);
+                    let mut all = item.get(SUSPICIOUS_STEW_EFFECTS).map(|e| e.effects().to_vec()).unwrap_or_default();
+                    all.push(SuspiciousStewEffect::new(effect, if *at_once { time } else { time.wrapping_mul(20) }));
+                    item.set(SUSPICIOUS_STEW_EFFECTS, SuspiciousStewEffects::new(all));
+                }
+            }
+            Self::SetOminousBottleAmplifier(amplifier) => {
+                use steel_registry::data_components::OminousBottleAmplifier as Bottle;
+                let amplifier = amplifier.get(ctx);
+                item.set_ominous_bottle_amplifier(amplifier.clamp(Bottle::MIN_AMPLIFIER, Bottle::MAX_AMPLIFIER));
+            }
+            Self::SetInstrument(names) => {
+                let list: Vec<InstrumentRef> = match names {
+                    Names::Some(keys) => keys.iter().filter_map(|k| REGISTRY.instruments.by_key(k)).collect(),
+                    Names::Tag(tag) => REGISTRY.instruments.get_tag(tag).unwrap_or_default(),
+                };
+                if !list.is_empty() {
+                    let chosen = list[ctx.rng.next_i32_bounded(list.len() as i32) as usize];
+                    item.set(
+                        steel_registry::data_components::vanilla_components::INSTRUMENT,
+                        steel_registry::data_components::InstrumentComponent::new(steel_registry::RegistryHolder::reference(chosen)),
+                    );
+                }
+            }
             Self::SetComponents(add) => {
                 let mut patch = item.components_patch().clone();
                 patch.apply(add);
@@ -663,24 +831,81 @@ impl Function {
     }
 }
 
-/// SteelMC's `smelt`.
-fn smelt(item: &mut ItemStack, use_input_count: bool) {
-    use steel_registry::recipe::{SingleItemRecipeInput, vanilla_recipe_types::SMELTING};
-    if item.is_empty() {
-        return;
+/// These, or every enchantment there is.
+fn enchantments(names: Option<&Names>) -> Vec<EnchantmentRef> {
+    match names {
+        None => REGISTRY.enchantments.iter().map(|(_, e)| e).collect(),
+        Some(Names::Some(keys)) => keys.iter().filter_map(|k| REGISTRY.enchantments.by_key(k)).collect(),
+        Some(Names::Tag(tag)) => REGISTRY.enchantments.get_tag(tag).unwrap_or_default(),
     }
-    let input = SingleItemRecipeInput::new(item.copy_with_count(item.count()));
-    let Some(recipe) = REGISTRY.recipes.find_match(&SMELTING, &input) else {
-        log::warn!("Couldn't smelt {} because there is no smelting recipe", item.item.key);
+}
+
+/// Vanilla's `ItemStack.enchant`: a book becomes an enchanted one.
+fn enchant(item: &mut ItemStack, list: &[(Identifier, u32)]) {
+    if item.is(&vanilla_items::BOOK) {
+        *item = ItemStack::new(&vanilla_items::ENCHANTED_BOOK);
+    }
+    if !list.is_empty() {
+        item.set_enchantments(list, false);
+    }
+}
+
+// ---- In SteelMC's own rolls ----
+
+/// Set when SteelMC listed its loot tables before the mods had registered: theirs would be missing from the list.
+static TOO_EARLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Hook (`tail` of the set-up of `LOOT_TABLES`): the tables only mods have.
+pub fn more_tables(registry: &mut LootTableRegistry) {
+    let Some(r) = super::super::registered() else {
+        TOO_EARLY.store(true, std::sync::atomic::Ordering::Relaxed);
         return;
     };
-    let mut result = recipe.data().result.create();
-    if result.is_empty() {
-        return;
+    for &table in &r.loot_files.new {
+        registry.tables_by_key.insert(table.key.clone(), registry.tables_by_id.len());
+        registry.tables_by_id.push(table);
     }
-    let count = if use_input_count { item.count() } else { 1 };
-    result.set_count(count.wrapping_mul(result.count()).min(result.max_stack_size()));
-    *item = result;
+}
+
+/// Once the mods have registered: no one may have asked for a loot table before.
+pub(crate) fn check_order() {
+    let new = super::super::registered().is_some_and(|r| !r.loot_files.new.is_empty());
+    assert!(!new || !TOO_EARLY.load(std::sync::atomic::Ordering::Relaxed), "Weld: SteelMC listed its loot tables before the mods registered theirs");
+}
+
+/// Hook (`head` of `LootTable::emit_raw`): a table from a file, or one a mod changed, is rolled by Weld.
+pub fn emitted(table: &LootTable, ctx: &mut &mut LootContext<'_>, out: &mut &mut LootOutput<'_>) -> Option<LootResult<()>> {
+    let files = &super::super::registered()?.loot_files;
+    files.has(&table.key).then(|| files.emit(&table.key, ctx, out))
+}
+
+/// `world.drop_loot`: rolls it and drops the items at `pos`.
+pub(crate) fn drop_at(world: &std::sync::Arc<crate::world::World>, owner: &str, pos: BlockPos, table: &Identifier) {
+    let Some(table) = crate::loot::LOOT_TABLES.by_key(table) else {
+        log::error!("[Weld API] mod `{owner}`: drop_loot: there's no loot table \"{table}\"");
+        return;
+    };
+    let rolled = world.with_loot_random(Some(table), 0, |rng| {
+        table.get_random_items(&mut LootContext::new(rng).with_world(world).with_origin(pos.get_center()))
+    });
+    match rolled {
+        Ok(items) => {
+            for item in items.into_iter().filter(|i| !i.is_empty()) {
+                world.pop_resource(pos, item);
+            }
+        }
+        Err(e) => log::error!("[Weld API] mod `{owner}`: drop_loot: \"{}\": {e}", table.key),
+    }
+}
+
+/// Vanilla's list, made apart: SteelMC's own (`LOOT_TABLES`) mustn't be filled before the mods have registered.
+fn vanilla_tables() -> &'static LootTableRegistry {
+    static TABLES: std::sync::LazyLock<LootTableRegistry> = std::sync::LazyLock::new(|| {
+        let mut registry = LootTableRegistry::new();
+        crate::loot::vanilla_loot_tables::register_loot_tables(&mut registry);
+        registry
+    });
+    &TABLES
 }
 
 impl IntP {
@@ -729,6 +954,45 @@ pub(crate) struct Reader<'r> {
     stack: Vec<Identifier>,
     /// The offsets of the `location_check`s read so far.
     pub offsets: Vec<(i32, i32, i32)>,
+    /// The tables named so far.
+    named: Vec<Identifier>,
+    /// What a roll needs for what was read so far: each part, and where it stands.
+    needs: Vec<(Part, String)>,
+    /// Something SteelMC's own tables can't do was read.
+    beyond: bool,
+}
+
+/// A part of a roll's context, as vanilla names them in its messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Origin,
+    BlockState,
+    Tool,
+    This,
+    Attacker,
+    DirectAttacker,
+    LastPlayer,
+    Damage,
+    Explosion,
+    BlockEntity,
+    Interacting,
+}
+
+/// What there is in a roll of each `type` (vanilla's `LootContextParamSets`). `None`: all of it.
+fn parts(table_type: &str) -> Option<Option<&'static [Part]>> {
+    use Part::*;
+    Some(Some(match table_type {
+        "generic" => return Some(None),
+        "empty" => &[],
+        "chest" | "command" | "gift" | "equipment" | "advancement_reward" | "selector" => &[Origin, This],
+        "barter" => &[This],
+        "fishing" | "archaeology" | "vault" | "shearing" => &[Origin, This, Tool],
+        "entity" => &[Origin, This, Damage, Attacker, DirectAttacker, LastPlayer],
+        "block" => &[Origin, BlockState, Tool, This, BlockEntity, Explosion],
+        "block_interact" => &[Origin, BlockState, BlockEntity, Interacting, Tool],
+        "entity_interact" => &[Origin, This, Interacting, Tool],
+        _ => return None,
+    }))
 }
 
 /// One JSON object being read: its keys are checked off, and a key nobody read is an error.
@@ -806,20 +1070,42 @@ pub(super) fn id(text: &str, at: &str) -> Result<Identifier, String> {
     text.parse().map_err(|e| format!("{at}: \"{text}\": {e}"))
 }
 
+/// A registry's entries: one name, a list of them, or a `#tag`.
+fn names<R>(v: &Value, at: &str, word: &str, registry: &R) -> Result<Names, String>
+where
+    R: steel_registry::TaggedRegistryExt<Entry: 'static>,
+{
+    let one = |v: &Value| -> Result<Identifier, String> {
+        let name = v.as_str().ok_or_else(|| format!("{at}: must be a {word}, a list of them, or a tag"))?;
+        let found = registry.by_key(&id(name, at)?);
+        found.map(|e| e.key().clone()).ok_or_else(|| format!("{at}: \"{name}\" is not a known {word}"))
+    };
+    match v {
+        Value::String(t) if t.starts_with('#') => {
+            let tag = id(&t[1..], at)?;
+            if registry.get_tag(&tag).is_none() {
+                return Err(format!("{at}: \"{t}\" is not a {word} tag"));
+            }
+            Ok(Names::Tag(tag))
+        }
+        Value::Array(list) => list.iter().map(one).collect::<Result<_, _>>().map(Names::Some),
+        v => one(v).map(|k| Names::Some(vec![k])),
+    }
+}
+
 impl<'r> Reader<'r> {
     pub fn new(registry: &'r Registry, predicates: &'r HashMap<Identifier, Value>, tables: &'r HashSet<Identifier>) -> Self {
-        Self { registry, predicates, tables, stack: Vec::new(), offsets: Vec::new() }
+        Self { registry, predicates, tables, stack: Vec::new(), offsets: Vec::new(), named: Vec::new(), needs: Vec::new(), beyond: false }
     }
 
     /// A whole table file.
     pub fn table(&mut self, v: &Value, at: &str) -> Result<Table, String> {
         let mut o = obj(v, at)?;
-        if let Some(t) = o.text("type")? {
-            let t = t.strip_prefix("minecraft:").unwrap_or(t);
-            if t != "block" {
-                return Err(format!("{}: \"{t}\" tables aren't read yet (only block tables, \"minecraft:block\")", o.at("type")));
-            }
-        }
+        let table_type = o.text("type")?.map_or("generic", |t| t.strip_prefix("minecraft:").unwrap_or(t));
+        let Some(parts) = parts(table_type) else {
+            return Err(format!("{}: \"{table_type}\" isn't a kind of loot table (chest, entity, block, fishing, gift, .. or generic)", o.at("type")));
+        };
+        let before = self.needs.len();
         o.get("random_sequence");
         let pools = match o.get("pools") {
             None => Vec::new(),
@@ -828,6 +1114,9 @@ impl<'r> Reader<'r> {
         };
         let modifier = o.get("modifier").map(|m| self.modifier(m, &o.at("modifier"))).transpose()?;
         o.done()?;
+        if let Some((part, at)) = self.needs.split_off(before).into_iter().find(|(part, _)| parts.is_some_and(|p| !p.contains(part))) {
+            return Err(format!("{at}: a \"minecraft:{table_type}\" table has no {part:?} to look at"));
+        }
         Ok(Table { pools, modifier })
     }
 
@@ -883,6 +1172,7 @@ impl<'r> Reader<'r> {
                             if !self.tables.contains(&key) {
                                 return Err(format!("{}: \"{key}\" is not a loot table", o.at("value")));
                             }
+                            self.named.push(key.clone());
                             What::Table(key)
                         }
                         inline => What::Inline(Box::new(self.table(inline, &o.at("value"))?)),
@@ -916,17 +1206,28 @@ impl<'r> Reader<'r> {
             list.iter().enumerate().map(|(i, c)| r.cond(c, &o.at(&format!("terms[{i}]")))).collect()
         };
         let c = match t {
-            "survives_explosion" => Cond::SurvivesExplosion,
-            "killed_by_player" => Cond::KilledByPlayer,
+            "survives_explosion" => {
+                self.need(Part::Explosion, at);
+                Cond::SurvivesExplosion
+            }
+            "killed_by_player" => {
+                self.need(Part::LastPlayer, at);
+                Cond::KilledByPlayer
+            }
             "match_block" => {
+                self.need(Part::BlockState, at);
                 let name = o.text("blocks")?.ok_or_else(|| format!("{}: missing", o.at("blocks")))?;
                 let block = self.registry.blocks.by_key(&id(name, &o.at("blocks"))?).ok_or_else(|| format!("{}: \"{name}\" is not a block", o.at("blocks")))?;
                 let state = state_values(&mut o)?;
                 Cond::MatchBlock { block, state }
             }
-            "match_tool" => Cond::MatchTool(self.item_pred(o.need("predicate")?, &o.at("predicate"))?),
+            "match_tool" => {
+                self.need(Part::Tool, at);
+                Cond::MatchTool(self.item_pred(o.need("predicate")?, &o.at("predicate"))?)
+            }
             "random_chance" => Cond::RandomChance(self.float_p(o.need("chance")?, &o.at("chance"))?),
             "table_bonus" => {
+                self.need(Part::Tool, at);
                 let enchantment = id(o.text("enchantment")?.ok_or_else(|| format!("{}: missing", o.at("enchantment")))?, &o.at("enchantment"))?;
                 let chances = o.need("chances")?.as_array().map(|l| l.iter().filter_map(Value::as_f64).map(|f| f as f32).collect::<Vec<_>>()).unwrap_or_default();
                 if chances.is_empty() {
@@ -935,6 +1236,7 @@ impl<'r> Reader<'r> {
                 Cond::TableBonus { enchantment, chances }
             }
             "random_chance_with_enchanted_bonus" => {
+                self.need(Part::Attacker, at);
                 let enchantment = id(o.text("enchantment")?.ok_or_else(|| format!("{}: missing", o.at("enchantment")))?, &o.at("enchantment"))?;
                 let unenchanted = o.float("unenchanted_chance")?;
                 let at = o.at("enchanted_chance");
@@ -961,50 +1263,86 @@ impl<'r> Reader<'r> {
                     Some("this") => LootContextEntity::This,
                     Some("attacker") => LootContextEntity::Killer,
                     Some("direct_attacker") => LootContextEntity::DirectKiller,
-                    Some("last_damage_player") => LootContextEntity::KillerPlayer,
+                    Some("last_damage_player" | "attacking_player") => LootContextEntity::KillerPlayer,
                     Some("interacting_entity") => LootContextEntity::Interacting,
                     _ => return Err(format!("{}: must be this, attacker, direct_attacker, last_damage_player or interacting_entity", o.at("entity"))),
                 };
+                let part = match target {
+                    LootContextEntity::This => Part::This,
+                    LootContextEntity::Killer => Part::Attacker,
+                    LootContextEntity::DirectKiller => Part::DirectAttacker,
+                    LootContextEntity::KillerPlayer => Part::LastPlayer,
+                    LootContextEntity::Interacting => Part::Interacting,
+                };
+                self.need(part, at);
                 Cond::Entity { target, predicate: self.entity_pred(o.need("predicate")?, &o.at("predicate"))? }
             }
             "location_check" => {
                 let offset = (o.int("offsetX", 0)?, o.int("offsetY", 0)?, o.int("offsetZ", 0)?);
+                self.need(Part::Origin, at);
+                self.beyond = true;
                 let mut p = obj(o.need("predicate")?, &o.at("predicate"))?;
-                if let Some(k) = p.map.keys().find(|k| *k != "block") {
-                    return Err(format!("{}: only `block` is read of a location", p.at(k)));
+                let biomes = p.get("biomes").map(|v| names(v, &p.at("biomes"), "biome", &self.registry.biomes)).transpose()?;
+                let dimension = p.text("dimension")?.map(|d| id(d, &p.at("dimension"))).transpose()?;
+                let mut all = Vec::new();
+                if biomes.is_some() || dimension.is_some() {
+                    all.push(Cond::Place { offset, biomes, dimension });
                 }
-                let mut b = obj(p.need("block")?, &p.at("block"))?;
-                let at = b.at("blocks");
-                let one = |v: &Value| -> Result<BlockRef, String> {
-                    let name = v.as_str().ok_or_else(|| format!("{at}: must be a block, a list of them, or a tag"))?;
-                    self.registry.blocks.by_key(&id(name, &at)?).ok_or_else(|| format!("{at}: \"{name}\" is not a block"))
-                };
-                let blocks = match b.get("blocks") {
-                    None => None,
-                    Some(Value::String(t)) if t.starts_with('#') => {
-                        let tag = id(&t[1..], &at)?;
-                        if self.registry.blocks.get_tag(&tag).is_none() {
-                            return Err(format!("{at}: \"{t}\" is not a block tag"));
-                        }
-                        Some(Blocks::Tag(tag))
+                if let Some(block) = p.get("block") {
+                    let mut b = obj(block, &p.at("block"))?;
+                    let at = b.at("blocks");
+                    let blocks = b.get("blocks").map(|v| self.blocks(v, &at)).transpose()?;
+                    let state = state_values(&mut b)?;
+                    b.done()?;
+                    if !self.offsets.contains(&offset) {
+                        self.offsets.push(offset);
                     }
-                    Some(Value::Array(list)) => Some(Blocks::Some(list.iter().map(one).collect::<Result<_, _>>()?)),
-                    Some(v) => Some(Blocks::Some(vec![one(v)?])),
-                };
-                let state = state_values(&mut b)?;
-                b.done()?;
-                if !self.offsets.contains(&offset) {
-                    self.offsets.push(offset);
+                    all.push(Cond::BlockAt { offset, blocks, state });
                 }
-                Cond::BlockAt { offset, blocks, state }
+                if let Some(k) = p.map.keys().find(|k| !p.seen.contains(&k.as_str())) {
+                    return Err(format!("{}: only `block`, `biomes` and `dimension` are read of a location", p.at(k)));
+                }
+                if all.len() == 1 { all.remove(0) } else { Cond::All(all) }
             }
-            "damage_source_properties" | "time_check" | "weather_check" | "entity_scores" | "enchantment_active_check" | "value_check" => {
+            "damage_source_properties" => {
+                self.need(Part::Origin, at);
+                self.need(Part::Damage, at);
+                let mut p = obj(o.need("predicate")?, &o.at("predicate"))?;
+                let mut tags = Vec::new();
+                for (i, t) in p.get("tags").map_or(Ok(&[][..]), |v| v.as_array().map(Vec::as_slice).ok_or_else(|| format!("{}: must be a list", p.at("tags"))))?.iter().enumerate() {
+                    let mut t = obj(t, &p.at(&format!("tags[{i}]")))?;
+                    let name = t.text("id")?.ok_or_else(|| format!("{}: missing", t.at("id")))?;
+                    let tag = id(name.trim_start_matches('#'), &t.at("id"))?;
+                    if self.registry.damage_types.get_tag(&tag).is_none() {
+                        return Err(format!("{}: \"{name}\" is not a damage type tag", t.at("id")));
+                    }
+                    tags.push((tag, t.boolean("expected", true)?));
+                    t.done()?;
+                }
+                let direct = p.map.contains_key("is_direct").then(|| p.boolean("is_direct", true)).transpose()?;
+                let source = p.get("source_entity").map(|v| self.entity_pred(v, &p.at("source_entity"))).transpose()?;
+                let direct_entity = p.get("direct_entity").map(|v| self.entity_pred(v, &p.at("direct_entity"))).transpose()?;
+                p.done()?;
+                Cond::Damage { tags, direct, source, direct_entity }
+            }
+            "time_check" | "weather_check" | "entity_scores" | "enchantment_active_check" | "value_check" => {
                 return Err(format!("{}: \"minecraft:{t}\" conditions aren't supported yet", o.at("type")));
             }
             other => return Err(format!("{}: \"{other}\" is not a loot condition", o.at("type"))),
         };
         o.done()?;
         Ok(c)
+    }
+
+    fn need(&mut self, part: Part, at: &str) {
+        self.needs.push((part, at.to_owned()));
+    }
+
+    fn blocks(&self, v: &Value, at: &str) -> Result<Blocks, String> {
+        Ok(match names(v, at, "block", &self.registry.blocks)? {
+            Names::Tag(tag) => Blocks::Tag(tag),
+            Names::Some(keys) => Blocks::Some(keys.iter().filter_map(|k| self.registry.blocks.by_key(k)).collect()),
+        })
     }
 
     fn item_pred(&self, v: &Value, at: &str) -> Result<ItemPred, String> {
@@ -1061,7 +1399,7 @@ impl<'r> Reader<'r> {
         Ok(p)
     }
 
-    fn entity_pred(&self, v: &Value, at: &str) -> Result<EntityPred, String> {
+    fn entity_pred(&mut self, v: &Value, at: &str) -> Result<EntityPred, String> {
         let mut o = obj(v, at)?;
         let mut p = EntityPred::default();
         if let Some(t) = o.text("minecraft:entity_type")? {
@@ -1084,6 +1422,45 @@ impl<'r> Reader<'r> {
                 p.flags.push((flag, v.as_bool().ok_or_else(|| format!("{}.{k}: must be true or false", o.at("minecraft:flags")))?));
             }
         }
+        if let Some(equipment) = o.get("minecraft:equipment") {
+            let at = o.at("minecraft:equipment");
+            for (slot, item) in equipment.as_object().ok_or_else(|| format!("{at}: must be an object"))? {
+                let slot = EquipmentSlot::by_name(slot).ok_or_else(|| format!("{at}: \"{slot}\" isn't a slot (mainhand, offhand, head, chest, legs, feet, body, saddle)"))?;
+                p.equipment.push((slot, self.item_pred(item, &join(&at, slot.name()))?));
+            }
+        }
+        if let Some(components) = o.get("minecraft:components") {
+            let at = o.at("minecraft:components");
+            for (name, v) in components.as_object().ok_or_else(|| format!("{at}: must be an object"))? {
+                let text = v.as_str().ok_or_else(|| format!("{at}.{name}: must be text"))?;
+                let unknown = || format!("{at}.{name}: there's no \"{text}\"");
+                p.kind.push(match name.as_str() {
+                    "minecraft:sheep/color" => Kind::SheepColor(DyeColor::from_serialized_name(text).ok_or_else(unknown)?),
+                    "minecraft:chicken/variant" => Kind::Chicken(id(text, &at)?),
+                    "minecraft:mooshroom/variant" => {
+                        Kind::Mooshroom([MooshroomVariant::Red, MooshroomVariant::Brown].into_iter().find(|m| m.serialized_name() == text).ok_or_else(unknown)?)
+                    }
+                    _ => return Err(format!("{at}: \"{name}\" isn't supported yet (sheep/color, chicken/variant, mooshroom/variant)")),
+                });
+            }
+        }
+        if let Some(sheep) = o.get("minecraft:type_specific/sheep") {
+            let mut s = obj(sheep, &o.at("minecraft:type_specific/sheep"))?;
+            p.kind.push(Kind::Sheep(s.map.contains_key("sheared").then(|| s.boolean("sheared", false)).transpose()?));
+            s.done()?;
+        }
+        if let Some(hook) = o.get("minecraft:type_specific/fishing_hook") {
+            let mut h = obj(hook, &o.at("minecraft:type_specific/fishing_hook"))?;
+            if h.map.contains_key("in_open_water") {
+                p.kind.push(Kind::InOpenWater(h.boolean("in_open_water", false)?));
+            }
+            h.done()?;
+        }
+        if let Some(vehicle) = o.get("minecraft:vehicle") {
+            // SteelMC stops at this check, and then the whole table gives nothing.
+            self.beyond = true;
+            p.kind.push(Kind::Riding(Box::new(self.entity_pred(vehicle, &o.at("minecraft:vehicle"))?)));
+        }
         if let Some(k) = o.map.keys().find(|k| !o.seen.contains(&k.as_str())) {
             return Err(format!("{}: entity predicate \"{k}\" isn't supported yet", o.at(k)));
         }
@@ -1103,9 +1480,13 @@ impl<'r> Reader<'r> {
                 };
                 let f = match t {
                     "set_count" => Function::SetCount { count: self.int_p(o.need("count")?, &o.at("count"))?, add: o.boolean("add", false)? },
-                    "explosion_decay" => Function::ExplosionDecay,
+                    "explosion_decay" => {
+                        self.need(Part::Explosion, at);
+                        Function::ExplosionDecay
+                    }
                     "discard" => Function::Discard,
                     "apply_bonus" => {
+                        self.need(Part::Tool, at);
                         let e = enchantment(&mut o)?;
                         let formula = o.text("formula")?.unwrap_or_default();
                         let params = o.get("parameters");
@@ -1121,11 +1502,14 @@ impl<'r> Reader<'r> {
                             _ => return Err(format!("{}: \"{formula}\" with these parameters is not a bonus formula", o.at("formula"))),
                         }
                     }
-                    "enchanted_count_increase" => Function::EnchantedCountIncrease {
-                        enchantment: enchantment(&mut o)?,
-                        count: self.float_p(o.need("count")?, &o.at("count"))?,
-                        limit: o.int("limit", 0)?,
-                    },
+                    "enchanted_count_increase" => {
+                        self.need(Part::Attacker, at);
+                        Function::EnchantedCountIncrease {
+                            enchantment: enchantment(&mut o)?,
+                            count: self.float_p(o.need("count")?, &o.at("count"))?,
+                            limit: o.int("limit", 0)?,
+                        }
+                    }
                     "limit_count" => {
                         let at = o.at("limit");
                         let mut l = obj(o.need("limit")?, &at)?;
@@ -1142,6 +1526,8 @@ impl<'r> Reader<'r> {
                     },
                     "sequence" => Function::Sequence(self.modifier(o.need("functions")?, &o.at("functions"))?),
                     "copy_components" => {
+                        self.need(Part::BlockEntity, at);
+                        self.beyond = true;
                         let source = o.text("source")?;
                         if source != Some("block_entity") {
                             return Err(format!("{}: only components of the \"block_entity\" are copied", o.at("source")));
@@ -1169,6 +1555,8 @@ impl<'r> Reader<'r> {
                         }
                     }
                     "copy_state" => {
+                        self.need(Part::BlockState, at);
+                        self.beyond = true;
                         let name = o.text("block")?.ok_or_else(|| format!("{}: missing", o.at("block")))?;
                         let block = self.registry.blocks.by_key(&id(name, &o.at("block"))?).ok_or_else(|| format!("{}: \"{name}\" is not a block", o.at("block")))?;
                         let at = o.at("properties");
@@ -1183,10 +1571,65 @@ impl<'r> Reader<'r> {
                         }
                         Function::CopyState { block, properties }
                     }
-                    "set_components" => Function::SetComponents(super::components::read(o.need("components")?, &o.at("components"), self.registry)?),
-                    "set_name" | "set_stew_effect" | "enchant_randomly" | "enchant_with_levels" | "exploration_map" | "set_enchantments" | "set_damage"
-                    | "set_potion" | "set_instrument" | "set_ominous_bottle_amplifier" => {
-                        return Err(format!("{}: \"minecraft:{t}\" isn't supported yet (`set_components` gives an item any component)", o.at("type")));
+                    "set_components" => {
+                        self.beyond = true;
+                        Function::SetComponents(super::components::read(o.need("components")?, &o.at("components"), self.registry)?)
+                    }
+                    "set_name" => {
+                        self.beyond = true;
+                        if o.map.contains_key("entity") {
+                            return Err(format!("{}: a name with parts from an entity isn't supported", o.at("entity")));
+                        }
+                        let component = match o.text("target")? {
+                            None | Some("custom_name") => "minecraft:custom_name",
+                            Some("item_name") => "minecraft:item_name",
+                            Some(other) => return Err(format!("{}: \"{other}\" isn't custom_name or item_name", o.at("target"))),
+                        };
+                        let components = serde_json::json!({ component: o.need("name")? });
+                        Function::SetComponents(super::components::read(&components, &o.at("name"), self.registry)?)
+                    }
+                    "set_enchantments" => {
+                        let at = o.at("enchantments");
+                        let mut levels = Vec::new();
+                        for (key, level) in o.need("enchantments")?.as_object().ok_or_else(|| format!("{at}: must be an object"))? {
+                            levels.push((self.known(key, &at, "enchantment", &self.registry.enchantments)?.key.clone(), self.int_p(level, &join(&at, key))?));
+                        }
+                        // As SteelMC goes through them, for the same random numbers.
+                        levels.sort_by_cached_key(|(k, _)| k.to_string());
+                        Function::SetEnchantments { levels, add: o.boolean("add", false)? }
+                    }
+                    "enchant_randomly" => {
+                        self.beyond = true;
+                        Function::EnchantRandomly { options: self.enchantment_options(&mut o)?, only_compatible: o.boolean("only_compatible", true)? }
+                    }
+                    "enchant_with_levels" => {
+                        self.beyond = true;
+                        Function::EnchantWithLevels { levels: self.int_p(o.need("levels")?, &o.at("levels"))?, options: self.enchantment_options(&mut o)? }
+                    }
+                    "set_damage" => Function::SetDamage { damage: self.float_p(o.need("damage")?, &o.at("damage"))?, add: o.boolean("add", false)? },
+                    "set_potion" => {
+                        let name = o.text("id")?.ok_or_else(|| format!("{}: missing", o.at("id")))?;
+                        Function::SetPotion(self.known(name, &o.at("id"), "potion", &self.registry.potions)?)
+                    }
+                    "set_stew_effect" => {
+                        self.beyond = true;
+                        let at = o.at("effects");
+                        let mut effects = Vec::new();
+                        for (i, e) in o.need("effects")?.as_array().ok_or_else(|| format!("{at}: must be a list"))?.iter().enumerate() {
+                            let mut e = obj(e, &format!("{at}[{i}]"))?;
+                            let name = e.text("type")?.ok_or_else(|| format!("{}: missing", e.at("type")))?;
+                            let effect = self.known(name, &e.at("type"), "effect", &self.registry.mob_effects)?;
+                            effects.push((effect, super::super::effects::works_at_once(&effect.key), self.int_p(e.need("duration")?, &e.at("duration"))?));
+                            e.done()?;
+                        }
+                        Function::SetStewEffect(effects)
+                    }
+                    "set_ominous_bottle_amplifier" => Function::SetOminousBottleAmplifier(self.int_p(o.need("amplifier")?, &o.at("amplifier"))?),
+                    "set_instrument" => {
+                        Function::SetInstrument(names(o.need("options")?, &o.at("options"), "instrument", &self.registry.instruments)?)
+                    }
+                    "exploration_map" => {
+                        return Err(format!("{}: \"minecraft:exploration_map\" isn't supported: SteelMC can't make a map to a structure yet", o.at("type")));
                     }
                     other => return Err(format!("{}: \"{other}\" is not an item modifier", o.at("type"))),
                 };
@@ -1194,6 +1637,15 @@ impl<'r> Reader<'r> {
                 Ok(Modifier::Function(Box::new(f), condition))
             }
         }
+    }
+
+    fn enchantment_options(&self, o: &mut Obj<'_>) -> Result<Option<Names>, String> {
+        let at = o.at("options");
+        o.get("options").map(|v| names(v, &at, "enchantment", &self.registry.enchantments)).transpose()
+    }
+
+    fn known<R: steel_registry::RegistryExt>(&self, name: &str, at: &str, word: &str, registry: &'r R) -> Result<&'static R::Entry, String> {
+        registry.by_key(&id(name, at)?).ok_or_else(|| format!("{at}: \"{name}\" is not a known {word}"))
     }
 
     fn int_p(&self, v: &Value, at: &str) -> Result<IntP, String> {
@@ -1252,14 +1704,17 @@ impl<'r> Reader<'r> {
 
 // ---- Applying the files ----
 
-/// Reads the mods' block loot tables (after the first tag resolve, before the late pass, so overrides are the
+/// Reads the mods' loot tables (after the first tag resolve, before the late pass, so overrides are the
 /// base every `change_drops` builds on). `data/<mod>/loot_table/blocks/<b>.json` is the mod's own block `b`'s
 /// drops, as `.drops(..)` would be; another namespace's replaces that block's table. Both get vanilla's tool
 /// rule (`correct_tool()`), which vanilla's JSON leaves to the block. A file whose conditions fail removes the
-/// table: the block drops nothing.
+/// table: the block drops nothing. Any other path is a table by that name, new or in the place of the one there.
 pub(crate) fn apply(reg: &mut super::super::Registrar<'_>, files: &[super::DataFile]) {
     use super::super::loot::{Declared, Loot as Drops, correct_tool};
     let mods: Vec<&str> = reg.out.mods.clone();
+    // Who put what in the place of another's table.
+    let mut replaced: HashMap<Identifier, &'static str> = HashMap::new();
+    let mut named = Vec::new();
     let mut predicates: HashMap<Identifier, Value> = HashMap::new();
     for (path, bytes) in super::tags::VANILLA_DATA {
         if let Some(p) = path.strip_prefix("data/minecraft/predicate/").and_then(|p| p.strip_suffix(".json"))
@@ -1268,7 +1723,7 @@ pub(crate) fn apply(reg: &mut super::super::Registrar<'_>, files: &[super::DataF
             predicates.insert(Identifier::vanilla(p.to_owned()), v);
         }
     }
-    let mut tables: HashSet<Identifier> = LOOT_TABLES.iter().map(|(_, t)| t.key.clone()).collect();
+    let mut tables: HashSet<Identifier> = vanilla_tables().iter().map(|(_, t)| t.key.clone()).collect();
     let mut loot = Vec::new();
     for f in files {
         match super::classify(&f.path) {
@@ -1309,13 +1764,15 @@ pub(crate) fn apply(reg: &mut super::super::Registrar<'_>, files: &[super::DataF
                 continue;
             }
         };
-        let Some(name) = key.path.strip_prefix("blocks/") else {
-            fail(reg, "only block tables (`loot_table/blocks/<block>.json`) are read yet; chest, entity and other tables come later".into());
-            continue;
-        };
-        let Some(block) = reg.registry.blocks.by_key(&Identifier::new(key.namespace.to_string(), name.to_owned())) else {
-            fail(reg, format!("there is no block \"{}:{name}\" for this table", key.namespace));
-            continue;
+        let block = match key.path.strip_prefix("blocks/") {
+            None => None,
+            Some(name) => match reg.registry.blocks.by_key(&Identifier::new(key.namespace.to_string(), name.to_owned())) {
+                Some(block) => Some(block),
+                None => {
+                    fail(reg, format!("there is no block \"{}:{name}\" for this table", key.namespace));
+                    continue;
+                }
+            },
         };
         let mut ctx = super::conditions::Ctx { mods: &mods, registry: &*reg.registry, tags_ready: true, warnings: Vec::new() };
         let met = json.as_object().is_some_and(|o| super::conditions::met(o, &mut ctx));
@@ -1326,6 +1783,7 @@ pub(crate) fn apply(reg: &mut super::super::Registrar<'_>, files: &[super::DataF
             let mut reader = Reader::new(reg.registry, &predicates, &tables);
             match reader.table(&json, "") {
                 Ok(t) => {
+                    named.append(&mut reader.named);
                     let offsets = &mut reg.out.loot_files.offsets;
                     for o in reader.offsets {
                         if !offsets.contains(&o) {
@@ -1340,9 +1798,27 @@ pub(crate) fn apply(reg: &mut super::super::Registrar<'_>, files: &[super::DataF
                 }
             }
         } else {
-            log::info!("[Weld API] {whose}: load conditions not met, so block \"{}\" drops nothing", block.key);
+            log::info!("[Weld API] {whose}: load conditions not met, so it gives nothing");
             Table { pools: Vec::new(), modifier: None }
         };
+        let sequence = json.get("random_sequence").and_then(Value::as_str).and_then(|s| s.parse().ok());
+        let Some(block) = block else {
+            if own(f, key) {
+                reg.out.loot_files.add_new(key, sequence);
+            } else if let Some(first) = replaced.insert(key.clone(), f.owner) {
+                fail(reg, format!("the table \"{key}\" is replaced by mods `{first}` and `{}`; only one may", f.owner));
+                continue;
+            } else if vanilla_tables().by_key(key).is_none() && !loot.iter().any(|(f, k)| k == key && own(f, k)) {
+                let near = did_you_mean(&key.to_string(), tables.iter().filter(|k| *k != key));
+                fail(reg, format!("there's no loot table \"{key}\" to replace{near} (the mod's own go under data/{}/loot_table/)", f.owner));
+                continue;
+            }
+            reg.out.loot_files.tables.insert(key.clone(), table);
+            continue;
+        };
+        if own(f, key) {
+            reg.out.loot_files.add_new(key, sequence);
+        }
         let id = block.id();
         let drops = Drops::new().when(correct_tool(), |l| l.preset(Drops::file(&key.to_string())));
         let modded = id.checked_sub(reg.out.vanilla_blocks);
@@ -1372,6 +1848,71 @@ pub(crate) fn apply(reg: &mut super::super::Registrar<'_>, files: &[super::DataF
             }
         }
         reg.out.loot_files.tables.insert(key.clone(), table);
+    }
+    change(reg, &tables);
+    named.extend(reg.out.loot_files.changed.keys().cloned());
+    read_vanillas(reg, &predicates, &tables, named);
+}
+
+impl FileTables {
+    fn add_new(&mut self, key: &Identifier, random_sequence: Option<Identifier>) {
+        self.new.push(Box::leak(Box::new(LootTable { key: key.clone(), param_set: Identifier::vanilla_static("generic"), random_sequence })));
+    }
+}
+
+/// `change_loot`, in the mods' order: each on what the ones before made of the table.
+fn change(reg: &mut super::super::Registrar<'_>, tables: &HashSet<Identifier>) {
+    let mut replaced: HashMap<Identifier, &'static str> = HashMap::new();
+    for (owner, name, loot) in std::mem::take(&mut reg.loot_changes) {
+        let mut wrong = |why: String| reg.errors.push(format!("mod `{owner}`: `change_loot(\"{name}\")`: {why}"));
+        let Some(key) = name.parse::<Identifier>().ok().filter(|k| tables.contains(k)) else {
+            wrong(format!("there's no such loot table{}", did_you_mean(&name, tables.iter())));
+            continue;
+        };
+        if key.path.starts_with("blocks/") {
+            wrong("a block's drops are changed with `change_drops`".into());
+            continue;
+        }
+        let (mut items, mut blocks, mut itself) = (Vec::new(), Vec::new(), false);
+        loot.names(&mut items, &mut blocks, &mut itself);
+        if itself || !blocks.is_empty() {
+            wrong("there's no block here to drop (`Loot::itself`, `ore`, `like` and the like are for blocks)".into());
+        }
+        for item in items {
+            if item.parse::<Identifier>().ok().and_then(|id| reg.registry.items.by_key(&id)).is_none() {
+                wrong(format!("\"{item}\" is not an item"));
+            }
+        }
+        if !loot.uses_current()
+            && let Some(first) = replaced.insert(key.clone(), owner).filter(|first| *first != owner)
+        {
+            wrong(format!("mod `{first}` replaces it too; one of them must keep what's there with `Loot::current()`"));
+        }
+        let current = reg.out.loot_files.changed.remove(&key).unwrap_or_else(|| Loot::file(&key.to_string()));
+        reg.out.loot_files.changed.insert(key, loot.with_current(current));
+    }
+}
+
+/// Vanilla's tables that mods name and SteelMC can't roll, from vanilla's own files.
+fn read_vanillas(reg: &mut super::super::Registrar<'_>, predicates: &HashMap<Identifier, Value>, tables: &HashSet<Identifier>, mut named: Vec<Identifier>) {
+    let mut seen = HashSet::new();
+    while let Some(key) = named.pop() {
+        if key.namespace != Identifier::VANILLA_NAMESPACE || !seen.insert(key.clone()) || reg.out.loot_files.tables.contains_key(&key) {
+            continue;
+        }
+        let path = format!("data/minecraft/loot_table/{}.json", key.path);
+        let Some((_, bytes)) = super::tags::VANILLA_DATA.iter().find(|(p, _)| *p == path) else { continue };
+        let json: Value = serde_json::from_slice(bytes).expect("vanilla's own file");
+        let mut reader = Reader::new(reg.registry, predicates, tables);
+        match reader.table(&json, "") {
+            Ok(table) => {
+                named.append(&mut reader.named);
+                if reader.beyond {
+                    reg.out.loot_files.vanilla.insert(key, table);
+                }
+            }
+            Err(why) => log::warn!("[Weld API] a mod uses vanilla's loot table \"{key}\", which gives nothing of its own yet: {why}"),
+        }
     }
 }
 
@@ -1420,8 +1961,8 @@ pub(super) mod tests {
 
     /// Bugs D11 to D13 for loot: a mod's file is its block's drops, with vanilla's tool rule; another
     /// namespace's overrides a table, and `Loot::like` follows it; a file whose conditions fail removes the
-    /// table; a second override, a replacing `change_drops` on an overridden block, a file next to `.drops`,
-    /// and tables that aren't block tables are errors naming the file.
+    /// table; a second override, a replacing `change_drops` on an overridden block, and a file next to `.drops`
+    /// are errors naming the file.
     #[test]
     fn files_give_drops_override_tables_and_conflicts_are_named() {
         use super::super::super::loot::{Env, Loot as Drops, Tier, Tool};
@@ -1441,7 +1982,6 @@ pub(super) mod tests {
             file("t", "data/t/loot_table/blocks/gem_ore.json", table_of("minecraft:diamond")),
             file("t", "data/t/loot_table/blocks/lamp.json", table_of("minecraft:diamond")),
             file("t", "data/t/loot_table/blocks/nope.json", table_of("minecraft:diamond")),
-            file("t", "data/t/loot_table/chests/box.json", table_of("minecraft:diamond")),
             file("t", "data/minecraft/loot_table/blocks/gravel.json", table_of("minecraft:flint")),
             file("u", "data/minecraft/loot_table/blocks/gravel.json", table_of("minecraft:stick")),
             file("u", "data/minecraft/loot_table/blocks/sand.json", absent),
@@ -1452,7 +1992,6 @@ pub(super) mod tests {
         assert_eq!(reg.errors, [
             "mod `t`: data/t/loot_table/blocks/lamp.json: block \"t:lamp\" has both `.drops(..)` and this file; keep one",
             "mod `t`: data/t/loot_table/blocks/nope.json: there is no block \"t:nope\" for this table",
-            "mod `t`: data/t/loot_table/chests/box.json: only block tables (`loot_table/blocks/<block>.json`) are read yet; chest, entity and other tables come later",
             "mod `u`: data/minecraft/loot_table/blocks/gravel.json: the table of \"minecraft:gravel\" is overridden by mods `t` and `u`; only one may replace it",
             "mod `u`: mods `t` and `u` both replace the drops of \"minecraft:gravel\" without `Loot::current()`; one of them must keep the drops as they stand",
         ]);
@@ -1462,7 +2001,7 @@ pub(super) mod tests {
             let mut rng = RandomSource::Legacy(LegacyRandom::from_seed(1));
             let empty = ItemStack::empty();
             let mut ctx = LootContext::new(&mut rng).with_tool(held.unwrap_or(&empty)).with_block_state(state);
-            let env = Env { block, state, mined_with: held, files: &r.loot_files };
+            let env = Env { block, state, mined_with: held, files: &r.loot_files, table: None };
             summary(loot.evaluate(&mut ctx, &env, REGISTRY.items.by_block(block)))
         };
         // The mod's own block: its file, inside vanilla's tool rule (run below on a vanilla block).
@@ -1490,7 +2029,7 @@ pub(super) mod tests {
             let state = REGISTRY.blocks.get_default_state_id(stone);
             let mut rng = RandomSource::Legacy(LegacyRandom::from_seed(1));
             let mut ctx = LootContext::new(&mut rng).with_tool(held).with_block_state(state);
-            let env = Env { block: stone, state, mined_with: Some(held), files: &r.loot_files };
+            let env = Env { block: stone, state, mined_with: Some(held), files: &r.loot_files, table: None };
             summary(stone_loot.evaluate(&mut ctx, &env, REGISTRY.items.by_block(stone)))
         };
         assert_eq!(drops(&ItemStack::empty()), Ok(vec![]), "stone by hand drops nothing");
@@ -1505,7 +2044,7 @@ pub(super) mod tests {
     fn every_vanilla_block_table_drops_as_steelmc_compiled_it() {
         init_globals();
         let predicates: HashMap<Identifier, Value> = vanilla("predicate").into_iter().collect();
-        let tables: HashSet<Identifier> = LOOT_TABLES.iter().map(|(_, t)| t.key.clone()).collect();
+        let tables: HashSet<Identifier> = vanilla_tables().iter().map(|(_, t)| t.key.clone()).collect();
         let mut files = FileTables::default();
         let mut refused: HashMap<String, usize> = HashMap::new();
         for (key, json) in vanilla("loot_table").into_iter().filter(|(k, _)| k.path.starts_with("blocks/")) {
@@ -1543,7 +2082,7 @@ pub(super) mod tests {
         let mut only_here = HashSet::new();
         for key in keys {
             let block = REGISTRY.blocks.by_key(&Identifier::vanilla(key.path.trim_start_matches("blocks/").to_owned()));
-            let compiled = LOOT_TABLES.by_key(key).unwrap();
+            let compiled = vanilla_tables().by_key(key).unwrap();
             // Up to 8 states, spread over the block's range.
             let states: Vec<BlockStateId> = block.map_or_else(Vec::new, |b| {
                 let base = REGISTRY.blocks.get_base_state_id(b).0;
@@ -1589,11 +2128,227 @@ pub(super) mod tests {
         assert!((40..=48).contains(&only_here.len()), "{only_here:?}");
     }
 
+    /// The same for every table that isn't a block's (9h-2): chests, mobs, fishing, gifts and the rest. Those SteelMC can't
+    /// roll must roll here; the only things refused are a map to a structure and what mobs SteelMC doesn't have are (a frog's
+    /// kind, a slime's size, a raid's captain).
+    #[test]
+    fn every_other_vanilla_table_rolls_as_steelmc_compiled_it() {
+        use crate::loot::{DamageSourceInfo, EntityEquipmentRef, EntityEquipmentSlots, EntityRefFlags};
+        init_globals();
+        let predicates: HashMap<Identifier, Value> = vanilla("predicate").into_iter().collect();
+        let names: HashSet<Identifier> = vanilla_tables().iter().map(|(_, t)| t.key.clone()).collect();
+        let (mut files, mut refused, mut beyond) = (FileTables::default(), Vec::new(), HashSet::new());
+        for (key, json) in vanilla("loot_table").into_iter().filter(|(k, _)| !k.path.starts_with("blocks/")) {
+            let mut reader = Reader::new(&REGISTRY, &predicates, &names);
+            match reader.table(&json, "") {
+                Ok(t) => {
+                    if reader.beyond {
+                        beyond.insert(key.clone());
+                    }
+                    files.tables.insert(key, t);
+                }
+                Err(e) => refused.push((key, e)),
+            }
+        }
+        let expected = ["exploration_map", "frog/variant", "type_specific/cube_mob", "type_specific/raider"];
+        let surprising: Vec<_> = refused.iter().filter(|(_, e)| !expected.iter().any(|x| e.contains(x))).collect();
+        assert!(surprising.is_empty(), "{surprising:#?}");
+        let mut sword = EntityEquipmentSlots::default();
+        let mut held = ItemStack::new(&vanilla_items::DIAMOND_SWORD);
+        held.set_enchantments(&[(Identifier::vanilla_static("looting"), 2)], false);
+        sword[EquipmentSlot::MainHand.index()] = held;
+        let id = |name: &'static str| -> &'static Identifier { Box::leak(Box::new(Identifier::vanilla_static(name))) };
+        let being = |name, on_fire, is_baby| EntityRef {
+            entity_type: Some(id(name)),
+            flags: EntityRefFlags { is_on_fire: on_fire, is_baby, ..EntityRefFlags::default() },
+            equipment: Some(EntityEquipmentRef::new(&sword)),
+            ..EntityRef::default()
+        };
+        let sheep = EntityRef { sheep_color: Some(DyeColor::Red), sheep_sheared: Some(false), ..being("sheep", false, false) };
+        let cow = EntityRef { mooshroom_variant: Some(MooshroomVariant::Brown), ..being("mooshroom", false, false) };
+        let hook = EntityRef { fishing_hook_open_water: Some(true), ..being("fishing_bobber", false, false) };
+        let chicken = EntityRef { chicken_variant: Some(id("warm")), ..being("chicken", true, false) };
+        let who = [None, Some(sheep), Some(cow), Some(hook), Some(chicken), Some(being("skeleton", true, true)), Some(being("creeper", false, false))];
+        let damage = DamageSourceInfo { damage_type: Some(id("fireball")), tags: &[], is_direct: false };
+        let shears = ItemStack::new(&vanilla_items::SHEARS);
+        let (mut runs, mut differ, mut only_here) = (0, Vec::new(), HashSet::new());
+        // Those Example Gems and Weld's own test changes add to are rolled by Weld, also when SteelMC is asked.
+        let changed = &super::super::super::registered().expect("the mods are registered").loot_files;
+        // And its loot event adds to the dungeon's chest.
+        let by_event = Identifier::vanilla_static("chests/simple_dungeon");
+        for key in files.tables.keys().filter(|k| !changed.has(k) && **k != by_event) {
+            let compiled = vanilla_tables().by_key(key).expect("SteelMC has it");
+            for this in who {
+                for attacked in [false, true] {
+                    for seed in 0..24 {
+                        let run = |ours: bool| {
+                            let mut rng = RandomSource::Legacy(LegacyRandom::from_seed(seed));
+                            let mut ctx = LootContext::new(&mut rng).with_tool(&shears).with_luck(1.0).with_origin(glam::DVec3::ZERO);
+                            ctx.this_entity = this;
+                            if attacked {
+                                ctx = ctx.with_killed_by_player(true).with_damage_source(damage);
+                                ctx.killer_entity = Some(being("skeleton", false, false));
+                                ctx.direct_killer_entity = Some(being("fireball", false, false));
+                            }
+                            let items = if ours { files.items(key, &mut ctx) } else { compiled.get_random_items(&mut ctx) };
+                            (items.map_err(|e| e.to_string()), rng.next_i32())
+                        };
+                        runs += 1;
+                        let (ours, theirs) = (run(true), run(false));
+                        if theirs.0.is_err() {
+                            only_here.insert(key.clone());
+                        } else if ours != theirs && differ.len() < 8 {
+                            differ.push(format!("{key} seed {seed}:\n  ours   {ours:?}\n  theirs {theirs:?}"));
+                        }
+                        // A table that names a refused one can't be rolled here either.
+                        let misses = ours.0.as_ref().is_err_and(|e| !refused.iter().any(|(r, _)| e.contains(&*r.path)));
+                        assert!(!misses, "{key}: {ours:?}");
+                    }
+                }
+            }
+        }
+        println!("{} tables, {runs} rolls equal; refused {refused:#?}; {} SteelMC can't always roll", files.tables.len(), only_here.len());
+        assert!(differ.is_empty(), "{}", differ.join("\n"));
+        assert!(files.tables.len() > 225, "{}", files.tables.len());
+        let wrong: Vec<_> = only_here.iter().filter(|k| !beyond.contains(*k)).collect();
+        println!("not marked as beyond SteelMC: {wrong:?}");
+    }
+
+    /// What the chests' functions make: enchantments that fit the item, books, damage, stews, bottles, horns.
+    #[test]
+    fn chest_functions_change_the_item() {
+        use steel_registry::data_components::vanilla_components::{CUSTOM_NAME, INSTRUMENT, ITEM_NAME, POTION_CONTENTS, SUSPICIOUS_STEW_EFFECTS};
+        init_globals();
+        let (none, names) = (HashMap::new(), HashSet::new());
+        let roll = |item: &str, function: Value, seed: u64| {
+            let json = serde_json::json!({"type": "minecraft:chest", "pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": item, "modifier": function}]}]});
+            let mut files = FileTables::default();
+            let key = Identifier::vanilla_static("x");
+            files.tables.insert(key.clone(), Reader::new(&REGISTRY, &none, &names).table(&json, "").expect("it reads"));
+            let mut rng = RandomSource::Legacy(LegacyRandom::from_seed(seed));
+            files.items(&key, &mut LootContext::new(&mut rng)).expect("it rolls").remove(0)
+        };
+        let mut seen = HashSet::new();
+        for seed in 0..200 {
+            let sword = roll("minecraft:iron_sword", serde_json::json!({"type": "minecraft:enchant_randomly", "options": "#minecraft:on_random_loot"}), seed);
+            let list: Vec<(Identifier, u32)> = sword.get_enchantments().expect("enchanted").iter().map(|(k, l)| (k.clone(), *l)).collect();
+            assert_eq!(list.len(), 1);
+            let e = REGISTRY.enchantments.by_key(&list[0].0).unwrap();
+            assert!(e.can_enchant(sword.item) && (1..=e.max_level).contains(&list[0].1), "{list:?}");
+            seen.insert(list[0].0.clone());
+            let book = roll("minecraft:book", serde_json::json!({"type": "minecraft:enchant_with_levels", "levels": 30}), seed);
+            assert!(book.is(&vanilla_items::ENCHANTED_BOOK) && book.get_enchantments_for_crafting().is_some_and(|e| !e.is_empty()));
+            let pick = roll("minecraft:iron_pickaxe", serde_json::json!({"type": "minecraft:set_damage", "damage": {"type": "minecraft:uniform", "min": 0.2, "max": 0.4}}), seed);
+            let left = 1.0 - pick.get_damage_value() as f32 / pick.get_max_damage() as f32;
+            assert!((0.19..=0.41).contains(&left), "{left}");
+        }
+        assert!(seen.len() > 5, "{seen:?}");
+        let stew = roll("minecraft:suspicious_stew", serde_json::json!({"type": "minecraft:set_stew_effect", "effects": [{"type": "minecraft:blindness", "duration": 5}]}), 1);
+        assert_eq!(stew.get(SUSPICIOUS_STEW_EFFECTS).unwrap().effects()[0].duration(), 100);
+        let stew = roll("minecraft:suspicious_stew", serde_json::json!({"type": "minecraft:set_stew_effect", "effects": [{"type": "minecraft:saturation", "duration": 5}]}), 1);
+        assert_eq!(stew.get(SUSPICIOUS_STEW_EFFECTS).unwrap().effects()[0].duration(), 5);
+        assert!(roll("minecraft:goat_horn", serde_json::json!({"type": "minecraft:set_instrument", "options": "#minecraft:regular_goat_horns"}), 1).get(INSTRUMENT).is_some());
+        assert!(roll("minecraft:potion", serde_json::json!({"type": "minecraft:set_potion", "id": "minecraft:healing"}), 1).get(POTION_CONTENTS).is_some());
+        let named = roll("minecraft:stick", serde_json::json!({"type": "minecraft:set_name", "name": {"text": "Twig"}, "target": "item_name"}), 1);
+        assert!(named.get(ITEM_NAME).is_some() && named.get(CUSTOM_NAME).is_none());
+    }
+
+    /// Files and `change_loot` for tables that aren't a block's: a mod's own, vanilla's replaced, two changes on one table,
+    /// one SteelMC can't roll by itself, and the mistakes.
+    #[test]
+    fn other_tables_come_from_files_and_changes() {
+        use super::super::super::loot::Loot as Drops;
+        use steel_registry::Registry;
+        init_globals();
+        let chest = |item: &str| serde_json::json!({"type": "minecraft:chest", "pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": item}]}]});
+        let within = |table: &str| serde_json::json!({"pools": [{"rolls": 1, "entries": [{"type": "minecraft:loot_table", "value": table}]}]});
+        let mut registry = Registry::new_vanilla();
+        let mut reg = super::super::super::Registrar::new(&mut registry);
+        reg.out.mods = vec!["t", "u"];
+        reg.owner = "t";
+        reg.change_loot("minecraft:chests/simple_dungeon", Drops::current().item("minecraft:stick").count(9));
+        reg.change_loot("t:chests/box", Drops::new().item("minecraft:apple"));
+        reg.owner = "u";
+        reg.change_loot("minecraft:chests/simple_dungeon", Drops::new().item("minecraft:bone").preset(Drops::current()));
+        apply(&mut reg, &[
+            file("t", "data/t/loot_table/chests/box.json", chest("minecraft:diamond")),
+            file("t", "data/t/loot_table/chests/loop.json", within("t:chests/loop")),
+            file("t", "data/t/loot_table/chests/both.json", within("minecraft:chests/igloo_chest")),
+            file("u", "data/minecraft/loot_table/chests/igloo_chest.json", chest("minecraft:snowball")),
+        ]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let files = &reg.out.loot_files;
+        let give = |key: &str| {
+            let mut rng = RandomSource::Legacy(LegacyRandom::from_seed(3));
+            summary(files.items(&key.parse().unwrap(), &mut LootContext::new(&mut rng).with_origin(glam::DVec3::ZERO))).expect("it rolls")
+        };
+        assert_eq!(give("t:chests/box"), [("minecraft:apple".into(), 1)]);
+        assert_eq!(give("t:chests/loop"), []);
+        assert_eq!(give("t:chests/both"), [("minecraft:snowball".into(), 1)], "vanilla's, as replaced");
+        let dungeon = give("minecraft:chests/simple_dungeon");
+        assert!(dungeon.len() > 3, "vanilla's own is there too, though SteelMC can't roll it: {dungeon:?}");
+        assert_eq!((&dungeon[0], dungeon.last().unwrap()), (&("minecraft:bone".into(), 1), &("minecraft:stick".into(), 9)));
+        assert_eq!(files.new.len(), 3, "the mods' own names");
+
+        let mut registry = Registry::new_vanilla();
+        let mut reg = super::super::super::Registrar::new(&mut registry);
+        reg.out.mods = vec!["t", "u"];
+        reg.owner = "t";
+        reg.change_loot("minecraft:chests/simple_dungeom", Drops::current());
+        reg.change_loot("minecraft:blocks/stone", Drops::current());
+        reg.change_loot("minecraft:chests/igloo_chest", Drops::itself());
+        reg.change_loot("minecraft:chests/ancient_city", Drops::current().item("t:nothing"));
+        reg.change_loot("minecraft:entities/pig", Drops::nothing());
+        reg.owner = "u";
+        reg.change_loot("minecraft:entities/pig", Drops::nothing());
+        let killed = serde_json::json!({"type": "minecraft:chest", "pools": [{"rolls": 1, "condition": {"type": "minecraft:killed_by_player"}, "entries": []}]});
+        apply(&mut reg, &[
+            file("t", "data/t/loot_table/chests/killed.json", killed),
+            file("t", "data/t/loot_table/chests/type.json", serde_json::json!({"type": "minecraft:chets"})),
+            file("t", "data/minecraft/loot_table/chests/simple_dungeom.json", chest("minecraft:bone")),
+            file("t", "data/minecraft/loot_table/chests/igloo_chest.json", chest("minecraft:bone")),
+            file("u", "data/minecraft/loot_table/chests/igloo_chest.json", chest("minecraft:bone")),
+        ]);
+        for want in [
+            "`change_loot(\"minecraft:blocks/stone\")`: a block's drops are changed with `change_drops`",
+            "`change_loot(\"minecraft:chests/igloo_chest\")`: there's no block here to drop",
+            "`change_loot(\"minecraft:chests/ancient_city\")`: \"t:nothing\" is not an item",
+            "mod `u`: `change_loot(\"minecraft:entities/pig\")`: mod `t` replaces it too",
+            "killed.json: pools[0].condition: a \"minecraft:chest\" table has no LastPlayer to look at",
+            "type.json: type: \"chets\" isn't a kind of loot table",
+            "there's no loot table \"minecraft:chests/simple_dungeom\" to replace",
+            "igloo_chest.json: the table \"minecraft:chests/igloo_chest\" is replaced by mods `t` and `u`",
+        ] {
+            assert!(reg.errors.iter().any(|e| e.contains(want)), "{want}: {:#?}", reg.errors);
+        }
+        assert_eq!(reg.errors.len(), 8, "{:#?}", reg.errors);
+    }
+
+    /// In a world: SteelMC's own list has a mod's table, its own roll of a changed table is Weld's, `on_loot` sees both, and
+    /// `drop_loot` drops the items.
+    #[test]
+    fn steelmcs_rolls_use_the_mods_tables() {
+        use crate::loot::LOOT_TABLES;
+        init_globals();
+        let roll = |key: &str| {
+            let table = LOOT_TABLES.by_key(&key.parse().unwrap()).unwrap_or_else(|| panic!("{key} is in the list"));
+            let mut rng = RandomSource::Legacy(LegacyRandom::from_seed(5));
+            summary(table.get_random_items(&mut LootContext::new(&mut rng).with_origin(glam::DVec3::ZERO))).expect("it rolls")
+        };
+        let shrine = roll("example_gems:chests/ruby_shrine");
+        assert!((2..=5).contains(&shrine.len()), "{shrine:?}");
+        assert!(roll("minecraft:chests/spawn_bonus_chest").contains(&("minecraft:stick".into(), 63)), "`register_test_changes`");
+        let fixture = crate::test_support::fresh_test_world("drop_loot");
+        crate::test_support::insert_ready_full_chunk(&fixture.world, steel_utils::ChunkPos::new(0, 0));
+        // This world has no random sequences: only a table without one can be rolled there.
+        drop_at(&fixture.world, "t", BlockPos::new(3, 64, 3), &"t:nothing".parse().unwrap());
+    }
+
     /// Vanilla's own table for one block, read by Weld.
     fn vanilla_table(name: &str) -> (FileTables, Identifier) {
         let key = Identifier::vanilla(format!("blocks/{name}"));
         let predicates: HashMap<Identifier, Value> = vanilla("predicate").into_iter().collect();
-        let tables: HashSet<Identifier> = LOOT_TABLES.iter().map(|(_, t)| t.key.clone()).collect();
+        let tables: HashSet<Identifier> = vanilla_tables().iter().map(|(_, t)| t.key.clone()).collect();
         let json = vanilla("loot_table").into_iter().find(|(k, _)| *k == key).expect("a vanilla table").1;
         let mut reader = Reader::new(&REGISTRY, &predicates, &tables);
         let table = reader.table(&json, "").expect("it reads");

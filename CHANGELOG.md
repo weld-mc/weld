@@ -14,10 +14,17 @@ Design: `docs/design/step9h.md`. Nothing new in Weld Client.
 - **Vanilla's features stay where they were** for a seed: a mod's come after them.
 - What would stop the server while it makes some far chunk (an empty list, a tag that doesn't exist, a loop, ..) is an
   error at start, all of them at once.
+- **Loot of every kind**: `data/<mod>/loot_table/<any path>.json` is a table for chests, mobs, fishing, gifts and the rest,
+  in vanilla's format; under vanilla's name it replaces vanilla's. The functions chests use are read too (`enchant_randomly`,
+  `enchant_with_levels`, `set_enchantments`, `set_damage`, `set_potion`, `set_name`, ..), a biome or dimension as a condition, and what kind
+  of damage killed a mob. A condition that can't work in that kind of table is an error at start.
+- `reg.change_loot("minecraft:chests/village/village_weaponsmith", Loot::current().chance(0.5, |l| l.item("example_gems:ruby")))`
+  adds to a table (or replaces it) without a file; mods' changes add up. `ctx.world().drop_loot(pos, table)` drops one roll.
 - The weaver: `[[insert]]` can copy a file of the server's (`copy`, `rename`), and a hook's target can be a `static` set up by
   a `LazyLock`.
 - WebAssembly mods: WIT `weld:api@0.1.19`; `weld-mod` gains the same calls.
-- Example Gems: **ruby ore generates**, about six small veins in each chunk.
+- Example Gems: **ruby ore generates**, about six small veins in each chunk; rubies in village weaponsmiths' chests and now and
+  then on a blaze; `/gems treasure`.
 
 ## Next (branch `holiday`): Phase 2 step 9g, sounds, particles, effects and more
 

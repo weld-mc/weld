@@ -121,6 +121,14 @@ impl<'a> Registrar<'a> {
         self.changes.push(Change { owner, block: block.block_key(), loot });
     }
 
+    /// Changes any other loot table, vanilla's or a mod's: chests, mobs, fishing and so on. `Loot::current()` is what it
+    /// gives as it stands: `reg.change_loot("minecraft:chests/simple_dungeon", Loot::current().chance(0.3, |l|
+    /// l.item("ruby:ruby")))`. For a mob, an enchantment's level is the one on its attacker's weapon.
+    pub fn change_loot(&mut self, table: &str, loot: Loot) {
+        let owner = self.owner;
+        self.loot_changes.push((owner, table.to_owned(), loot));
+    }
+
     /// Records the current mod's place in load order the first time it changes drops or goes through blocks
     /// (both happen in `register`, in load order), so changes apply in that order even when one mod's come
     /// from the late pass and another's straight from `register`.
@@ -283,6 +291,7 @@ pub(crate) fn register_test_changes(reg: &mut Registrar<'_>) {
     );
     // `current()` keeps vanilla's tool rule for vanilla's drops only: the stick drops with any tool.
     reg.change_drops("minecraft:deepslate_diamond_ore", Loot::current().item("minecraft:stick"));
+    reg.change_loot("minecraft:chests/spawn_bonus_chest", Loot::current().item("minecraft:stick").count(63));
     reg.blocks().with_tag("c:ores").each(|_, ore| {
         TEST_EACH_SAW.lock().unwrap().push((ore.name(), ore.tier()));
     });

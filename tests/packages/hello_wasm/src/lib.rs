@@ -421,6 +421,8 @@ pub fn register(reg: &mut Registrar) {
     reg.ore("tin").replaces("minecraft:stone", "minecraft:iron_ore").vein(4).one_in(2).between(0, 40).even().in_biomes("minecraft:plains").register();
     reg.generate("lamp_post", Step::VegetalDecoration, "minecraft:plains");
     reg.dont_generate("minecraft:ore_dirt", "minecraft:plains");
+    // Other loot than blocks' (step 9h-2): a changed table, and one of its own.
+    reg.change_loot("minecraft:chests/simple_dungeon", Loot::current().item("minecraft:stick").count(7));
 }
 
 fn is_lit(state: &State) -> bool {

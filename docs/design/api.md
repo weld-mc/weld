@@ -333,8 +333,8 @@ gems:rubby`, so one start lists them all.
 - `data/<mod>/loot_table/blocks/<block>.json` gives the mod's block its drops, exactly as `.drops(..)` would;
   both on one block is an error.
 - **The tool rule**: a table read from a file is wrapped in `correct_tool()` when its block requires the correct
-  tool, so an ore mined by hand drops nothing, as in vanilla (vanilla's JSON leaves that rule to the block). Other tables (chests, entities, gameplay) are refused until 9h and 9i (chest loot
-  stays `on_loot`).
+  tool, so an ore mined by hand drops nothing, as in vanilla (vanilla's JSON leaves that rule to the block). Other tables (chests, entities, gameplay)
+  came with 9h-2 (`step9h.md`).
 - `data/<other>/loot_table/blocks/<b>.json` (vanilla's or another mod's block) **replaces** its table. Overrides are the base: they
   apply before every mod's `change_drops` (as Fabric applies a replaced table first, with code changes on top),
   so `Loot::current()` sees the file. `Loot::like("minecraft:b")` and blocks made with `copy_of` follow the
@@ -500,8 +500,8 @@ purpose (`random_sequence`, `__comment`, ...), listed in one place.
   drops (an error next to `.drops(..)`); another namespace's overrides (vanilla's through `changed`, a mod's in
   place, its owner kept); both are wrapped in `correct_tool()`. `Loot::like` follows an override. An override
   seeds `change_drops`' replaced map, so a replacing change on it stops the start naming both, as do two
-  overrides. A file whose conditions fail removes the table (the block drops nothing). Only block tables are
-  read; others are refused until 9h/9i.
+  overrides. A file whose conditions fail removes the table (the block drops nothing). Only block tables were
+  read here; the others came with 9h-2.
 - **Example Gems**: the ruby block's drops became `data/example_gems/loot_table/blocks/ruby_block.json`.
 
 ### Open questions

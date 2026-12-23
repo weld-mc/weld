@@ -52,6 +52,11 @@ const NO_COLOR: u32 = 0xFF_FF_FF;
 /// Vanilla's effects that work at once.
 const INSTANT: [&str; 3] = ["minecraft:instant_health", "minecraft:instant_damage", "minecraft:saturation"];
 
+/// Whether a vanilla effect works at once instead of lasting.
+pub(crate) fn works_at_once(key: &Identifier) -> bool {
+    INSTANT.contains(&key.to_string().as_str())
+}
+
 /// A mod's effect.
 pub struct EffectDef {
     pub id: Identifier,
@@ -292,7 +297,7 @@ impl<'r, 'a> PotionBuilder<'r, 'a> {
                 errors.push(missing("effect", effect, "an effect", known.iter().map(|(_, e)| &e.key)));
                 continue;
             };
-            let at_once = INSTANT.contains(&found.key.to_string().as_str()) || reg.out.effects.iter().any(|e| e.id == found.key && e.is_instant());
+            let at_once = works_at_once(&found.key) || reg.out.effects.iter().any(|e| e.id == found.key && e.is_instant());
             let ticks = if at_once { 1 } else { *ticks };
             if !(1..=256).contains(level) || !(ticks == -1 || ticks > 0) {
                 errors.push(format!("effect: \"{effect}\" needs ticks above 0 (or -1 for good) and a level of 1 to 256"));

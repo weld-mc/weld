@@ -3267,6 +3267,11 @@ pub mod hooks {
             let list: Vec<(String, i32)> = items.into_iter().map(|(k, n)| (k.to_owned(), n)).collect();
             self.0.drop_items(host_pos(at), &list);
         }
+        /// Rolls a loot table and drops what it gives at `pos`: `world.drop_loot(pos, "ruby:chests/shrine")`. Any table that
+        /// isn't a block's, vanilla's or a mod's; an unknown one is skipped with an error in the log.
+        pub fn drop_loot(&self, at: Pos, table: &str) {
+            self.0.drop_loot(host_pos(at), table);
+        }
         /// Moves up to `n` items from the block at `from` to the one at `to`, as a hopper would: vanilla's containers and
         /// mods', each by its own rules for what goes in and out. Only `item`, or anything for `None`:
         /// `world.move_items(chest, ctx.pos(), "minecraft:coal", 1)`. Nothing moves where there's no container.
@@ -4004,15 +4009,16 @@ impl Registrar {
     /// Changes the drops of a block this mod doesn't own (vanilla's or another mod's); `Loot::current()` is
     /// its drops as they stand. Applied once every mod has registered, in load order.
     pub fn change_drops(&mut self, block: impl BlockName, loot: loot::Loot) {
-        let nodes = loot.to_nodes();
-        let current: Vec<u32> = nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| matches!(n, loot::Node::Current))
-            .map(|(i, _)| u32::try_from(i).expect("fewer than 4 billion loot nodes"))
-            .collect();
-        let nodes: Vec<_> = nodes.into_iter().map(wire_node).collect();
+        let (nodes, current) = changed_loot(&loot);
         host::change_drops(&block.block_key(), &nodes, &current);
+    }
+
+    /// Changes any other loot table, vanilla's or a mod's: chests, mobs, fishing and so on. `Loot::current()` is what it
+    /// gives as it stands: `reg.change_loot("minecraft:chests/simple_dungeon", Loot::current().chance(0.3, |l|
+    /// l.item("ruby:ruby")))`. For a mob, an enchantment's level is the one on its attacker's weapon.
+    pub fn change_loot(&mut self, table: &str, loot: loot::Loot) {
+        let (nodes, current) = changed_loot(&loot);
+        host::change_loot(table, &nodes, &current);
     }
 
     /// Starts a new block, `<mod id>:<name>`. Needs `copy_of`; finish with `register()`.
@@ -4460,6 +4466,13 @@ impl OtherBlock {
     pub const fn tier(&self) -> Option<loot::Tier> {
         self.tier
     }
+}
+
+/// The nodes of a change, and which of them stand for `Loot::current()`.
+fn changed_loot(loot: &loot::Loot) -> (Vec<host::LootNode>, Vec<u32>) {
+    let nodes = loot.to_nodes();
+    let current = (0u32..).zip(&nodes).filter(|(_, n)| matches!(n, loot::Node::Current)).map(|(i, _)| i).collect();
+    (nodes.into_iter().map(wire_node).collect(), current)
 }
 
 /// What `change_drops` takes: an `OtherBlock` or a block id.
