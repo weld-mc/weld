@@ -519,6 +519,14 @@ pub mod events_ii {
             };
             Self(host::find_entity(&id).unwrap_or_else(|| gone(id)))
         }
+        /// Sends a player a chat message; nothing for anyone else.
+        pub fn tell(&self, message: &str) {
+            host::message_to(&self.0.uuid, message, false);
+        }
+        /// Shows a player a line above their hotbar, for a moment (again and again to keep it there); nothing for anyone else.
+        pub fn show_above_hotbar(&self, message: &str) {
+            host::message_to(&self.0.uuid, message, true);
+        }
         fn ask(&self, what: &host::EntityChange) {
             host::change_entity(&self.0.uuid, what);
         }
@@ -2396,6 +2404,7 @@ pub mod commands {
 
 pub mod prelude {
     pub use super::attributes::{Change, ModAttribute, WornIn};
+    pub use super::effects::{EffectContext, ModEffect, ModPotion};
     pub use super::commands::{Arg, CommandError, CommandEvent, SuggestContext, argument, literal};
     pub use super::events::Verdict;
     pub use super::events_ii::{EntityView, UseVerdict};
@@ -2485,6 +2494,153 @@ pub mod attributes {
             WornIn::Body => host::WornIn::Body,
             WornIn::Saddle => host::WornIn::Saddle,
         }
+    }
+}
+
+/// Effects and potions (step9g.md): `let sight = reg.effect("ruby_sight").beneficial().every(20, |ctx| ..).register();`, then
+/// `ctx.player().give_effect(sight, 600, 1)`; `reg.potion("ruby_sight").effect(sight, 3600, 1).register()` bottles it.
+pub mod effects {
+    use std::cell::RefCell;
+
+    use super::attributes::Change;
+    use super::events_ii::EntityView;
+    use super::hooks::{Pos, World};
+    use super::{host, host_hooks};
+
+    /// The same file as woven mods'.
+    #[path = "../../../../mods/steel/weld_api/src/effect.rs"]
+    mod words;
+    pub use words::{EffectKind, EffectSpec, ModEffect, ModPotion, PotionSpec};
+
+    type EffectHook = Box<dyn Fn(&EffectContext<'_>) + Send + Sync>;
+
+    thread_local! {
+        static HOOKS: RefCell<Vec<EffectHook>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn store(hook: impl Fn(&EffectContext<'_>) + Send + Sync + 'static) -> u32 {
+        HOOKS.with_borrow_mut(|v| {
+            v.push(Box::new(hook));
+            u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
+        })
+    }
+
+    /// An effect being added (`Registrar::effect`).
+    #[must_use = "finish the effect with .register()"]
+    pub struct EffectBuilder {
+        name: String,
+        spec: EffectSpec,
+        every: Option<(u32, u32)>,
+        on_start: Option<u32>,
+        on_end: Option<u32>,
+        instant: Option<u32>,
+    }
+    impl EffectBuilder {
+        pub(crate) fn new(name: &str) -> Self {
+            Self { name: name.to_owned(), spec: EffectSpec::default(), every: None, on_start: None, on_end: None, instant: None }
+        }
+        words::effect_words!();
+        /// Runs every `ticks` ticks while someone has it (20 are a second), the first time that long after it started or was
+        /// loaded.
+        pub fn every(mut self, ticks: u32, hook: impl Fn(&EffectContext<'_>) + Send + Sync + 'static) -> Self {
+            self.every = Some((ticks, store(hook)));
+            self
+        }
+        /// Runs when someone gets it, not when it's given again while they have it.
+        pub fn on_start(mut self, hook: impl Fn(&EffectContext<'_>) + Send + Sync + 'static) -> Self {
+            self.on_start = Some(store(hook));
+            self
+        }
+        /// Runs once when it's over, however it ended: its time, milk, a command, a mod, or their death. Not when they leave.
+        pub fn on_end(mut self, hook: impl Fn(&EffectContext<'_>) + Send + Sync + 'static) -> Self {
+            self.on_end = Some(store(hook));
+            self
+        }
+        /// Makes it one that works at once, as instant health: this runs when it's given, and it doesn't last.
+        pub fn instant(mut self, hook: impl Fn(&EffectContext<'_>) + Send + Sync + 'static) -> Self {
+            self.instant = Some(store(hook));
+            self
+        }
+        /// Adds the effect, `<mod id>:<name>`. Its picture is `textures/mob_effect/<name>.png` in the mod's assets.
+        pub fn register(self) -> ModEffect {
+            let s = self.spec;
+            let parts = host::EffectParts {
+                kind: match s.kind {
+                    EffectKind::Beneficial => host::EffectKind::Beneficial,
+                    EffectKind::Harmful => host::EffectKind::Harmful,
+                    EffectKind::Neutral => host::EffectKind::Neutral,
+                },
+                color: s.color,
+                particle: s.particle,
+                sound: s.sound,
+                changes: s.changes.into_iter().map(|(attribute, how, amount)| (attribute, super::attributes::how(how), amount)).collect(),
+                every: self.every,
+                on_start: self.on_start,
+                on_end: self.on_end,
+                instant: self.instant,
+                text: s.name,
+            };
+            ModEffect(Box::leak(host::effect(&self.name, &parts).into_boxed_str()))
+        }
+    }
+
+    /// A potion being added (`Registrar::potion`).
+    #[must_use = "finish the potion with .register()"]
+    pub struct PotionBuilder {
+        name: String,
+        spec: PotionSpec,
+    }
+    impl PotionBuilder {
+        pub(crate) fn new(name: &str) -> Self {
+            Self { name: name.to_owned(), spec: PotionSpec::default() }
+        }
+        words::potion_words!();
+        /// Adds the potion, `<mod id>:<name>`: a bottle, a splash and a lingering one, and an arrow, each with its text.
+        pub fn register(self) -> ModPotion {
+            let full = host::potion(&self.name, &self.spec.effects, self.spec.name.as_deref());
+            ModPotion(Box::leak(full.into_boxed_str()))
+        }
+    }
+
+    /// What an effect's hooks get.
+    pub struct EffectContext<'a>(&'a host_hooks::EffectContext);
+
+    impl EffectContext<'_> {
+        /// Who has it, to read and change: `ctx.entity().hurt("minecraft:magic", 1.0)`.
+        #[must_use]
+        pub fn entity(&self) -> EntityView {
+            EntityView(self.0.entity())
+        }
+        /// Where they are (the block their feet are in).
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            self.entity().pos()
+        }
+        /// Its level now, from 1; in `.on_end` the last one.
+        #[must_use]
+        pub fn level(&self) -> u32 {
+            self.0.level()
+        }
+        /// The ticks it still lasts; below 0: for good. 0 in `.on_end` and `.instant`.
+        #[must_use]
+        pub fn ticks_left(&self) -> i32 {
+            self.0.ticks_left()
+        }
+        /// Ends it, when the hook returns; `.on_end` comes with the entity's next tick.
+        pub fn end(&self) {
+            self.0.end();
+        }
+        /// The world they're in, to change it (applied when the hook returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn __call_effect(n: u32, ctx: &host_hooks::EffectContext) {
+        let ran = HOOKS.with_borrow(|v| v.get(n as usize).map(|h| h(&EffectContext(ctx))));
+        ran.unwrap_or_else(|| panic!("the server asked for effect hook {n}, which this mod never registered"));
     }
 }
 
@@ -3536,7 +3692,7 @@ pub struct ModBlock(u32);
 #[derive(Debug, Clone, Copy)]
 pub struct ModItem(u32);
 
-/// What `Registrar::migrate_rename` takes: a handle from registering a block, an attribute or a sound.
+/// What `Registrar::migrate_rename` takes: a handle from registering a block, an attribute, an effect, a potion or a sound.
 pub trait Renamed {
     #[doc(hidden)]
     fn rename(self, old_name: &str);
@@ -3551,6 +3707,18 @@ impl Renamed for ModBlock {
 impl Renamed for attributes::ModAttribute {
     fn rename(self, old_name: &str) {
         host::migrate_entry("attribute", old_name, self.name());
+    }
+}
+
+impl Renamed for effects::ModEffect {
+    fn rename(self, old_name: &str) {
+        host::migrate_entry("effect", old_name, self.name());
+    }
+}
+
+impl Renamed for effects::ModPotion {
+    fn rename(self, old_name: &str) {
+        host::migrate_entry("potion", old_name, self.name());
     }
 }
 
@@ -3743,6 +3911,19 @@ impl Registrar {
     /// of entity starts with: `reg.change_attribute("minecraft:max_health").on("minecraft:zombie", 40.0).register()`.
     pub fn change_attribute(&mut self, name: &str) -> attributes::AttributeChange {
         attributes::AttributeChange { name: name.to_owned(), spec: attributes::AttributeSpec::default() }
+    }
+
+    /// Starts an effect, `<mod id>:<name>`, as speed or poison is (step9g.md):
+    /// `reg.effect("ruby_sight").beneficial().every(20, |ctx| ..).register()`, with its picture (18 by 18) in the mod's
+    /// `assets/<mod id>/textures/mob_effect/<name>.png`. Give it with `ctx.player().give_effect(it, ticks, level)`.
+    pub fn effect(&mut self, name: &str) -> effects::EffectBuilder {
+        effects::EffectBuilder::new(name)
+    }
+
+    /// Starts a potion, `<mod id>:<name>`: `reg.potion("ruby_sight").effect(sight, 3600, 1).register()`. The bottle, the
+    /// splash and the lingering one and the arrow come by themselves; `ctx.give(&it.bottle(), 1)` gives one.
+    pub fn potion(&mut self, name: &str) -> effects::PotionBuilder {
+        effects::PotionBuilder::new(name)
     }
 
     /// Starts a particle, `<mod id>:<name>`, for the mod's `assets/<mod id>/textures/particle/<name>.png` (step9g.md); with
@@ -4498,6 +4679,9 @@ macro_rules! export {
             }
             fn call_key(hook: u32, ctx: &$crate::bindings::weld::api::hooks::KeyContext) {
                 $crate::keys::__call_key(hook, ctx)
+            }
+            fn call_effect(hook: u32, ctx: &$crate::bindings::weld::api::hooks::EffectContext) {
+                $crate::effects::__call_effect(hook, ctx)
             }
             fn call_client_message(hook: u32, data: ::std::vec::Vec<u8>, ctx: &$crate::bindings::weld::api::hooks::MessageContext) {
                 $crate::messages::__call_client_message(hook, &data, ctx)

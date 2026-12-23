@@ -1,7 +1,7 @@
 # For Sjims: what to test after the holiday
 
 In order; each is a few minutes on the test server. Weld is on the branch `holiday`; nothing is merged or released.
-Weld Client: `weld-client/build/libs/weld-client-0.1.12.jar` (branch `holiday` there too).
+Weld Client: `weld-client/build/libs/weld-client-0.1.13.jar` (branch `holiday` there too).
 
 | # | Step | Try | Should happen |
 |---|---|---|---|
@@ -25,6 +25,9 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.12.jar` (branch `holiday` t
 | 18 | 9g-3 | Hold a Ruby Charm in the off hand, and look at its tooltip; type `/gems luck`; put it away | Two more hearts and luck 2 with it, both gone without it; the tooltip names both |
 | 19 | 9g-3 | `/gems hearts 1500`, rejoin, die, then `/gems hearts 0` | Very many hearts that stay after rejoining and after dying; back to ten at the end |
 | 20 | 9g-3 | Mine ruby ore with and without the charm | More rubies with it |
+| 21 | 9g-4 | Use a Polished Ruby near ruby ore and walk around; open the inventory | For 30 seconds a line above the hotbar with the distance to the nearest ore, sparkles, and Ruby Sight in the inventory with its picture (an eye with a ruby); `/gems luck` is 1 more |
+| 22 | 9g-4 | Use one, then drink milk; use one and let it run out; use one and rejoin | Each end says "Your ruby sight fades" once; after rejoining it just goes on |
+| 23 | 9g-4 | Take the four Ruby Sight items from the creative inventory (search "ruby sight") and drink, throw and shoot them | "Potion of Ruby Sight", "Splash ..", "Lingering ..", "Arrow of ..", ruby red; the tooltip shows the time and +1 Gem Luck; each gives the effect |
 
 ## Decided by Claude meanwhile (easy to change)
 

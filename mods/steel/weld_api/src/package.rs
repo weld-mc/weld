@@ -35,6 +35,7 @@ wasmtime::component::bindgen!({
         "weld:api/hooks.key-context": KeyCall,
         "weld:api/hooks.message-context": MessageCall,
         "weld:api/hooks.menu-context": MenuCall,
+        "weld:api/hooks.effect-context": EffectCall,
         "weld:api/hooks.held-item": Held,
         "weld:api/hooks.block-state": BlockView,
         "weld:api/hooks.use-context": UseCall,
@@ -423,6 +424,9 @@ enum Op {
     /// An attribute, and a change to one of vanilla's (0.1.19).
     Attribute(String, super::attributes::AttributeSpec),
     ChangeAttribute(String, super::attributes::AttributeSpec),
+    /// An effect with its hooks, and a potion (0.1.19).
+    Effect(String, super::effects::EffectSpec, super::effects::WasmHooks),
+    Potion(String, super::effects::PotionSpec),
     /// A particle (0.1.19).
     Particle(String, super::particles::Look),
     /// A HUD element and a key (0.1.10).
@@ -1365,6 +1369,26 @@ impl weld::api::registrar::Host for State {
     fn change_attribute(&mut self, name: String, range: Option<(f64, f64)>, on: Vec<(String, f64)>) {
         self.ops.push(Op::ChangeAttribute(name, super::attributes::AttributeSpec { range, on, ..Default::default() }));
     }
+    fn effect(&mut self, name: String, e: weld::api::registrar::EffectParts) -> String {
+        use super::effects::EffectKind;
+        use weld::api::registrar::EffectKind as W;
+        let full = format!("{}:{name}", self.owner);
+        let kind = match e.kind {
+            W::Beneficial => EffectKind::Beneficial,
+            W::Harmful => EffectKind::Harmful,
+            W::Neutral => EffectKind::Neutral,
+        };
+        let changes = e.changes.into_iter().map(|(attribute, how, amount)| (attribute, hook_wire::change_how(how), amount)).collect();
+        let spec = super::effects::EffectSpec { kind, color: e.color, particle: e.particle, sound: e.sound, changes, name: e.text };
+        let hooks = super::effects::WasmHooks { every: e.every, on_start: e.on_start, on_end: e.on_end, instant: e.instant };
+        self.ops.push(Op::Effect(name, spec, hooks));
+        full
+    }
+    fn potion(&mut self, name: String, effects: Vec<(String, i32, u32)>, text: Option<String>) -> String {
+        let full = format!("{}:{name}", self.owner);
+        self.ops.push(Op::Potion(name, super::effects::PotionSpec { effects, name: text }));
+        full
+    }
     fn particle(&mut self, name: String, l: weld::api::registrar::ParticleLook) -> String {
         let full = format!("{}:{name}", self.owner);
         let look = super::particles::Look {
@@ -2214,6 +2238,11 @@ impl weld::api::hooks::Host for State {
             W::Unchange((attribute, name)) => Ask::Attribute { attribute, name, to: None, lasting: true },
         };
         super::entities::ask(entity.as_ref(), what);
+    }
+    fn message_to(&mut self, player_id: String, message: String, above_hotbar: bool) {
+        if let Some(player) = player_id.parse().ok().and_then(|id| super::saved::find_player(&id)) {
+            super::entities::tell(player.as_ref(), &message, above_hotbar);
+        }
     }
     fn play_sound_to(&mut self, player_id: String, sound: String) {
         if let Some(player) = player_id.parse().ok().and_then(|id| super::saved::find_player(&id)) {
@@ -3309,6 +3338,49 @@ pub struct HurtCall {
     owner: &'static str,
 }
 
+/// What an effect's hook in a package is lent (0.1.19).
+pub struct EffectCall {
+    entity: weld::api::hooks::EntityInfo,
+    world: Arc<crate::world::World>,
+    owner: &'static str,
+    effect: String,
+    level: u32,
+    ticks: i32,
+}
+
+impl weld::api::hooks::HostEffectContext for State {
+    fn entity(&mut self, r: Resource<EffectCall>) -> weld::api::hooks::EntityInfo {
+        self.lent(&r).map(|c| c.entity.clone()).unwrap_or_else(no_entity)
+    }
+    fn level(&mut self, r: Resource<EffectCall>) -> u32 {
+        self.lent(&r).map_or(1, |c| c.level)
+    }
+    fn ticks_left(&mut self, r: Resource<EffectCall>) -> i32 {
+        self.lent(&r).map_or(0, |c| c.ticks)
+    }
+    fn end(&mut self, r: Resource<EffectCall>) {
+        let Some((id, effect)) = self.lent(&r).map(|c| (c.entity.uuid.clone(), c.effect.clone())) else { return };
+        if let Some(entity) = super::entities::find(&id) {
+            super::entities::ask(entity.as_ref(), super::entities::Ask::EndEffect(effect));
+        }
+    }
+    fn world(&mut self, r: Resource<EffectCall>) -> Resource<WorldCall> {
+        let world = self.lent(&r).map(|c| WorldCall::event(&c.world, c.owner));
+        self.lend(WorldCall(world.and_then(|w| w.0)))
+    }
+    fn drop(&mut self, _r: Resource<EffectCall>) -> wasmtime::Result<()> {
+        Ok(())
+    }
+}
+
+/// A WebAssembly mod's effect hook number `n`.
+pub(crate) fn call_effect(live: Option<&mut Live>, n: u32, ctx: &super::effects::EffectContext<'_>) -> Result<(), String> {
+    let (world, owner, effect) = ctx.parts();
+    let call = EffectCall { entity: entity_info(ctx.entity()), world: Arc::clone(world), owner, effect: effect.to_string(), level: ctx.level(), ticks: ctx.ticks_left() };
+    let ((), _call): ((), EffectCall) = call_hook(live, "call-effect", call, |c| (n, c))?;
+    Ok(())
+}
+
 /// What a WebAssembly server event handler is lent.
 pub struct ServerCall {
     server: Arc<crate::server::Server>,
@@ -3979,6 +4051,12 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 let _ = reg.attribute(&name).spec(spec).register();
             }
             Op::ChangeAttribute(name, spec) => reg.change_attribute(&name).spec(spec).register(),
+            Op::Effect(name, spec, hooks) => {
+                let _ = reg.effect(&name).package(spec, hooks).register();
+            }
+            Op::Potion(name, spec) => {
+                let _ = reg.potion(&name).spec(spec).register();
+            }
             Op::Particle(name, look) => {
                 let _ = reg.particle(&name).look(look).register();
             }
@@ -4343,7 +4421,18 @@ mod tests {
         assert!(reg.out.entries.contains(&(Of::Attribute, shine.clone())));
         let old = steel_utils::Identifier::new_static("hello_wasm", "old_shine");
         assert_eq!(steel_registry::RegistryExt::by_key(&reg.registry.attributes, &old).map(|a| &a.key), Some(&shine));
-        assert_eq!(reg.out.migrations.entries, [(Of::Attribute, old, shine)]);
+        let name = |n| steel_utils::Identifier::new_static("hello_wasm", n);
+        assert_eq!(reg.out.migrations.entries, [(Of::Attribute, old, shine.clone()), (Of::Effect, name("old_dizzy"), name("dizzy"))]);
+        // its effects and potion
+        use crate::mods::weld_api::effects::{EffectKind, PotionDef};
+        let effects: Vec<_> = reg.out.effects.iter().map(|e| (&e.id, e.name.as_str(), e.kind, e.color, e.is_instant())).collect();
+        assert_eq!(effects, [(&name("dizzy"), "Dizzy", EffectKind::Harmful, 0x00_80_40, false), (&name("jolt"), "A Jolt", EffectKind::Neutral, 0xFF_FF_FF, true)]);
+        let change = &reg.out.effects[0].changes[0];
+        assert_eq!((&change.0, change.3), (&shine, 1.5));
+        let registered = steel_registry::RegistryExt::by_key(&reg.registry.mob_effects, &name("dizzy")).unwrap();
+        assert_eq!(registered.sound_on_added.map(|s| s.key.to_string()).as_deref(), Some("hello_wasm:ring"));
+        assert!(matches!(registered.particle, steel_registry::mob_effect::MobEffectParticle::Simple(p) if p.key.path == "happy_villager"));
+        assert_eq!(reg.out.potions, [PotionDef { id: name("odd"), called: "hello_wasm.odd", name: "Oddness".to_owned(), effects: vec![(name("dizzy"), 100, 2), (name("jolt"), 1, 3)] }]);
         let (glow_block, sounds) = &reg.out.block_sounds[0];
         assert_eq!((glow_block.to_string().as_str(), sounds.step_sound.key.to_string().as_str()), ("hello_wasm:glow_block", "hello_wasm:ring"));
         assert_eq!((sounds.break_sound.key.to_string().as_str(), sounds.pitch), ("minecraft:block.amethyst_block.break", 0.5));
@@ -4517,7 +4606,7 @@ mod tests {
         assert!(said[2].starts_with("0 64 0 is minecraft:"), "{said:?}");
         let mut offered = t.suggestions(&t.player(&ann), "hello ");
         offered.sort();
-        assert_eq!(offered, ["Ann", "block", "loud", "shine", "world"]);
+        assert_eq!(offered, ["Ann", "block", "dizzy", "loud", "shine", "world"]);
         // its own permission (9d-2), through the command and by the player's id: unset is no, ops and the console yes
         super::super::saved::test_world(&t.fixture.world);
         let op = t.join_op();
@@ -4529,6 +4618,23 @@ mod tests {
         t.run(&t.console(), "hello_settings").unwrap();
         assert_eq!(notes(), ["Hello 2.5 x5 0"]);
         assert!(t.run(&t.console(), "hello block 0 64").is_err(), "a bad position is SteelMC's own reply");
+    }
+
+    #[test]
+    fn a_packages_effect_hook_runs_in_its_instance() {
+        use crate::entity::LivingEntity as _;
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        // `jolt` hurts whoever has it by its level
+        let (fixture, pig) = crate::mods::weld_api::effects_tests::pig("wasm_effect");
+        crate::mods::weld_api::saved::test_world(&fixture.world);
+        crate::mods::weld_api::effects::run_instant(&reg.out.effects[1], pig.as_ref(), 3);
+        assert_eq!(pig.get_health(), 7.0);
     }
 
     #[test]

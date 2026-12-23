@@ -381,6 +381,11 @@ pub mod weld_mod {
         pub use super::super::weld_api::attributes::{AttributeBuilder, AttributeChange, Change, ModAttribute, WornIn};
     }
 
+    /// Effects and potions: their builders and handles, and what an effect's hooks get (`Registrar::effect`, `::potion`).
+    pub mod effects {
+        pub use super::super::weld_api::effects::{EffectBuilder, EffectContext, EffectKind, ModEffect, ModPotion, PotionBuilder};
+    }
+
     /// Particles: their builder and handle, vanilla's, and some about to be shown (`Registrar::particle`).
     pub mod particles {
         pub use super::super::weld_api::particles::{ModParticle, Particle, ParticleBuilder, WorldParticles};
@@ -441,6 +446,7 @@ pub mod weld_mod {
         pub use super::commands::{Arg, CommandError, CommandEvent, SuggestContext, argument, literal};
         pub use super::events::Verdict;
         pub use super::attributes::{Change, ModAttribute, WornIn};
+        pub use super::effects::{EffectContext, ModEffect, ModPotion};
         pub use super::events_ii::{EntityView, UseVerdict};
         pub use super::hooks::{Drops, Pos, State, Used};
         pub use super::loot::{Loot, Tier, Tool};

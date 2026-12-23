@@ -330,9 +330,28 @@ pub fn for_entity(entity_type: &mut EntityTypeRef) -> Option<AttributeMap> {
 
 // ---- Changes a mod makes ----
 
-/// The full name of a mod's change.
+/// The second part of an effect's changes' names: `weld:<mod>/effect/<effect>`.
+const OF_EFFECT: &str = "effect";
+
+/// The name of an effect's change number `n`.
+pub(crate) fn effect_change_id(effect: &Identifier, n: usize) -> Identifier {
+    let more = if n == 0 { String::new() } else { format!(".{n}") };
+    Identifier::new(MARK, format!("{}/{OF_EFFECT}/{}{more}", effect.namespace, effect.path))
+}
+
+/// Whether a change is an effect's.
+fn of_effect(id: &Identifier) -> bool {
+    id.namespace == MARK && id.path.split('/').nth(1) == Some(OF_EFFECT) && id.path.split('/').count() > 2
+}
+
+/// Takes the mods' effects' changes off (a load gives those it has again).
+pub(crate) fn take_off_effects(map: &mut AttributeMap) {
+    take_off(map, of_effect);
+}
+
+/// The full name of a mod's change. Names under `effect/` are the effects'.
 pub(crate) fn change_id(owner: &str, name: &str) -> Option<Identifier> {
-    let ok = !name.is_empty() && name.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/'));
+    let ok = !name.is_empty() && !name.starts_with("effect/") && name.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/'));
     ok.then(|| Identifier::new(MARK, format!("{owner}/{name}")))
 }
 
@@ -414,7 +433,7 @@ fn keep(player: &Player, attribute: AttributeRef, id: &Identifier, to: Option<(C
 fn restore(player: &Player) {
     let list = kept(player);
     let mut map = player.attributes().lock();
-    take_off(&mut map, |id| made_by(id).is_some());
+    take_off(&mut map, |id| made_by(id).is_some() && !of_effect(id));
     for k in list {
         let Ok(id) = k.id.parse::<Identifier>() else { continue };
         let attribute = k.attribute.parse::<Identifier>().ok().and_then(|a| REGISTRY.attributes.by_key(&a));
@@ -443,7 +462,7 @@ pub fn respawn_restored(player: &Player, _result: &mut ()) {
 /// Makes or ends a change on an entity (`entities::apply`).
 pub(crate) fn change(entity: &dyn crate::entity::LivingEntity, owner: &str, attribute: AttributeRef, name: &str, to: Option<(Change, f64)>, lasting: bool) {
     let Some(id) = change_id(owner, name) else {
-        log::error!("[Weld API] mod `{owner}`: the change \"{name}\" has a wrong name (use a-z, 0-9, _ - . /), so nothing is changed");
+        log::error!("[Weld API] mod `{owner}`: the change \"{name}\" has a wrong name (use a-z, 0-9, _ - . /, and not `effect/` first), so nothing is changed");
         return;
     };
     {
@@ -476,15 +495,8 @@ pub(crate) fn add_files(registered: &Registered, files: &mut BTreeMap<String, Ve
     let mut mods: Vec<&str> = registered.attributes.made.iter().map(|a| &*a.id.namespace).collect();
     mods.dedup();
     for owner in mods {
-        let path = format!("assets/{owner}/lang/en_us.json");
-        let Some(mut lang) = super::sounds::json_file(files, &path) else { continue };
-        let before = lang.len();
-        for a in registered.attributes.made.iter().filter(|a| a.id.namespace == owner) {
-            lang.entry(text_key(&a.id)).or_insert_with(|| a.name.as_str().into());
-        }
-        if lang.len() > before {
-            super::sounds::write(files, path, lang);
-        }
+        let texts = registered.attributes.made.iter().filter(|a| a.id.namespace == owner).map(|a| (text_key(&a.id), a.name.clone()));
+        super::sounds::add_texts(files, owner, texts);
     }
 }
 

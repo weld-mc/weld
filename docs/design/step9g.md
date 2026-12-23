@@ -381,3 +381,24 @@ formats 12 to
 - A mod's saved attribute changes go with its other data, when the removal is told to delete that.
 - **Limit:** a `#tag` on an item that only a removed mod made isn't looked at.
 - The test that walks SteelMC's components has the ones that name nothing in a list: a new component in SteelMC fails it.
+
+### As built: 9g-4, effects and potions
+
+- As designed: one list per entity, compared at the head of its effect tick. The flag that says "something changed" is
+  Weld's own, set where SteelMC marks its effects (`mark_effects_dirty`).
+- **What an effect names is looked up when it registers** (attributes, sound, particle; for a potion its effects), as for
+  blocks' sounds: another mod's needs that mod first, and the error says so.
+- The first `.every(n)` comes n ticks after the start, or after a load. It isn't saved how far it was.
+- An effect's changes are called `weld:<mod>/effect/<name>`, with `.1`, `.2` for a second and third, since two on one
+  attribute would replace each other. A mod's own `change` can't have a name that begins with `effect/`.
+- **Coming back to life without a respawn** (a mod that sets the health of someone dead): what they still have starts
+  again.
+- **`give_effect` with one that works at once** works once, whatever its ticks. Until now, `give_effect("minecraft:
+  instant_health", 20, 1)` healed twenty times.
+- **Items as `/give` writes them** wherever a mod gives or drops one: `ctx.give("minecraft:potion[potion_contents=..]", 1)`,
+  read by SteelMC's own parser. `ModPotion` has `.bottle()`, `.splash()`, `.lingering()` and `.arrow()` for it.
+- New on every entity: `tell` and `show_above_hotbar`.
+- With `require_companion = false` an effect's own modded particle becomes vanilla's coloured swirls. It's decided at the
+  start, so changing the setting needs a restart for that part.
+- A discarded or unloaded entity gets no `.on_end`; nor does a mob that turns into another.
+- `bundle_format` takes a list of (format, needed) now, instead of thirteen yes-or-nos in a row.

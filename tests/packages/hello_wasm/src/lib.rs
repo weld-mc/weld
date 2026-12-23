@@ -73,6 +73,26 @@ pub fn register(reg: &mut Registrar) {
     let shine = reg.attribute("shine").default(1.0).range(0.0, 5.0).on_players().on("minecraft:pig", 3.0).name("Shine").register();
     reg.migrate_rename("old_shine", shine);
     reg.change_attribute("minecraft:max_health").range(1.0, 2048.0).on("minecraft:pig", 12.0).register();
+    // An effect whose hooks answer in chat, one that works at once, and a potion of both (step 9g-4).
+    let dizzy = reg
+        .effect("dizzy")
+        .harmful()
+        .color(0x00_80_40)
+        .particle("minecraft:happy_villager")
+        .sound(ring)
+        .changes(shine, Change::Add, 1.5)
+        .on_start(|ctx| ctx.entity().tell(&format!("dizzy {} for {}", ctx.level(), ctx.ticks_left())))
+        .every(3, |ctx| {
+            ctx.entity().tell(&format!("still dizzy, {} left", ctx.ticks_left()));
+            if ctx.ticks_left() < 95 {
+                ctx.end();
+            }
+        })
+        .on_end(|ctx| ctx.entity().tell(&format!("no longer dizzy ({})", ctx.level())))
+        .register();
+    reg.migrate_rename("old_dizzy", dizzy);
+    let jolt = reg.effect("jolt").name("A Jolt").instant(|ctx| ctx.entity().hurt("minecraft:magic", ctx.level() as f32)).register();
+    let _ = reg.potion("odd").effect(dizzy, 100, 2).effect(jolt, 1, 3).name("Oddness").register();
     let _ = reg.particle("glint").glows().rises().tint(0x123456).register();
     let block = reg
         .block("glow_block")
@@ -375,6 +395,12 @@ pub fn register(reg: &mut Registrar) {
             who.hurt("minecraft:magic", 1.0);
             let speed = who.effect("minecraft:speed").map_or(0, |e| e.level);
             cmd.reply(&format!("shine {before}, speed {speed}"));
+            Ok(1)
+        })))
+        .then(literal("dizzy").then(argument("who", Arg::entity()).executes(move |cmd| {
+            let who = cmd.entity("who")?;
+            who.give_effect(dizzy, 100, 2);
+            who.give_effect(jolt, 1, 3);
             Ok(1)
         })))
         .then(literal("block").then(argument("at", Arg::pos()).executes(|cmd| {

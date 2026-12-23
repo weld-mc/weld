@@ -288,6 +288,19 @@ pub(crate) fn write(files: &mut BTreeMap<String, Vec<u8>>, path: String, json: M
     }
 }
 
+/// Adds texts to a mod's English language file; its own win.
+pub(crate) fn add_texts(files: &mut BTreeMap<String, Vec<u8>>, owner: &str, texts: impl IntoIterator<Item = (String, String)>) {
+    let path = format!("assets/{owner}/lang/en_us.json");
+    let Some(mut lang) = json_file(files, &path) else { return };
+    let before = lang.len();
+    for (key, text) in texts {
+        lang.entry(key).or_insert_with(|| text.into());
+    }
+    if lang.len() > before {
+        write(files, path, lang);
+    }
+}
+
 /// Writes each mod's `sounds.json`, and its subtitles into its English texts. What the mod's own files say stays; a file
 /// of its own that isn't JSON is left alone (the game's log names it).
 pub(crate) fn add_files(registered: &Registered, files: &mut BTreeMap<String, Vec<u8>>) {
@@ -296,7 +309,7 @@ pub(crate) fn add_files(registered: &Registered, files: &mut BTreeMap<String, Ve
     mods.dedup();
     for owner in mods {
         let of_mod = || registered.sounds.iter().filter(|s| s.id.namespace == owner);
-        let (list_path, lang_path) = (format!("assets/{owner}/sounds.json"), format!("assets/{owner}/lang/en_us.json"));
+        let list_path = format!("assets/{owner}/sounds.json");
         if let Some(mut list) = json_file(files, &list_path) {
             let before = list.len();
             for s in of_mod().filter(|s| !list.contains_key(&*s.id.path)).collect::<Vec<_>>() {
@@ -323,15 +336,7 @@ pub(crate) fn add_files(registered: &Registered, files: &mut BTreeMap<String, Ve
                 write(files, list_path, list);
             }
         }
-        if let Some(mut lang) = json_file(files, &lang_path) {
-            let before = lang.len();
-            for (key, text) in of_mod().filter_map(|s| Some((subtitle_key(&s.id), s.subtitle.as_ref()?))) {
-                lang.entry(key).or_insert_with(|| text.as_str().into());
-            }
-            if lang.len() > before {
-                write(files, lang_path, lang);
-            }
-        }
+        add_texts(files, owner, of_mod().filter_map(|s| Some((subtitle_key(&s.id), s.subtitle.clone()?))));
     }
 }
 

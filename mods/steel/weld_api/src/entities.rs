@@ -14,7 +14,7 @@ use steel_utils::Identifier;
 use uuid::Uuid;
 
 use crate::entity::damage::DamageSource;
-use crate::entity::{MobEffectInstance, SharedEntity};
+use crate::entity::SharedEntity;
 use crate::world::World;
 
 use super::attributes::Change;
@@ -114,7 +114,7 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
         Do::Effect { effect, ticks, level } => {
             // Levels count from 1, as players see them; below 0 ticks is for good.
             let amplifier = i32::try_from(level.clamp(1, 256) - 1).unwrap_or(0);
-            living.add_mob_effect(MobEffectInstance::with_duration(effect, ticks.max(-1), amplifier));
+            super::effects::give(world, living, effect, ticks, amplifier);
         }
         Do::EndEffect(effect) => {
             living.remove_mob_effect(effect);
@@ -138,7 +138,23 @@ pub struct EffectLeft {
     pub ticks: i32,
 }
 
+/// A line of chat for a player, or one above their hotbar.
+pub(crate) fn tell(entity: &dyn crate::entity::Entity, message: &str, above_hotbar: bool) {
+    if let Some(player) = entity.as_player() {
+        let content = text_components::TextComponent::plain(message.to_owned());
+        player.send_packet(steel_protocol::packets::game::CSystemChat { content, overlay: above_hotbar });
+    }
+}
+
 impl EntityView<'_> {
+    /// Sends a player a chat message; nothing for anyone else.
+    pub fn tell(&self, message: &str) {
+        tell(self.entity(), message, false);
+    }
+    /// Shows a player a line above their hotbar, for a moment (again and again to keep it there); nothing for anyone else.
+    pub fn show_above_hotbar(&self, message: &str) {
+        tell(self.entity(), message, true);
+    }
     fn ask(&self, what: Ask) {
         ask(self.entity(), what);
     }
@@ -191,6 +207,13 @@ impl EntityView<'_> {
     pub fn unchange(&self, attribute: impl AsRef<str>, name: &str) {
         self.ask(Ask::Attribute { attribute: attribute.as_ref().to_owned(), name: name.to_owned(), to: None, lasting: true });
     }
+}
+
+/// For other tests: a mod's lasting change, at once.
+#[cfg(test)]
+pub(super) fn ask_now(entity: &dyn crate::entity::LivingEntity, attribute: &str, name: &str, amount: f64) {
+    let attribute = REGISTRY.attributes.by_key(&attribute.parse().unwrap()).unwrap();
+    super::attributes::change(entity, "example_gems", attribute, name, Some((Change::Add, amount)), true);
 }
 
 #[cfg(test)]

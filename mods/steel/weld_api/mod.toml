@@ -967,6 +967,76 @@ file = "steel-core/src/server/mod.rs"
 visibility = "crate"
 target = "Server::player_permission_states"
 
+# ---- Effects and potions (src/effects.rs, step9g.md) ----
+
+# What the mods were told about an entity's effects.
+[[field]]
+file = "steel-core/src/entity/living_base/mod.rs"
+target = "LivingEntityBase"
+name = "weld_told"
+type = "crate::mods::weld_api::effects::Told"
+
+# Start, every and end, for players and mobs alike.
+[[inject]]
+file = "steel-core/src/entity/living_entity.rs"
+target = "LivingEntity::tick_mob_effects"
+at = "head"
+hook = "effects_tick"
+[[inject]]
+file = "steel-core/src/entity/living_base/mod.rs"
+target = "LivingEntityBase::mark_effects_dirty"
+at = "head"
+hook = "effects_changed"
+
+# Loading isn't a start; leftover attribute changes go.
+[[inject]]
+file = "steel-core/src/entity/living_base/mod.rs"
+target = "LivingEntityBase::load_mob_effects"
+at = "tail"
+hook = "effects_loaded"
+[[inject]]
+file = "steel-core/src/entity/living_base/mod.rs"
+target = "LivingEntityBase::restore_player_mob_effects"
+at = "tail"
+hook = "player_effects_restored"
+[[inject]]
+file = "steel-core/src/player/lifecycle/respawn_restore.rs"
+target = "Player::restore_respawn_state_from"
+at = "head"
+hook = "respawning"
+
+# The effects that work at once.
+[[inject]]
+file = "steel-core/src/behavior/mob_effect.rs"
+target = "MobEffectBehaviorRegistry::new"
+at = "tail"
+hook = "effect_behaviors"
+
+[[widen]]
+file = "steel-core/src/entity/living_base/mod.rs"
+visibility = "crate"
+target = "LivingEntityBase::add_effect_attribute_modifiers"
+
+# For a test: a potion's effects on whoever drinks it.
+[[widen]]
+file = "steel-core/src/entity/mod.rs"
+visibility = "crate"
+target = "potion_contents"
+
+# Items as `/give` writes them.
+[[widen]]
+file = "steel-core/src/command/execution/item.rs"
+visibility = "crate"
+target = "parse_item_stack"
+[[widen]]
+file = "steel-core/src/command/execution/mod.rs"
+visibility = "crate"
+target = "item"
+[[widen]]
+file = "steel-core/src/command/brigadier/mod.rs"
+visibility = "crate"
+target = "reader"
+
 # ---- Attributes (src/attributes.rs, step9g.md) ----
 
 # Every entity's attributes, the mods' too.

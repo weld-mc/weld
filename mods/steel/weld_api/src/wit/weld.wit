@@ -91,6 +91,9 @@ interface hooks {
     /// Plays a sound, by its full name, that only this player (by id) hears (0.1.19); nothing when they're offline.
     play-sound-to: func(player-id: string, sound: string);
 
+    /// Sends a player, by id, a chat message, or a line above their hotbar (0.1.19); nothing when they're offline.
+    message-to: func(player-id: string, message: string, above-hotbar: bool);
+
     /// How a change works on an attribute (0.1.19): added first, then shares of that, then shares of everything.
     enum change-how { add, multiply-base, multiply-total }
 
@@ -293,6 +296,18 @@ interface hooks {
         send-to-client: func(channel: string, data: list<u8>);
         /// Whether the mod's client code runs in this player's game (0.1.12).
         has-client-code: func() -> bool;
+    }
+
+    /// What an effect's hooks get (0.1.19).
+    resource effect-context {
+        entity: func() -> entity-info;
+        /// From 1; when it ended, the last one.
+        level: func() -> u32;
+        /// Below 0: for good.
+        ticks-left: func() -> s32;
+        /// Ends the effect, when the hook returns.
+        end: func();
+        %world: func() -> %world;
     }
 
     /// What a mod screen's hooks get (0.1.9): its slots and progress bars by name. Slot changes are applied
@@ -687,6 +702,33 @@ interface registrar {
     /// Changes one of vanilla's (0.1.19): its range, and what kinds of entities start with.
     change-attribute: func(name: string, range: option<tuple<f64, f64>>, on: list<tuple<string, f64>>);
 
+    enum effect-kind { beneficial, harmful, neutral }
+
+    /// An effect (0.1.19). Its hooks are the mod's numbers, run through `call-effect`.
+    record effect-parts {
+        kind: effect-kind,
+        /// 0xRRGGBB.
+        color: option<u32>,
+        /// Full names, vanilla's or a mod's.
+        particle: option<string>,
+        sound: option<string>,
+        /// The attribute, how, and how much for each level.
+        changes: list<tuple<string, change-how, f64>>,
+        /// Every this many ticks, and the hook.
+        every: option<tuple<u32, u32>>,
+        on-start: option<u32>,
+        on-end: option<u32>,
+        /// Makes it work at once, without lasting.
+        instant: option<u32>,
+        /// Its name in the game.
+        text: option<string>,
+    }
+    /// Adds an effect, `<mod id>:<name>` (0.1.19). Returns its full name.
+    effect: func(name: string, parts: effect-parts) -> string;
+    /// Adds a potion (0.1.19): each effect's name, ticks (-1 for good) and level, and what it's of ("Ruby Sight"). Returns its
+    /// full name.
+    potion: func(name: string, effects: list<tuple<string, s32, u32>>, text: option<string>) -> string;
+
     /// Where an item is worn or held for its `modifier` (0.1.19).
     enum worn-in { any, main-hand, off-hand, hand, feet, legs, chest, head, armor, body, saddle }
 
@@ -889,7 +931,7 @@ interface registrar {
     item-tag: func(tag: string, item: u32);
     migrate-property: func(block: u32, property: string, default: string);
     migrate-rename: func(old-name: string, block: u32);
-    /// The same for something else that has a name (0.1.19): `kind` is "attribute" or "sound", `name` its full name now.
+    /// The same for something else that has a name (0.1.19): `kind` is "attribute", "effect", "potion" or "sound", `name` its full name now.
     migrate-entry: func(kind: string, old-name: string, name: string);
     /// The mod's creative tab (0.1.8): the item on it (one of the mod's names, or a full id) and its name.
     creative-tab-icon: func(item: string);
@@ -980,7 +1022,7 @@ world weld-mod {
     use hooks.{use-context, drops-context, placed-context, neighbor-context, tick-context, block-context, used, drops};
     use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event, menu-context, key-context, message-context};
     use hooks.{damage-event, hurt-event, server-event, use-event, use-verdict, chat-event, player-event};
-    use hooks.{command-event, suggest-context};
+    use hooks.{command-event, suggest-context, effect-context};
     use registrar.{other-block};
 
     /// Runs once, in the registration window.
@@ -1015,6 +1057,8 @@ world weld-mod {
     export call-menu-tick: func(hook: u32, ctx: borrow<menu-context>);
     /// A key's hooks (0.1.10), by number: pressed or released.
     export call-key: func(hook: u32, ctx: borrow<key-context>);
+    /// An effect's hooks (0.1.19), by number.
+    export call-effect: func(hook: u32, ctx: borrow<effect-context>);
     /// A message from the mod's client part (0.1.12), by handler number.
     export call-client-message: func(hook: u32, data: list<u8>, ctx: borrow<message-context>);
     /// Step 9b's events (0.1.14), by handler number.

@@ -881,19 +881,31 @@ impl BlockHooks {
     }
 }
 
+/// An item as `/give` writes it: a name, or one with components, `minecraft:potion[potion_contents={potion:"minecraft:water"}]`.
+fn item_from(text: &str) -> Result<ItemStack, String> {
+    if !text.contains('[') {
+        let item = text.parse::<Identifier>().ok().and_then(|id| REGISTRY.items.by_key(&id));
+        return item.map(ItemStack::new).ok_or_else(|| "is not an item".to_owned());
+    }
+    let mut reader = crate::command::brigadier::reader::StringReader::new(text);
+    match crate::command::execution::item::parse_item_stack(&mut reader) {
+        Ok(_) if reader.can_read() => Err(format!("has \"{}\" after the item", reader.remaining())),
+        Ok(stack) => Ok(stack),
+        Err(why) => Err(format!("isn't an item as `/give` takes it: {why}")),
+    }
+}
+
 /// The stacks for `Drops::Items` and `drop_items`; unknown items are skipped with an error in the log.
 pub(crate) fn stacks(owner: &str, list: Vec<(String, i32)>) -> Vec<ItemStack> {
     let mut out = Vec::new();
     for (key, count) in list {
-        let item = key.parse::<Identifier>().ok().and_then(|id| REGISTRY.items.by_key(&id));
-        match item {
-            Some(item) if count > 0 => {
-                let mut stack = ItemStack::new(item);
+        match item_from(&key) {
+            Ok(mut stack) if count > 0 => {
                 stack.set_count(count);
                 out.push(stack);
             }
-            Some(_) => {}
-            None => log::error!("[Weld API] mod `{owner}`: \"{key}\" is not an item, so it isn't dropped"),
+            Ok(_) => {}
+            Err(why) => log::error!("[Weld API] mod `{owner}`: \"{key}\" {why}, so there's none"),
         }
     }
     out

@@ -53,6 +53,18 @@ impl Renamed for super::attributes::ModAttribute {
     }
 }
 
+impl Renamed for super::effects::ModEffect {
+    fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str) {
+        reg.rename_entry(Of::Effect, old_name, self.name());
+    }
+}
+
+impl Renamed for super::effects::ModPotion {
+    fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str) {
+        reg.rename_entry(Of::Potion, old_name, self.name());
+    }
+}
+
 impl Renamed for super::sounds::Sound {
     fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str) {
         reg.rename_entry(Of::Sound, old_name, self.name());

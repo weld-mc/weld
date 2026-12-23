@@ -170,7 +170,7 @@ pub fn register(reg: &mut Registrar) {
     let count = reg.hud("sense_text").text(48).at(Anchor::TopCenter, 0, 32).register();
     let show = move |ctx: &KeyContext<'_>| {
         let radius = sense_radius.get();
-        let (found, nearest) = sense(ctx, radius);
+        let (found, nearest) = sense(&ctx.world(), ctx.pos(), radius);
         ctx.hud().set(closeness, nearest.map_or(0.0, |d| 1.0 - d / (radius as f32 + 1.0)));
         ctx.hud().set_text(count, &match found {
             0 => "No ruby ore nearby".to_owned(),
@@ -286,6 +286,33 @@ pub fn register(reg: &mut Registrar) {
         }
     });
 
+    // Step 9g-4's effect and potion: using a polished ruby gives Ruby Sight for 30 seconds: a sparkle around you, one more
+    // gem luck, and a line above the hotbar with the way to the nearest ruby ore, each second. Milk ends it, as any effect.
+    // The potion of it lasts three minutes (creative inventory, or `/give`: there's no brewing in SteelMC yet).
+    let sight = reg
+        .effect("ruby_sight")
+        .beneficial()
+        .color(0xE0_11_5F)
+        .changes(luck, Change::Add, 1.0)
+        .every(20, move |ctx| {
+            let line = match sense(&ctx.world(), ctx.pos(), sense_radius.get()).1 {
+                Some(far) => format!("The nearest ruby ore is {far:.0} blocks away"),
+                None => "No ruby ore nearby".to_owned(),
+            };
+            ctx.entity().show_above_hotbar(&line);
+            ctx.world().particles(ctx.pos(), sparkle).count(5).spread(0.5).send();
+        })
+        .on_end(|ctx| ctx.entity().show_above_hotbar("Your ruby sight fades"))
+        .register();
+    let _ = reg.potion("ruby_sight").effect(sight, 3600, 1).register();
+    reg.on_item_use(move |ev| {
+        if !ev.held().is("example_gems:polished_ruby") {
+            return UseVerdict::Pass;
+        }
+        ev.player().give_effect(sight, 600, 1);
+        UseVerdict::Handled
+    });
+
     // Step 9c's saved data: each player's mined ruby ore, and everyone's, kept across restarts and told on
     // joining.
     let mined = reg.player_data::<u32>("rubies_mined");
@@ -367,9 +394,8 @@ fn vein(world: &weld_mod::hooks::World, start: Pos, most: usize) -> Vec<Pos> {
     seen.split_off(1)
 }
 
-/// The ruby ore within `r` blocks of the player: how many, and how far the nearest is.
-fn sense(ctx: &KeyContext<'_>, r: i32) -> (u32, Option<f32>) {
-    let (world, at) = (ctx.world(), ctx.pos());
+/// The ruby ore within `r` blocks of `at`: how many, and how far the nearest is.
+fn sense(world: &weld_mod::hooks::World, at: Pos, r: i32) -> (u32, Option<f32>) {
     let (mut found, mut nearest) = (0, None::<f32>);
     for x in -r..=r {
         for y in -r..=r {

@@ -6,7 +6,8 @@ here. Versions before 0.2.1 weren't tagged per step; their history is in git and
 ## Next (branch `holiday`): Phase 2 step 9g, sounds, particles, effects and more
 
 Design: `docs/design/step9g.md` (with its "As built" notes). Needs Weld Client 0.1.11 on servers with a mod's sounds or
-particles (bundle formats 12 and 13), 0.1.12 for attributes (14).
+particles (bundle formats 12 and 13), 0.1.12 for attributes (14), 0.1.13 for
+effects and potions (15).
 - **Sounds**: put `hum.ogg` in the mod's `sounds` folder, then `reg.sound("hum").register()`. Weld writes the `sounds.json`,
   picks between `hum_1`, `hum_2`, .. and warns about a file that's missing, stereo or not Ogg Vorbis. Play one with
   `ctx.world().sound(pos, hum).volume(0.5).play()`, or for one player with `ctx.play_sound(hum)`.
@@ -19,12 +20,20 @@ particles (bundle formats 12 and 13), 0.1.12 for attributes (14).
   ranges and what a kind of entity starts with, and `.modifier(..)` on an item changes them for whoever wears it.
 - **Entities a mod can act on**: `ctx.player()` and `world.entity(id)` give one to read, `heal`, `hurt`, `give_effect` and
   `change` (more hearts that last over a restart and a death).
+- **Effects**: `reg.effect("ruby_sight").beneficial().color(0xE0115F).every(20, |ctx| ..).register()`, with `.on_start`,
+  `.on_end` (once, however it ended), `.instant`, `.changes(attribute, how, amount)` per level, a sound and a particle.
+  Its picture is `textures/mob_effect/ruby_sight.png`.
+- **Potions**: `reg.potion("ruby_sight").effect(sight, 3600, 1).register()` gives the bottle, the splash and lingering one
+  and the arrow. `ctx.give(&potion.bottle(), 1)`: wherever a mod gives or drops an item, it can now be written as `/give`
+  takes it, components and all.
+- `entity.tell(..)` and `entity.show_above_hotbar(..)` talk to a player.
 - **Names on items**: a chunk with an item that names a missing mod's attribute, sound, enchantment and so on stays on
   disk, and taking the mod out removes just that name from the item. Before, SteelMC dropped the whole item.
-- `migrate_rename` takes attributes and sounds as well as blocks.
+- `migrate_rename` takes attributes, effects, potions and sounds as well as blocks.
 - WebAssembly mods: WIT `weld:api@0.1.19`; `weld-mod` gains the same calls.
 - Example Gems: the polisher hums and sparkles, walking on ruby blocks chimes, a **Ruby Charm** (new) in the off hand gives
-  luck and hearts, and `/gems luck` and `/gems hearts` show and set them.
+  luck and hearts, and `/gems luck` and `/gems hearts` show and set them; using a polished ruby gives **Ruby Sight** (new), which
+  also comes as a potion.
 
 ## Next (branch `holiday`): Phase 2 step 9f, blocks that hold items and work
 

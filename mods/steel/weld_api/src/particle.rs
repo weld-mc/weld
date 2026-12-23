@@ -12,6 +12,12 @@ impl ModParticle {
     }
 }
 
+impl AsRef<str> for ModParticle {
+    fn as_ref(&self) -> &str {
+        self.0
+    }
+}
+
 /// A particle to show: a mod's own (`ModParticle`), a name such as `"minecraft:heart"`, or one of vanilla's that take
 /// something with them (`Particle::dust(0xE0115F, 1.0)`).
 #[derive(Debug, Clone, PartialEq)]

@@ -56,6 +56,7 @@ format than the client reads, `Handshake.java:107-110`).
 | 12 | the mods' sounds, vanilla's count of them, a block's own sounds (9g-1) | next / 0.1.11 |
 | 13 | the mods' particles and vanilla's count of them (9g-2) | next / 0.1.11 |
 | 14 | the mods' attributes, changed ranges of vanilla's, and vanilla's count of them (9g-3) | next / 0.1.12 |
+| 15 | the mods' effects and potions, and vanilla's counts of them (9g-4) | next / 0.1.13 |
 
 **The format a server sends (r2)** = `max(floor, highest feature used)`. The *floor* is the oldest format the
 newest Weld Client line for this Minecraft version reads (phase2.md "Bundle formats": a new jar line, for 27.0 say,
