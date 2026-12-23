@@ -79,6 +79,7 @@ pub mod load;
 pub mod loot;
 pub mod menus;
 pub mod migrate;
+pub mod mobs;
 #[cfg(test)]
 mod names_tests;
 pub mod package;
@@ -110,6 +111,7 @@ pub use hooks::{next_tick, player_joined};
 /// The drops' hooks (see `loot`).
 pub use loot::{destroy_block_ended, drop_block_loot, requires_correct_tool, tool_judged, unless_wrong_tool};
 pub use hooks::{flush_random_ticks, no_container_inside_a_mod, no_inventory_inside_a_mod};
+pub use mobs::{mob_factories, spawner_rule};
 pub use kept::{block_entity_factory, dont_empty, hide_from_clients, flush_block_ticks, make_missing_entities};
 pub use changes::{changed_defaults, wrap_changed_behavior};
 pub(crate) use data::loot::{emitted, more_tables};
@@ -192,6 +194,8 @@ pub struct ClientEntry {
     /// For an item: the components its settings changed from `copy_of`'s (`stack_size`, `food`, ...); the
     /// bundle sends their values (`bundle::patches`), which Weld Client applies on top of `copy_of`'s.
     pub components: Vec<Identifier>,
+    /// For a spawn egg: its mob.
+    pub egg_of: Option<Identifier>,
 }
 
 /// A block's settings the client predicts with: how long breaking takes and how players slide on it.
@@ -304,6 +308,9 @@ pub struct Registered {
     pub effects: Vec<std::sync::Arc<effects::EffectDef>>,
     pub vanilla_potions: usize,
     pub potions: Vec<effects::PotionDef>,
+    /// How many kinds of entity vanilla has, and the mods' mobs, in registration order (`Registrar::mob`).
+    pub vanilla_entity_types: usize,
+    pub mobs: Vec<std::sync::Arc<mobs::MobDef>>,
     /// The mods' buildings and other structures (`structures`).
     pub structures: structures::Structures,
     /// The features mods replaced, and what biomes got and lost (`Registrar::ore`, `::generate`).
@@ -389,6 +396,7 @@ impl Registered {
             (14, !self.attributes.is_empty() || items(|e| e.components.iter().any(|c| &*c.path == "attribute_modifiers"))),
             (15, !self.effects.is_empty() || !self.potions.is_empty()),
             (16, items(|e| e.components.iter().any(|c| ["provides_trim_material", "jukebox_playable", "provides_banner_patterns"].contains(&&*c.path)))),
+            (17, !self.mobs.is_empty()),
         ])
     }
 
@@ -442,6 +450,8 @@ pub struct Registrar<'a> {
     changes: Vec<changes::Change>,
     /// `change_loot`: the mod, the table, and what to make of it (`data::loot`).
     loot_changes: Vec<(&'static str, String, loot::Loot)>,
+    /// What mobs drop by `.drops(..)`: the mod, the table's name, and what (`data::loot`).
+    mob_drops: Vec<(&'static str, Identifier, loot::Loot)>,
     /// The predicate files and every loot table's name, once those are read: advancements name them.
     pub(crate) loot_names: (std::collections::HashMap<Identifier, serde_json::Value>, std::collections::HashSet<Identifier>),
     /// The mods that change drops or go through blocks, in load order (`changes::Registrar::note_order`).
@@ -483,6 +493,7 @@ impl<'a> Registrar<'a> {
             vanilla_attributes: registry.attributes.len(),
             vanilla_effects: registry.mob_effects.len(),
             vanilla_potions: registry.potions.len(),
+            vanilla_entity_types: registry.entity_types.len(),
             ..Registered::default()
         };
         Self {
@@ -500,6 +511,7 @@ impl<'a> Registrar<'a> {
             late: Vec::new(),
             changes: Vec::new(),
             loot_changes: Vec::new(),
+            mob_drops: Vec::new(),
             loot_names: Default::default(),
             change_order: Vec::new(),
             loot_replaced: std::collections::HashMap::new(),
@@ -807,6 +819,7 @@ impl<'a> Registrar<'a> {
             model: None,
             light: None,
             components: Vec::new(),
+            egg_of: None,
         });
         ModItem(Some(item))
     }
@@ -1025,6 +1038,13 @@ impl<'a> Registrar<'a> {
     /// `assets/<mod id>/textures/mob_effect/<name>.png`. Give it with `ctx.player().give_effect(it, ticks, level)`.
     pub fn effect(&mut self, name: &str) -> effects::EffectBuilder<'_, 'a> {
         effects::EffectBuilder::new(self, name)
+    }
+
+    /// Starts a mob, `<mod id>:<name>` (step9i.md):
+    /// `reg.mob("ruby_golem").size(1.4, 2.7).health(60.0).attack(8.0).goals(|g| g.float().melee(1.0).stroll(0.6)).register()`.
+    /// `/summon` makes one.
+    pub fn mob(&mut self, name: &str) -> mobs::MobBuilder<'_, 'a> {
+        mobs::MobBuilder::new(self, name)
     }
 
     /// Starts a potion, `<mod id>:<name>`: `reg.potion("ruby_sight").effect(sight, 3600, 1).register()`. The bottle, the
@@ -1502,6 +1522,7 @@ impl BlockBuilder<'_, '_> {
             }),
             light: self.light,
             components: Vec::new(),
+            egg_of: None,
         });
         let hooks = hooks::BlockHooks { owner: hooks::ModRef::of(reg.owner), on: self.hooks, keeps: keeps.is_some(), holds: keeps.as_ref().is_some_and(|(layout, _)| layout.holds) };
         if let Some((layout, menu)) = keeps {
@@ -1679,6 +1700,7 @@ impl ItemBuilder<'_, '_> {
             model,
             light: None,
             components,
+            egg_of: None,
         });
         ModItem(Some(item))
     }
@@ -1794,12 +1816,15 @@ fn register_all(registry: &mut Registry) {
     attributes::register_test_attributes(&mut reg);
     #[cfg(test)]
     effects_tests::register_test_effects(&mut reg);
+    #[cfg(test)]
+    mobs::tests::register_test_mobs(&mut reg);
     let woven: Vec<&str> = super::VERSIONS.iter().map(|(id, _)| *id).filter(|id| replaced.as_deref() != Some(*id)).collect();
     package::load_dir(&mut reg, std::path::Path::new(package::MODS_DIR), &woven, instead);
     collect_client_code(&mut reg, &woven);
     data_and_late_pass(&mut reg, &woven);
     loot::check_declared(&mut reg);
     kept::register_type(&mut reg);
+    mobs::check_start(&mut reg);
     reg.build_tabs();
     let mistakes = reg.settings.mistakes();
     reg.errors.extend(mistakes);

@@ -1848,6 +1848,19 @@ pub(crate) fn apply(reg: &mut super::super::Registrar<'_>, files: &[super::DataF
             _ => {}
         }
     }
+    // What mobs drop by their mod's code (`.drops(..)`): tables too, which files and `change_loot` can name.
+    for (owner, key, drops) in std::mem::take(&mut reg.mob_drops) {
+        let wrong = if tables.contains(&key) {
+            vec!["it has both `.drops(..)` and a file for its drops; keep one".to_owned()]
+        } else {
+            unfit(&drops, reg.registry)
+        };
+        let mob = key.path.trim_start_matches("entities/");
+        reg.errors.extend(wrong.into_iter().map(|why| format!("mod `{owner}`: mob \"{}:{mob}\": {why}", key.namespace)));
+        tables.insert(key.clone());
+        reg.out.loot_files.add_new(&key, None);
+        reg.out.loot_files.changed.insert(key, drops);
+    }
     // A mod's own tables first, then the overrides of others', as recipes.
     let own = |f: &super::DataFile, key: &Identifier| key.namespace == f.owner;
     let ordered: Vec<_> = loot.iter().filter(|(f, k)| own(f, k)).chain(loot.iter().filter(|(f, k)| !own(f, k))).collect();
@@ -1969,6 +1982,19 @@ impl FileTables {
     }
 }
 
+/// What's wrong with drops that aren't a block's.
+fn unfit(loot: &Loot, registry: &steel_registry::Registry) -> Vec<String> {
+    let (mut items, mut blocks, mut itself) = (Vec::new(), Vec::new(), false);
+    loot.names(&mut items, &mut blocks, &mut itself);
+    let mut wrong = Vec::new();
+    if itself || !blocks.is_empty() {
+        wrong.push("there's no block here to drop (`Loot::itself`, `ore`, `like` and the like are for blocks)".to_owned());
+    }
+    let known = |item: &String| item.parse::<Identifier>().ok().and_then(|id| registry.items.by_key(&id)).is_some();
+    wrong.extend(items.iter().filter(|i| !known(i)).map(|item| format!("\"{item}\" is not an item")));
+    wrong
+}
+
 /// `change_loot`, in the mods' order: each on what the ones before made of the table.
 fn change(reg: &mut super::super::Registrar<'_>, tables: &HashSet<Identifier>) {
     let mut replaced: HashMap<Identifier, &'static str> = HashMap::new();
@@ -1982,15 +2008,8 @@ fn change(reg: &mut super::super::Registrar<'_>, tables: &HashSet<Identifier>) {
             wrong("a block's drops are changed with `change_drops`".into());
             continue;
         }
-        let (mut items, mut blocks, mut itself) = (Vec::new(), Vec::new(), false);
-        loot.names(&mut items, &mut blocks, &mut itself);
-        if itself || !blocks.is_empty() {
-            wrong("there's no block here to drop (`Loot::itself`, `ore`, `like` and the like are for blocks)".into());
-        }
-        for item in items {
-            if item.parse::<Identifier>().ok().and_then(|id| reg.registry.items.by_key(&id)).is_none() {
-                wrong(format!("\"{item}\" is not an item"));
-            }
+        for why in unfit(&loot, reg.registry) {
+            wrong(why);
         }
         if !loot.uses_current()
             && let Some(first) = replaced.insert(key.clone(), owner).filter(|first| *first != owner)

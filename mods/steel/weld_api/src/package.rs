@@ -438,6 +438,8 @@ enum Op {
     /// An effect with its hooks, and a potion (0.1.19).
     Effect(String, super::effects::EffectSpec, super::effects::WasmHooks),
     Potion(String, super::effects::PotionSpec),
+    /// A mob, and what it drops (0.1.19).
+    Mob(String, super::mobs::MobSpec, Option<super::loot::Loot>),
     /// A particle (0.1.19).
     Particle(String, super::particles::Look),
     /// A HUD element and a key (0.1.10).
@@ -1475,6 +1477,45 @@ impl weld::api::registrar::Host for State {
         let spec = super::effects::EffectSpec { kind, color: e.color, particle: e.particle, sound: e.sound, changes, name: e.text };
         let hooks = super::effects::WasmHooks { every: e.every, on_start: e.on_start, on_end: e.on_end, instant: e.instant };
         self.ops.push(Op::Effect(name, spec, hooks));
+        full
+    }
+    fn mob(&mut self, name: String, m: weld::api::registrar::MobParts) -> String {
+        use super::mobs::{Goal, MobKind, MobSounds, MobSpec, Target};
+        let full = format!("{}:{name}", self.owner);
+        let mut unknown = |what: &str, word: &str| {
+            self.misuse.push(format!("`mob(\"{name}\")`: this server's Weld doesn't know the {what} `{word}`; it needs a newer one"));
+        };
+        let mut goals = Vec::new();
+        for (word, n) in m.goals {
+            match Goal::read(&word, n) {
+                Some(goal) => goals.push(goal),
+                None => unknown("goal", &word),
+            }
+        }
+        let mut targets = Vec::new();
+        for (word, whom) in m.targets {
+            match Target::read(&word, whom) {
+                Some(target) => targets.push(target),
+                None => unknown("target", &word),
+            }
+        }
+        let drops = m.drops.and_then(|nodes| self.changed_loot("mob", &name, nodes, &[]));
+        let s = m.sounds;
+        let spec = MobSpec {
+            kind: if m.monster { MobKind::Monster } else { MobKind::Creature },
+            size: m.size,
+            eyes: m.eyes,
+            attributes: m.attributes,
+            xp: m.xp,
+            fire_immune: m.fire_immune,
+            despawns: m.despawns,
+            sounds: MobSounds { like: s.like, hurt: s.hurt, death: s.death, step: s.step, ambient: s.ambient },
+            goals,
+            targets,
+            egg: m.egg,
+            name: m.text,
+        };
+        self.ops.push(Op::Mob(name, spec, drops));
         full
     }
     fn potion(&mut self, name: String, effects: Vec<(String, i32, u32)>, text: Option<String>) -> String {
@@ -4176,6 +4217,9 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             Op::Potion(name, spec) => {
                 let _ = reg.potion(&name).spec(spec).register();
             }
+            Op::Mob(name, spec, drops) => {
+                let _ = reg.mob(&name).package(spec, drops).register();
+            }
             Op::Particle(name, look) => {
                 let _ = reg.particle(&name).look(look).register();
             }
@@ -4529,7 +4573,7 @@ mod tests {
         load_packages(&mut reg, vec![package], &[]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         let keys: Vec<_> = reg.out.client.iter().map(|c| c.id.to_string()).collect();
-        assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal"]);
+        assert_eq!(keys, ["hello_wasm:glow_bug_spawn_egg", "hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         // its sound and particle, and the block that uses the sound (0.1.19)
         let ring = crate::mods::weld_api::sounds::ModSound { id: steel_utils::Identifier::new_static("hello_wasm", "ring"), subtitle: Some("Glow rings".to_owned()), range: Some(12.0) };
@@ -4553,6 +4597,13 @@ mod tests {
         assert_eq!(registered.sound_on_added.map(|s| s.key.to_string()).as_deref(), Some("hello_wasm:ring"));
         assert!(matches!(registered.particle, steel_registry::mob_effect::MobEffectParticle::Simple(p) if p.key.path == "happy_villager"));
         assert_eq!(reg.out.potions, [PotionDef { id: name("odd"), called: "hello_wasm.odd", name: "Oddness".to_owned(), effects: vec![(name("dizzy"), 100, 2), (name("jolt"), 1, 3)] }]);
+        // its mob, with the drops its code says
+        let bug = reg.out.mobs.iter().find(|m| m.id == name("glow_bug")).unwrap();
+        assert_eq!((bug.name.as_str(), bug.kind, bug.goals.len()), ("Glow Bug", crate::mods::weld_api::mobs::MobKind::Monster, 4));
+        let health = bug.entity_type.default_attributes.iter().find(|(a, _)| *a == "max_health").map(|(_, v)| *v);
+        assert_eq!((health, bug.entity_type.dimensions.width), (Some(6.0), 0.5));
+        assert!(reg.mob_drops.iter().any(|(owner, table, _)| (*owner, table) == ("hello_wasm", &name("entities/glow_bug"))));
+        assert!(reg.out.client.iter().any(|e| e.id == name("glow_bug_spawn_egg") && e.egg_of == Some(name("glow_bug"))));
         let (glow_block, sounds) = &reg.out.block_sounds[0];
         assert_eq!((glow_block.to_string().as_str(), sounds.step_sound.key.to_string().as_str()), ("hello_wasm:glow_block", "hello_wasm:ring"));
         assert_eq!((sounds.break_sound.key.to_string().as_str(), sounds.pitch), ("minecraft:block.amethyst_block.break", 0.5));

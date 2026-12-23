@@ -93,6 +93,19 @@ pub fn register(reg: &mut Registrar) {
     reg.migrate_rename("old_dizzy", dizzy);
     let jolt = reg.effect("jolt").name("A Jolt").instant(|ctx| ctx.entity().hurt("minecraft:magic", ctx.level() as f32)).register();
     let _ = reg.potion("odd").effect(dizzy, 100, 2).effect(jolt, 1, 3).name("Oddness").register();
+    // A mob (step 9i-1).
+    let _ = reg
+        .mob("glow_bug")
+        .kind(MobKind::Monster)
+        .size(0.5, 0.4)
+        .health(6.0)
+        .attack(1.0)
+        .sounds(MobSounds::of("minecraft:endermite").hurt(ring))
+        .goals(|g| g.float().melee(1.2).stroll(1.0).look_around())
+        .targets(|t| t.who_hurt_me().nearest("minecraft:player"))
+        .drops(Loot::new().item("minecraft:glowstone_dust").count(1..=2))
+        .spawn_egg()
+        .register();
     let _ = reg.particle("glint").glows().rises().tint(0x123456).register();
     let block = reg
         .block("glow_block")

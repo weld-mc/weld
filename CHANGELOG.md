@@ -3,6 +3,18 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## Next (branch `holiday`): Phase 2 step 9i, mobs of a mod's own
+
+Design: `docs/design/step9i.md`. Needs Weld Client 0.1.15 on servers with mods' mobs (bundle format 17).
+- **Mobs**: `reg.mob("ruby_golem").size(1.4, 2.7).health(60.0).attack(8.0).sounds(MobSounds::of("minecraft:iron_golem"))
+  .goals(|g| g.float().melee(1.0).stroll(0.6).look_around()).targets(|t| t.who_hurt_me()).drops(..).register()`. `/summon` makes one,
+  and it's saved with the world. A creature or a monster (`.kind(MobKind::Monster)`: not in Peaceful, no lead, goes away far from players).
+- `.spawn_egg()` adds its egg to the mod's creative tab.
+- For now it's drawn as a plain box of its size with `textures/entity/<name>.png`; models come next.
+- **Every player needs Weld Client** on a server with mods' mobs: `require_companion = false` stops the start, naming the mob.
+- A removed mod's mobs can't be taken out of a save yet; the server says so at start.
+- WebAssembly mods: the same calls (`weld:api@0.1.19`).
+
 ## Next (branch `holiday`): Phase 2 step 9h, what the world generates
 
 Design: `docs/design/step9h.md`. Nothing new in Weld Client.

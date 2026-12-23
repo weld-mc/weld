@@ -778,6 +778,38 @@ interface registrar {
     /// full name.
     potion: func(name: string, effects: list<tuple<string, s32, u32>>, text: option<string>) -> string;
 
+    /// The sounds of a mob (0.1.19): those of one of the game's, and its own instead of some.
+    record mob-sounds {
+        like: option<string>,
+        hurt: option<string>,
+        death: option<string>,
+        step: option<string>,
+        ambient: option<string>,
+    }
+    /// A mob (0.1.19). Goals and targets go by name, the first in the list first.
+    record mob-parts {
+        monster: bool,
+        /// Width, height, and how high its eyes are, in blocks.
+        size: tuple<f32, f32>,
+        eyes: option<f32>,
+        attributes: list<tuple<string, f64>>,
+        xp: u32,
+        fire-immune: bool,
+        despawns: option<bool>,
+        sounds: mob-sounds,
+        /// "float", "melee", "leap", "panic", "stroll", "look_at_players", "look_around", and a speed, height or distance.
+        goals: list<tuple<string, f64>>,
+        /// "who_hurt_me", "who_hurt_me_or_mine", "nearest", and whom.
+        targets: list<tuple<string, string>>,
+        /// What it drops, if its code says so.
+        drops: option<list<loot-node>>,
+        /// Whether it has a spawn egg, `<mod id>:<name>_spawn_egg`.
+        egg: bool,
+        text: option<string>,
+    }
+    /// Adds a mob, `<mod id>:<name>` (0.1.19). Returns its full name.
+    mob: func(name: string, parts: mob-parts) -> string;
+
     /// Where an item is worn or held for its `modifier` (0.1.19).
     enum worn-in { any, main-hand, off-hand, hand, feet, legs, chest, head, armor, body, saddle }
 

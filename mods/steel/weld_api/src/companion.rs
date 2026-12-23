@@ -210,6 +210,13 @@ pub(crate) fn declare(reg: &mut Registrar<'_>) {
     reg.settings.of(super::weld::ID).own = Some(own);
 }
 
+/// Whether a player needs Weld Client to join: as the setting says, and always with mods' mobs, whose numbers other games don't
+/// know. (The start refuses the two together, but the setting can be changed while the server runs.)
+#[must_use]
+pub fn required() -> bool {
+    settings().require_companion || super::registered().is_some_and(|r| !r.mobs.is_empty())
+}
+
 /// The message a player without Weld Client sees.
 #[must_use]
 pub fn install_message(s: &Settings) -> String {

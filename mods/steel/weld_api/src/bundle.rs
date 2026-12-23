@@ -119,6 +119,7 @@ pub fn build(registered: &Registered, patches: &Patches, assets: &[(&str, &[u8])
     super::particles::add_files(registered, &mut files);
     super::attributes::add_files(registered, &mut files);
     super::effects::add_files(registered, &mut files);
+    super::mobs::add_files(registered, &mut files);
     super::data::entries::add_files(&registered.data, &mut files);
     let bytes = zip_stored(&files);
     let sha256 = Sha256::digest(&bytes).into();
@@ -240,6 +241,8 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
     out += &super::attributes::json(registered, registered.vanilla_attributes);
     // Format 15: the mods' effects and potions.
     out += &super::effects::json(registered);
+    // Format 17: the mods' mobs.
+    out += &super::mobs::json(registered);
     // Format 6: the HUD templates and keys, each list in the order its payloads number them.
     if !registered.huds.is_empty() {
         let huds: Vec<serde_json::Value> = registered.huds.iter().map(|h| hud_json(&h.layout)).collect();
@@ -259,6 +262,7 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
         let kind = match e.kind {
             Kind::Block => "block",
             Kind::Item if e.block_item => "block_item",
+            Kind::Item if e.egg_of.is_some() => "spawn_egg",
             Kind::Item => "item",
         };
         let comma = if i + 1 < registered.client.len() { "," } else { "" };
@@ -293,9 +297,11 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
             let when = l.when.iter().map(|(p, v, level)| format!("[{}, {}, {level}]", json_text(p), json_text(v)));
             format!(", \"light\": {{ \"base\": {}, \"when\": [{}] }}", l.base, when.collect::<Vec<_>>().join(", "))
         });
+        // Format 17: whom a spawn egg makes.
+        let egg = e.egg_of.as_ref().map_or_else(String::new, |mob| format!(", \"mob\": {}", json_text(&mob.to_string())));
         let _ = writeln!(
             out,
-            "    {{ \"kind\": \"{kind}\", \"id\": {}, \"copy_of\": {}, \"looks_like\": {}, \"name\": {}{block}{light}{components} }}{comma}",
+            "    {{ \"kind\": \"{kind}\", \"id\": {}, \"copy_of\": {}, \"looks_like\": {}, \"name\": {}{block}{light}{components}{egg} }}{comma}",
             json_text(&e.id.to_string()),
             json_text(&e.copy_of.to_string()),
             json_text(&e.looks_like.to_string()),
@@ -577,6 +583,7 @@ mod tests {
             }),
             light: None,
             components: Vec::new(),
+            egg_of: None,
         };
         Registered {
             vanilla_blocks: 10,

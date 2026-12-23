@@ -83,7 +83,7 @@ fn payload(channel: &str, bytes: &[u8]) -> RawConfigPacket {
 
 /// Whether to hold this connection to the handshake: there's content and the owner requires it.
 fn active() -> Option<&'static Bundle> {
-    if !companion::settings().require_companion {
+    if !companion::required() {
         return None;
     }
     bundle::bundle()

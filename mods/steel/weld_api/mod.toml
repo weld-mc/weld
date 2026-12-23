@@ -1498,3 +1498,29 @@ hook = "furnace_taken"
 file = "steel-core/src/block_entity/entities/abstract_furnace.rs"
 visibility = "crate"
 target = "FurnaceContainer::recipes_used"
+
+# ---- Mobs (src/mobs.rs, step9i.md) ----
+
+# How the mods' mobs are made and loaded.
+[[inject]]
+file = "steel-core/src/entity/registry.rs"
+target = "EntityRegistry::new"
+at = "tail"
+hook = "mob_factories"
+
+# A spawner block with a mod's monster asks for the dark, as for vanilla's.
+[[inject]]
+file = "steel-core/src/entity/spawn_placements.rs"
+target = "SpawnPlacements::check_spawner_spawn_rules"
+at = "head"
+hook = "spawner_rule"
+
+[[widen]]
+file = "steel-core/src/entity/ai/goal/mod.rs"
+visibility = "crate"
+target = "selector"
+
+[[widen]]
+file = "steel-core/src/entity/ai/goal/mod.rs"
+visibility = "crate"
+target = "leap_at_target"

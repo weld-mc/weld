@@ -2458,6 +2458,7 @@ pub mod commands {
 pub mod prelude {
     pub use super::attributes::{Change, ModAttribute, WornIn};
     pub use super::effects::{EffectContext, ModEffect, ModPotion};
+    pub use super::mobs::{MobKind, MobSounds, ModMob};
     pub use super::features::Step;
     pub use super::commands::{Arg, CommandError, CommandEvent, SuggestContext, argument, literal};
     pub use super::events::Verdict;
@@ -2699,6 +2700,56 @@ pub mod migrate {
     impl super::Renamed for Entry<'_> {
         fn rename(self, old_name: &str) {
             super::host::migrate_entry(self.0, old_name, self.1);
+        }
+    }
+}
+
+/// Mobs (step9i.md): `reg.mob("ruby_golem").health(60.0).attack(8.0).goals(|g| g.float().melee(1.0).stroll(0.6)).register()`.
+pub mod mobs {
+    use super::{host, loot::Loot};
+
+    /// The same file as woven mods'.
+    #[path = "../../../../mods/steel/weld_api/src/mob.rs"]
+    mod words;
+    pub use words::{Goals, MobKind, MobSounds, MobSpec, ModMob, Targets};
+
+    /// A mob being added (`Registrar::mob`).
+    #[must_use = "finish the mob with .register()"]
+    pub struct MobBuilder {
+        name: String,
+        spec: MobSpec,
+        drops: Option<Loot>,
+    }
+    impl MobBuilder {
+        pub(crate) fn new(name: &str) -> Self {
+            Self { name: name.to_owned(), spec: MobSpec::default(), drops: None }
+        }
+        words::mob_words!();
+        /// What it drops: `Loot::new().item("example_gems:ruby").count(1..=3)`, and so on. Instead, a file of the mod's can say
+        /// it, `data/<mod id>/loot_table/entities/<name>.json`. Without either: nothing.
+        pub fn drops(mut self, loot: Loot) -> Self {
+            self.drops = Some(loot);
+            self
+        }
+        /// Adds the mob, `<mod id>:<name>`.
+        pub fn register(self) -> ModMob {
+            let s = self.spec;
+            let parts = host::MobParts {
+                monster: s.kind == MobKind::Monster,
+                size: s.size,
+                eyes: s.eyes,
+                attributes: s.attributes,
+                xp: s.xp,
+                fire_immune: s.fire_immune,
+                despawns: s.despawns,
+                sounds: host::MobSounds { like: s.sounds.like, hurt: s.sounds.hurt, death: s.sounds.death, step: s.sounds.step, ambient: s.sounds.ambient },
+                goals: s.goals.into_iter().map(|g| g.sent()).map(|(word, n)| (word.to_owned(), n)).collect(),
+                targets: s.targets.into_iter().map(|t| t.sent()).map(|(word, whom)| (word.to_owned(), whom)).collect(),
+                drops: self.drops.map(|loot| super::changed_loot(&loot).0),
+                egg: s.egg,
+                text: s.name,
+            };
+            ModMob(Box::leak(host::mob(&self.name, &parts).into_boxed_str()))
         }
     }
 }
@@ -4188,6 +4239,13 @@ impl Registrar {
     /// `assets/<mod id>/textures/mob_effect/<name>.png`. Give it with `ctx.player().give_effect(it, ticks, level)`.
     pub fn effect(&mut self, name: &str) -> effects::EffectBuilder {
         effects::EffectBuilder::new(name)
+    }
+
+    /// Starts a mob, `<mod id>:<name>` (step9i.md):
+    /// `reg.mob("ruby_golem").size(1.4, 2.7).health(60.0).attack(8.0).goals(|g| g.float().melee(1.0).stroll(0.6)).register()`.
+    /// `/summon` makes one.
+    pub fn mob(&mut self, name: &str) -> mobs::MobBuilder {
+        mobs::MobBuilder::new(name)
     }
 
     /// Starts a potion, `<mod id>:<name>`: `reg.potion("ruby_sight").effect(sight, 3600, 1).register()`. The bottle, the

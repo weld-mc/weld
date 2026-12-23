@@ -61,6 +61,10 @@ pub struct Attributes {
 }
 
 impl Attributes {
+    /// What one kind of entity starts with (a mob's own `.attribute(..)`, `mobs`).
+    pub(crate) fn start_with(&mut self, kind: &Identifier, attribute: Identifier, value: f64, owner: &'static str) {
+        self.given.entry(kind.to_string()).or_default().push((attribute, value, owner));
+    }
     pub(crate) fn is_empty(&self) -> bool {
         self.made.is_empty() && self.ranges.is_empty()
     }

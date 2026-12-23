@@ -86,7 +86,7 @@ let golem = reg
     .sounds(MobSounds::of("minecraft:iron_golem"))  // .hurt(..), .death(..), .step(..), .ambient(..)
     .goals(|g| g.float().orders().melee(1.0).stroll(0.6).look_at_players(6.0).look_around())
     .targets(|t| t.who_hurt_me().nearest("#example_gems:golem_hunts"))
-    .drops(Loot::item("ruby").count(1..=3))
+    .drops(Loot::new().item("example_gems:ruby").count(1..=3))
     .spawn_egg()
     .spawns(Spawn::in_biomes("#minecraft:is_forest").up_to(2).every(120).in_new_chunks(1))
     .on_tick(20, |ctx| { /* ctx.me(): heal, walk_to, target, get, set, play */ })
@@ -163,8 +163,8 @@ weights: those only mean something against vanilla's other mobs and caps, and St
   shared, which is enough to add an entity. For a mob that despawns it's an error at start. It doesn't run with `doMobSpawning` off.
 
 **Client** (Weld Client 0.1.15, bundle format 17): `WeldMob extends PathfinderMob` and `WeldAnimal extends Animal`, a type for each
-mob, their starting attributes (the game takes them from a fixed map, `DefaultAttributes`; Fabric's
-`fabric-object-builder-api-v1` adds to it, a module Weld Client doesn't have yet), and one renderer that builds the parts from the list. The entity numbers are compared as
+mob, their starting attributes (the game takes them from a fixed map, `DefaultAttributes`; Weld Client
+answers for its own there, `DefaultAttributesMixin`), and one renderer that builds the parts from the list. The entity numbers are compared as
 the other registries' are. `play` is a message with the entity's number and the animation's, sent to who sees it.
 A mob with `on_use` is marked so, as used blocks are (format 8): its class then answers a right-click with success, otherwise the
 player's game goes on and also uses what's in the hand. As for blocks it answers `CONSUME`, so the arm swings once, and a marked mob takes the
@@ -177,7 +177,7 @@ doesn't see it.
 component it would be refused, `settings.rs:21`, and it has a number inside.) **The order on the client**: sounds, attributes, effects, entity
 types with attributes and renderer, then blocks and items. The counts and number checks get entity types too.
 
-**The model**: every bone is a part, its pivot made relative to its parent's (Bedrock's are absolute). A box with a rotation of its own
+**The model**: a bone named `head` turns to where the mob looks, without a word of code *(Claude's)*. Every bone is a part, its pivot made relative to its parent's (Bedrock's are absolute). A box with a rotation of its own
 becomes a part of its own, as only parts can turn. Keyframes are linear or Catmull-Rom; Blockbench's `step` becomes two keys, and one with
 different values before and after also; `bezier` is refused by name. An animation for a bone the model lacks would throw in the game, so
 it's an error at the server's start.
@@ -206,7 +206,7 @@ place: today passengers go with what they ride (`convert.rs:572`) |
 | It's taken out by hand all the same | the chunks with one stay on disk unchanged (`load.rs`) |
 | An update drops or renames a mob | the same check; `reg.migrate_rename(..)`, which gives the registry the old name as a second key (as for other entries, 9g), so
 everything that reads names finds it; the egg's item is renamed along |
-| A mob's size, health or goals change | saved ones take the new description; health above the new most is cut |
+| A mob's size, health or goals change | saved ones take the new description; health above the new most is cut. An attribute the world changed on one (a command, an effect, SteelMC's bonus at spawning) keeps the value it was saved with, as in vanilla |
 | Kept values a mob no longer has | stay in its NBT unread, as 9c's |
 | A child or a grown-up whose mod stops being an `animal` | the age in its NBT is ignored |
 
@@ -253,7 +253,7 @@ everything that reads names finds it; the egg's item is renamed along |
 0. ⬜ **9i-0 Try-outs**: `tail` on `EntityRegistry::new` with two types; the hook after `spawn_original_mobs` with its `&mut region`; a type
    built from data in the client, with attributes, an egg through the bundle, and a model with a turned box; a `walk_to` over 60 blocks; an
    hour of monsters coming and going, counted; what `on_tick` costs a package.
-1. ⬜ **9i-1 Mobs on the server**: `reg.mob`, kinds, goals and targets, sounds, drops, the egg (its number in `entity_data` needs the types
+1. 🧪 **9i-1 Mobs on the server**: `reg.mob`, kinds, goals and targets, sounds, drops, the egg (its number in `entity_data` needs the types
    registered before the items on the client), saving; drawn as a plain box.
 2. ⬜ **9i-2 Models**: the geo file, its checks, the renderer. Example Gems: a ruby golem that stands, walks, fights.
 3. ⬜ **9i-3 Animations**: the file, the four names, `play`.
