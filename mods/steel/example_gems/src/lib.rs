@@ -107,7 +107,7 @@ pub fn register(reg: &mut Registrar) {
         .name("Ruby Polisher")
         .strength(2.5)
         .mined_with(Tool::Pickaxe, Tier::Wood)
-        .drops(Loot::itself())
+        // Its drops are a data file, `data/example_gems/loot_table/blocks/ruby_polisher.json`: itself, with the name it was given.
         .keeps(polisher)
         .on_used(move |ctx| {
             if ctx.hand() == Hand::Main {

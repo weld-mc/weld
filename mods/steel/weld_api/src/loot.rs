@@ -528,7 +528,7 @@ pub fn drops(state: BlockStateId, context: &BlockLootContext<'_>) -> Option<Vec<
         }
         let mut items = {
             let _roll = super::loot_event::DeclaredRoll::start();
-            declared.loot.evaluate(&mut ctx, &env, itself)?
+            super::data::loot::with_surroundings(player_mined, || declared.loot.evaluate(&mut ctx, &env, itself))?
         };
         super::loot_event::fire(&declared.table.key, &mut items, &mut ctx);
         Ok(items)

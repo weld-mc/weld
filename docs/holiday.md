@@ -15,6 +15,7 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.9.jar` (branch `holiday` th
 | 8 | 9f-4 | Put a crate or a shulker box in a crate, and a crate in a shulker box | Refused, both by clicking and by shift-click |
 | 9 | 9f-4 | Put rubies in a crate right beside a Ruby Polisher | The polisher takes one a second, up to 16; it still polishes one per press |
 | 10 | 9f-4 | Keep the polisher's screen open while a ruby finishes | The sparkle over the output is back |
+| 11 | 9f-5 | Name a Ruby Polisher on an anvil, place it, break it | It drops with its name (a loot file with `copy_components`) |
 
 ## Decided by Claude meanwhile (easy to change)
 
@@ -23,4 +24,5 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.9.jar` (branch `holiday` th
   hide them in the item.
 - The hooks' calls take a whole grid by its name as well as one slot, and `ctx.send_to_viewers(..)` was added (neither
   was in the design).
+- A loot file can't copy the items of a block that drops them beside it anyway (that would double them); only its name.
 - A block's own `move_items` doesn't wake it, so `sleep_for(20)` really is "once a second".

@@ -525,11 +525,15 @@ impl WeldBlockEntity {
     /// What its item holds of it: the items as a shulker box's (players see them in its tooltip), and in the custom data
     /// each one's slot by name, the numbers and the signal.
     fn contents(&self, items: &[ItemStack], components: &mut DataComponentMap) {
-        let held = items.iter().map(|s| if s.is_empty() { None } else { ItemStackTemplate::from_stack(s).ok() }).collect();
-        components.set(CONTAINER, Some(ItemContainerContents::new(held).expect("checked at registration: 256 slots at most")));
         components.set(CUSTOM_NAME, self.properties.custom_name());
         let lock = self.lock.lock().clone();
         components.set(LOCK, (lock != LockCode::NO_LOCK).then_some(lock));
+        // Any other block's items drop beside it: on its item too, a loot file could copy them (bug F18).
+        if !self.store.layout.holds {
+            return;
+        }
+        let held = items.iter().map(|s| if s.is_empty() { None } else { ItemStackTemplate::from_stack(s).ok() }).collect();
+        components.set(CONTAINER, Some(ItemContainerContents::new(held).expect("checked at registration: 256 slots at most")));
         let layout = &self.store.layout;
         let mut data = NbtCompound::new();
         data.insert("slots", NbtTag::List(NbtList::String(layout.slots.iter().map(|s| s.name.as_str().into()).collect())));

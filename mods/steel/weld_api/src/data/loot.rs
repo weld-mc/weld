@@ -3,10 +3,12 @@
 //! read from a file draws the same random numbers and drops the same items as SteelMC's compiled one. Checked
 //! against vanilla's block tables.
 //!
-//! What SteelMC itself only fails on when it runs (`copy_state`, `location_check`, `dynamic`, most
-//! `copy_components`) is refused here when the file is read, by name. A `Loot` reaches a table through
+//! What SteelMC itself only fails on when it runs, Weld does itself (step 9f-5): `copy_components` with any list,
+//! `copy_state`, and `location_check` for blocks. `dynamic` (a decorated pot's sherds) is refused when the file is
+//! read: SteelMC keeps no sherds. A `Loot` reaches a table through
 //! `Rule::File(key)`; the tables live in `FileTables`, kept with what registration produced.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
@@ -15,8 +17,8 @@ use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::items::ItemRef;
 use steel_registry::{REGISTRY, Registry, RegistryEntry as _, RegistryExt as _, TaggedRegistryExt as _};
-use steel_utils::Identifier;
 use steel_utils::random::Random as _;
+use steel_utils::{BlockPos, BlockStateId, Identifier};
 
 use crate::loot::{LOOT_TABLES, LootContext, LootContextEntity, LootOutput, LootResult};
 
@@ -80,6 +82,14 @@ enum Cond {
     Any(Vec<Cond>),
     All(Vec<Cond>),
     Entity { target: LootContextEntity, predicate: EntityPred },
+    /// `location_check`: the block at this offset from the broken one.
+    BlockAt { offset: (i32, i32, i32), blocks: Option<Blocks>, state: Vec<(String, String)> },
+}
+
+#[derive(Debug)]
+enum Blocks {
+    Some(Vec<BlockRef>),
+    Tag(Identifier),
 }
 
 #[derive(Debug)]
@@ -139,6 +149,10 @@ enum Function {
     Filtered { filter: ItemPred, on_pass: Option<Modifier>, on_fail: Option<Modifier> },
     /// `copy_components` of the block entity's custom name (the only form SteelMC runs).
     CopyName,
+    /// `copy_components` of the block entity: these (every one without a list), but not those.
+    CopyComponents { include: Option<Vec<Identifier>>, exclude: Vec<Identifier> },
+    /// `copy_state`: these properties of the broken block, onto its item.
+    CopyState { block: BlockRef, properties: Vec<String> },
     /// `copy_components` with nothing to copy.
     Nothing,
     Sequence(Modifier),
@@ -163,11 +177,50 @@ enum FloatP {
 pub struct FileTables {
     pub(crate) tables: HashMap<Identifier, Table>,
     pub(crate) overrides: HashMap<usize, Identifier>,
+    /// Every offset the tables' `location_check`s look at.
+    offsets: Vec<(i32, i32, i32)>,
+}
+
+/// A block a player is breaking, and what stood at the offsets the tables look at.
+type Around = (BlockPos, Vec<((i32, i32, i32), BlockStateId)>);
+
+thread_local! {
+    /// Taken just before a player breaks a block: by the time its drops are asked for, it's gone, and so is the
+    /// other half of a tall plant (vanilla drops a tall plant's loot before it breaks; SteelMC doesn't).
+    static BEFORE: RefCell<Option<Around>> = const { RefCell::new(None) };
+    /// The same, while the drops of that block are worked out.
+    static AROUND: RefCell<Option<Around>> = const { RefCell::new(None) };
+}
+
+/// Runs `f`, a player-mined block's drops, with what stood around the block before it broke.
+pub(crate) fn with_surroundings<R>(player_mined: bool, f: impl FnOnce() -> R) -> R {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            AROUND.set(None);
+        }
+    }
+    let _clear = Clear;
+    AROUND.set(if player_mined { BEFORE.take() } else { None });
+    f()
+}
+
+fn state_at(ctx: &LootContext<'_>, offset: (i32, i32, i32)) -> Option<BlockStateId> {
+    let at = ctx.origin.map(|o| BlockPos::containing(o.x, o.y, o.z))?;
+    let before = AROUND.with_borrow(|a| a.as_ref().filter(|(pos, _)| *pos == at).and_then(|(_, list)| list.iter().find(|(o, _)| *o == offset).map(|(_, s)| *s)));
+    before.or_else(|| ctx.world.map(|w| w.get_block_state(at.offset(offset.0, offset.1, offset.2))))
 }
 
 // ---- Running a table: SteelMC's generated code, interpreted ----
 
 impl FileTables {
+    /// A player is about to break the block at `pos`: remembers what the tables may look at.
+    pub(crate) fn before_break(&self, world: &crate::world::World, pos: BlockPos) {
+        if !self.offsets.is_empty() {
+            BEFORE.set(Some((pos, self.offsets.iter().map(|&o| (o, world.get_block_state(pos.offset(o.0, o.1, o.2)))).collect())));
+        }
+    }
+
     /// No file tables (tests, and before registration).
     pub(crate) fn none() -> &'static Self {
         static NONE: std::sync::LazyLock<FileTables> = std::sync::LazyLock::new(FileTables::default);
@@ -388,6 +441,14 @@ impl Cond {
             Self::MatchBlock { block, state } => ctx.block_state.is_some_and(|s| {
                 s.get_block().key == block.key && state.iter().all(|(k, v)| s.get_property_str(k).is_some_and(|x| x == v))
             }),
+            Self::BlockAt { offset, blocks, state } => state_at(ctx, *offset).is_some_and(|s| {
+                let block = s.get_block();
+                (match blocks {
+                    None => true,
+                    Some(Blocks::Some(list)) => list.iter().any(|b| b.key == block.key),
+                    Some(Blocks::Tag(tag)) => REGISTRY.blocks.is_in_tag(block, tag),
+                }) && state.iter().all(|(k, v)| s.get_property_str(k).is_some_and(|x| x == v))
+            }),
             Self::MatchTool(p) => ctx.tool.is_some_and(|item| p.matches(item)),
             Self::RandomChance(p) => {
                 let p = p.get(ctx);
@@ -558,6 +619,36 @@ impl Function {
                     }
                 }
             }
+            Self::CopyComponents { include, exclude } => {
+                if let Some(block_entity) = ctx.block_entity {
+                    let mut from = block_entity.collect_components();
+                    // Not every nameable block entity of SteelMC's collects its name.
+                    let name = steel_registry::data_components::vanilla_components::CUSTOM_NAME;
+                    if !from.has(name.clone()) {
+                        from.set(name, block_entity.as_nameable().and_then(|n| n.custom_name()));
+                    }
+                    // Vanilla leaves out a container's last empty slots, so an empty one stacks with new ones; SteelMC lists them.
+                    let container = steel_registry::data_components::vanilla_components::CONTAINER;
+                    if let Some(c) = from.get(container.clone()) {
+                        let used = c.items().iter().rposition(Option::is_some).map_or(0, |last| last + 1);
+                        from.set(container, steel_registry::data_components::components::ItemContainerContents::new(c.items()[..used].to_vec()).ok());
+                    }
+                    let mut patch = item.components_patch().clone();
+                    let wanted = |id: &Identifier| include.as_ref().is_none_or(|l| l.contains(id)) && !exclude.contains(id);
+                    for (id, data) in from.iter().filter(|(id, _)| wanted(id)) {
+                        patch.set_raw(id.clone(), data.clone());
+                    }
+                    *item = ItemStack::with_count_and_patch(item.item, item.count(), patch);
+                }
+            }
+            Self::CopyState { block, properties } => {
+                use steel_registry::data_components::{components::BlockItemStateProperties, vanilla_components::BLOCK_STATE};
+                if let Some(state) = ctx.block_state.filter(|s| s.get_block().key == block.key) {
+                    let mut all = item.get(BLOCK_STATE).map(|b| b.properties().clone()).unwrap_or_default();
+                    all.extend(properties.iter().filter_map(|p| Some((p.clone(), state.get_property_str(p)?.to_string()))));
+                    item.set(BLOCK_STATE, BlockItemStateProperties::new(all));
+                }
+            }
             Self::Nothing => {}
             Self::Sequence(m) => m.apply(ctx, item)?,
         }
@@ -629,6 +720,8 @@ pub(crate) struct Reader<'r> {
     pub tables: &'r HashSet<Identifier>,
     /// The predicate files being read, to refuse one that includes itself.
     stack: Vec<Identifier>,
+    /// The offsets of the `location_check`s read so far.
+    pub offsets: Vec<(i32, i32, i32)>,
 }
 
 /// One JSON object being read: its keys are checked off, and a key nobody read is an error.
@@ -690,13 +783,25 @@ fn kind_of<'j>(o: &mut Obj<'j>) -> Result<&'j str, String> {
     Ok(t.strip_prefix("minecraft:").unwrap_or(t))
 }
 
+/// A block predicate's `state`: each property's value as text.
+fn state_values(o: &mut Obj<'_>) -> Result<Vec<(String, String)>, String> {
+    match o.get("state") {
+        None => Ok(Vec::new()),
+        Some(Value::Object(m)) => m
+            .iter()
+            .map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())).ok_or_else(|| format!("{}: give the value as text", o.at(&format!("state.{k}")))))
+            .collect(),
+        Some(_) => Err(format!("{}: must be an object", o.at("state"))),
+    }
+}
+
 fn id(text: &str, at: &str) -> Result<Identifier, String> {
     text.parse().map_err(|e| format!("{at}: \"{text}\": {e}"))
 }
 
 impl<'r> Reader<'r> {
     pub fn new(registry: &'r Registry, predicates: &'r HashMap<Identifier, Value>, tables: &'r HashSet<Identifier>) -> Self {
-        Self { registry, predicates, tables, stack: Vec::new() }
+        Self { registry, predicates, tables, stack: Vec::new(), offsets: Vec::new() }
     }
 
     /// A whole table file.
@@ -778,7 +883,7 @@ impl<'r> Reader<'r> {
                 };
                 EntryKind::Single { weight, quality, what }
             }
-            "dynamic" => return Err(format!("{}: \"minecraft:dynamic\" entries need block entities (step 9f)", o.at("type"))),
+            "dynamic" => return Err(format!("{}: \"minecraft:dynamic\" entries (a decorated pot's sherds) aren't supported: SteelMC keeps no sherds", o.at("type"))),
             other => return Err(format!("{}: \"{other}\" is not a loot entry type", o.at("type"))),
         };
         o.done()?;
@@ -809,14 +914,7 @@ impl<'r> Reader<'r> {
             "match_block" => {
                 let name = o.text("blocks")?.ok_or_else(|| format!("{}: missing", o.at("blocks")))?;
                 let block = self.registry.blocks.by_key(&id(name, &o.at("blocks"))?).ok_or_else(|| format!("{}: \"{name}\" is not a block", o.at("blocks")))?;
-                let state = match o.get("state") {
-                    None => Vec::new(),
-                    Some(Value::Object(m)) => m
-                        .iter()
-                        .map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())).ok_or_else(|| format!("{}: give the value as text", o.at(&format!("state.{k}")))))
-                        .collect::<Result<_, _>>()?,
-                    Some(_) => return Err(format!("{}: must be an object", o.at("state"))),
-                };
+                let state = state_values(&mut o)?;
                 Cond::MatchBlock { block, state }
             }
             "match_tool" => Cond::MatchTool(self.item_pred(o.need("predicate")?, &o.at("predicate"))?),
@@ -862,7 +960,38 @@ impl<'r> Reader<'r> {
                 };
                 Cond::Entity { target, predicate: self.entity_pred(o.need("predicate")?, &o.at("predicate"))? }
             }
-            "location_check" | "damage_source_properties" | "time_check" | "weather_check" | "entity_scores" | "enchantment_active_check" | "value_check" => {
+            "location_check" => {
+                let offset = (o.int("offsetX", 0)?, o.int("offsetY", 0)?, o.int("offsetZ", 0)?);
+                let mut p = obj(o.need("predicate")?, &o.at("predicate"))?;
+                if let Some(k) = p.map.keys().find(|k| *k != "block") {
+                    return Err(format!("{}: only `block` is read of a location", p.at(k)));
+                }
+                let mut b = obj(p.need("block")?, &p.at("block"))?;
+                let at = b.at("blocks");
+                let one = |v: &Value| -> Result<BlockRef, String> {
+                    let name = v.as_str().ok_or_else(|| format!("{at}: must be a block, a list of them, or a tag"))?;
+                    self.registry.blocks.by_key(&id(name, &at)?).ok_or_else(|| format!("{at}: \"{name}\" is not a block"))
+                };
+                let blocks = match b.get("blocks") {
+                    None => None,
+                    Some(Value::String(t)) if t.starts_with('#') => {
+                        let tag = id(&t[1..], &at)?;
+                        if self.registry.blocks.get_tag(&tag).is_none() {
+                            return Err(format!("{at}: \"{t}\" is not a block tag"));
+                        }
+                        Some(Blocks::Tag(tag))
+                    }
+                    Some(Value::Array(list)) => Some(Blocks::Some(list.iter().map(one).collect::<Result<_, _>>()?)),
+                    Some(v) => Some(Blocks::Some(vec![one(v)?])),
+                };
+                let state = state_values(&mut b)?;
+                b.done()?;
+                if !self.offsets.contains(&offset) {
+                    self.offsets.push(offset);
+                }
+                Cond::BlockAt { offset, blocks, state }
+            }
+            "damage_source_properties" | "time_check" | "weather_check" | "entity_scores" | "enchantment_active_check" | "value_check" => {
                 return Err(format!("{}: \"minecraft:{t}\" conditions aren't supported yet", o.at("type")));
             }
             other => return Err(format!("{}: \"{other}\" is not a loot condition", o.at("type"))),
@@ -1007,22 +1136,47 @@ impl<'r> Reader<'r> {
                     "sequence" => Function::Sequence(self.modifier(o.need("functions")?, &o.at("functions"))?),
                     "copy_components" => {
                         let source = o.text("source")?;
-                        let list = |o: &mut Obj<'_>, key: &'static str| -> Option<Vec<String>> {
-                            o.get(key).and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-                        };
-                        let include = list(&mut o, "include");
-                        let exclude = list(&mut o, "exclude");
-                        let only_name = include.as_ref().is_some_and(|l| l.iter().all(|c| c == "minecraft:custom_name"));
-                        if source != Some("block_entity") || !only_name {
-                            return Err(format!("{at}: \"minecraft:copy_components\" beyond the block entity's custom name needs block entities (step 9f)"));
+                        if source != Some("block_entity") {
+                            return Err(format!("{}: only components of the \"block_entity\" are copied", o.at("source")));
                         }
-                        if include.as_ref().is_some_and(Vec::is_empty) || exclude.is_some_and(|l| l.iter().any(|c| c == "minecraft:custom_name")) {
-                            Function::Nothing
-                        } else {
-                            Function::CopyName
+                        let list = |o: &mut Obj<'_>, key: &'static str| -> Result<Option<Vec<Identifier>>, String> {
+                            let at = o.at(key);
+                            let Some(v) = o.get(key) else { return Ok(None) };
+                            let names = v.as_array().ok_or_else(|| format!("{at}: must be a list"))?;
+                            let one = |v: &Value| v.as_str().ok_or_else(|| format!("{at}: must be a list of component names")).and_then(|n| id(n, &at));
+                            names.iter().map(one).collect::<Result<_, _>>().map(Some)
+                        };
+                        let include = list(&mut o, "include")?;
+                        let exclude = list(&mut o, "exclude")?.unwrap_or_default();
+                        let name = Identifier::vanilla_static("custom_name");
+                        match &include {
+                            // SteelMC runs the name alone, and this does exactly what it does.
+                            Some(l) if l.iter().all(|c| *c == name) => {
+                                if l.is_empty() || exclude.contains(&name) {
+                                    Function::Nothing
+                                } else {
+                                    Function::CopyName
+                                }
+                            }
+                            _ => Function::CopyComponents { include, exclude },
                         }
                     }
-                    "copy_state" | "set_components" | "set_name" | "set_stew_effect" | "enchant_randomly" | "enchant_with_levels" | "exploration_map" | "set_enchantments" | "set_damage"
+                    "copy_state" => {
+                        let name = o.text("block")?.ok_or_else(|| format!("{}: missing", o.at("block")))?;
+                        let block = self.registry.blocks.by_key(&id(name, &o.at("block"))?).ok_or_else(|| format!("{}: \"{name}\" is not a block", o.at("block")))?;
+                        let at = o.at("properties");
+                        let list = o.need("properties")?.as_array().ok_or_else(|| format!("{at}: must be a list"))?;
+                        let mut properties = Vec::new();
+                        for p in list {
+                            let p = p.as_str().ok_or_else(|| format!("{at}: must be a list of property names"))?;
+                            if !block.properties.iter().any(|have| have.get_name() == p) {
+                                return Err(format!("{at}: \"{name}\" has no property \"{p}\""));
+                            }
+                            properties.push(p.to_owned());
+                        }
+                        Function::CopyState { block, properties }
+                    }
+                    "set_components" | "set_name" | "set_stew_effect" | "enchant_randomly" | "enchant_with_levels" | "exploration_map" | "set_enchantments" | "set_damage"
                     | "set_potion" | "set_instrument" | "set_ominous_bottle_amplifier" => {
                         return Err(format!("{}: \"minecraft:{t}\" isn't supported yet", o.at("type")));
                     }
@@ -1161,8 +1315,17 @@ pub(crate) fn apply(reg: &mut super::super::Registrar<'_>, files: &[super::DataF
             log::warn!("[Weld API] {whose}: {w}");
         }
         let table = if met {
-            match Reader::new(reg.registry, &predicates, &tables).table(&json, "") {
-                Ok(t) => t,
+            let mut reader = Reader::new(reg.registry, &predicates, &tables);
+            match reader.table(&json, "") {
+                Ok(t) => {
+                    let offsets = &mut reg.out.loot_files.offsets;
+                    for o in reader.offsets {
+                        if !offsets.contains(&o) {
+                            offsets.push(o);
+                        }
+                    }
+                    t
+                }
                 Err(e) => {
                     fail(reg, e);
                     continue;
@@ -1343,8 +1506,8 @@ mod tests {
                     files.tables.insert(key, t);
                 }
                 Err(e) => {
-                    let why = ["copy_components", "copy_state", "location_check", "dynamic"].into_iter().find(|w| e.contains(w));
-                    *refused.entry(why.unwrap_or_else(|| panic!("{key}: refused for another reason: {e}")).to_owned()).or_default() += 1;
+                    assert!(key.path == "blocks/decorated_pot" && e.contains("dynamic"), "{key}: refused for another reason: {e}");
+                    *refused.entry("dynamic".to_owned()).or_default() += 1;
                 }
             }
         }
@@ -1369,6 +1532,7 @@ mod tests {
         let mut keys: Vec<&Identifier> = files.tables.keys().collect();
         keys.sort_by_key(|k| k.to_string());
         let (mut runs, mut differ) = (0, Vec::new());
+        let mut only_here = HashSet::new();
         for key in keys {
             let block = REGISTRY.blocks.by_key(&Identifier::vanilla(key.path.trim_start_matches("blocks/").to_owned()));
             let compiled = LOOT_TABLES.by_key(key).unwrap();
@@ -1396,6 +1560,12 @@ mod tests {
                             };
                             runs += 1;
                             let (ours, theirs) = (run(true), run(false));
+                            // What SteelMC's own can't run (9f-5's pieces): checked by the tests below.
+                            if theirs.0.as_ref().is_err_and(|e| ["copy_components", "copy_state", "location_check"].iter().any(|w| e.contains(w))) {
+                                assert!(ours.0.is_ok(), "{key}: {ours:?}");
+                                only_here.insert(key);
+                                continue;
+                            }
                             if ours != theirs && differ.len() < 8 {
                                 differ.push(format!("{key} state {state:?} tool {:?} explosion {explosion:?} seed {seed}:\n  ours   {ours:?}\n  theirs {theirs:?}", held.item.key));
                             }
@@ -1405,7 +1575,133 @@ mod tests {
             }
         }
         assert!(differ.is_empty(), "{}", differ.join("\n"));
-        println!("{} tables read, {runs} runs equal; refused: {refused:?}", files.tables.len());
-        assert!(files.tables.len() > 1050, "{} tables read", files.tables.len());
+        println!("{} tables read, {runs} runs equal; refused: {refused:?}; {} tables SteelMC can't always run", files.tables.len(), only_here.len());
+        assert!(files.tables.len() > 1095, "{} tables read", files.tables.len());
+        // 36 with components, 10 with block states, 2 tall plants.
+        assert!((40..=48).contains(&only_here.len()), "{only_here:?}");
+    }
+
+    /// Vanilla's own table for one block, read by Weld.
+    fn vanilla_table(name: &str) -> (FileTables, Identifier) {
+        let key = Identifier::vanilla(format!("blocks/{name}"));
+        let predicates: HashMap<Identifier, Value> = vanilla("predicate").into_iter().collect();
+        let tables: HashSet<Identifier> = LOOT_TABLES.iter().map(|(_, t)| t.key.clone()).collect();
+        let json = vanilla("loot_table").into_iter().find(|(k, _)| *k == key).expect("a vanilla table").1;
+        let mut reader = Reader::new(&REGISTRY, &predicates, &tables);
+        let table = reader.table(&json, "").expect("it reads");
+        let mut files = FileTables { offsets: reader.offsets, ..FileTables::default() };
+        files.tables.insert(key.clone(), table);
+        (files, key)
+    }
+
+    fn state(block: &str, properties: &[(&str, &str)]) -> BlockStateId {
+        REGISTRY.blocks.state_id_from_properties(&Identifier::vanilla(block.to_owned()), properties).expect("a state")
+    }
+
+    /// Bug F15: what SteelMC's own tables can't do. A shulker box keeps its items and name, a banner its patterns, a
+    /// copper golem statue its pose; a component that isn't in the list, and one that's as every new item's, isn't copied.
+    #[test]
+    fn components_and_states_are_copied_onto_the_item() {
+        use steel_registry::data_components::vanilla_components::{BANNER_PATTERNS, BLOCK_STATE, CONTAINER, CUSTOM_NAME, LORE};
+        use steel_registry::{vanilla_blocks, vanilla_items};
+        init_globals();
+        crate::behavior::init_behaviors();
+        crate::block_entity::init_block_entities();
+        let fixture = crate::test_support::fresh_test_world("loot_copies");
+        let world = &fixture.world;
+        crate::test_support::insert_ready_full_chunk(world, steel_utils::ChunkPos::new(0, 0));
+        let pos = BlockPos::new(3, 64, 3);
+        let empty = ItemStack::empty();
+        let drops = |table: &str, block_state: BlockStateId, entity: Option<&dyn crate::block_entity::BlockEntity>| {
+            let (files, key) = vanilla_table(table);
+            let mut rng = RandomSource::Legacy(LegacyRandom::from_seed(1));
+            let mut ctx = LootContext::new(&mut rng).with_tool(&empty).with_block_state(block_state).with_world(world).with_origin(pos.get_center());
+            if let Some(e) = entity {
+                ctx = ctx.with_block_entity(e);
+            }
+            files.items(&key, &mut ctx).expect("drops")
+        };
+        let entity_of = |block: steel_registry::blocks::BlockRef, from: &ItemStack| {
+            use steel_utils::types::UpdateFlags;
+            world.set_block(pos, REGISTRY.blocks.get_default_state_id(&vanilla_blocks::AIR), UpdateFlags::UPDATE_CLIENTS);
+            world.set_block(pos, REGISTRY.blocks.get_default_state_id(block), UpdateFlags::UPDATE_CLIENTS);
+            let e = world.get_block_entity(pos).expect("a block entity");
+            e.apply_components_from_item_stack(from);
+            e
+        };
+        let mut filled = ItemStack::new(&vanilla_items::SHULKER_BOX);
+        let shulker = &vanilla_blocks::SHULKER_BOX;
+        let there = REGISTRY.blocks.get_default_state_id(shulker);
+        let plain = entity_of(shulker, &filled);
+        assert_eq!(drops("shulker_box", there, Some(&*plain)), [filled.clone()], "an empty one stacks with new ones");
+        filled.set(CONTAINER, steel_registry::data_components::components::ItemContainerContents::new(vec![steel_registry::item_stack_template::ItemStackTemplate::from_stack(&ItemStack::with_count(&vanilla_items::COAL, 5)).ok()]).expect("one slot"));
+        filled.set(CUSTOM_NAME, text_components::TextComponent::plain("Coal"));
+        let mut lore = filled.clone();
+        lore.set(LORE, Default::default());
+        let full = entity_of(shulker, &lore);
+        let out = drops("shulker_box", there, Some(&*full));
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].get(CONTAINER), out[0].get(CUSTOM_NAME)), (filled.get(CONTAINER), filled.get(CUSTOM_NAME)));
+        assert_eq!(drops("shulker_box", there, None), [ItemStack::new(&vanilla_items::SHULKER_BOX)], "no block entity: a plain one");
+
+        let banner = entity_of(&vanilla_blocks::RED_BANNER, &ItemStack::new(&vanilla_items::RED_BANNER));
+        let out = drops("red_banner", REGISTRY.blocks.get_default_state_id(&vanilla_blocks::RED_BANNER), Some(&*banner));
+        assert_eq!(out, [ItemStack::new(&vanilla_items::RED_BANNER)]);
+        assert!(out[0].get(BANNER_PATTERNS).is_some());
+
+        let statue = REGISTRY.blocks.by_key(&Identifier::vanilla_static("copper_golem_statue")).expect("a statue");
+        let base = REGISTRY.blocks.get_base_state_id(statue).0;
+        let poses: HashSet<String> = (0..statue.state_count())
+            .map(|i| BlockStateId(base + i))
+            .map(|s| {
+                let out = drops("copper_golem_statue", s, None);
+                let copied = out[0].get(BLOCK_STATE).expect("its pose").clone();
+                assert_eq!(copied.properties().len(), 1, "only what the table lists");
+                assert_eq!(copied.get("copper_golem_pose"), s.get_property_str("copper_golem_pose").as_deref());
+                copied.get("copper_golem_pose").unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(poses.len(), 4);
+    }
+
+    /// Bug F15 for tall plants: with shears one half gives two short grass, once, whichever half the player breaks, though
+    /// SteelMC has both halves gone by then; half a plant gives nothing.
+    #[test]
+    fn a_tall_plant_drops_once_from_either_half() {
+        use steel_registry::vanilla_blocks::AIR;
+        use steel_utils::types::UpdateFlags;
+        init_globals();
+        crate::behavior::init_behaviors();
+        let fixture = crate::test_support::fresh_test_world("loot_tall");
+        let world = &fixture.world;
+        crate::test_support::insert_ready_full_chunk(world, steel_utils::ChunkPos::new(0, 0));
+        let (files, key) = vanilla_table("tall_grass");
+        assert_eq!(files.offsets.len(), 2);
+        let (lower, upper) = (state("tall_grass", &[("half", "lower")]), state("tall_grass", &[("half", "upper")]));
+        let shears = ItemStack::new(&vanilla_items::SHEARS);
+        let bottom = BlockPos::new(3, 64, 3);
+        let top = bottom.above();
+        let set = |pos, s| {
+            let _ = world.set_block(pos, s, UpdateFlags::UPDATE_CLIENTS | UpdateFlags::UPDATE_KNOWN_SHAPE);
+        };
+        let air = REGISTRY.blocks.get_default_state_id(&AIR);
+        let count = |pos: BlockPos, s: BlockStateId, player: bool| {
+            with_surroundings(player, || {
+                let mut rng = RandomSource::Legacy(LegacyRandom::from_seed(1));
+                let mut ctx = LootContext::new(&mut rng).with_tool(&shears).with_block_state(s).with_world(world).with_origin(pos.get_center());
+                files.items(&key, &mut ctx).expect("drops").iter().map(ItemStack::count).sum::<i32>()
+            })
+        };
+        for (pos, s, other, other_state) in [(bottom, lower, top, upper), (top, upper, bottom, lower)] {
+            set(bottom, lower);
+            set(top, upper);
+            assert_eq!(count(pos, s, false), 2, "still standing (an explosion)");
+            files.before_break(world, pos);
+            set(bottom, air);
+            set(top, air);
+            assert_eq!(count(other, other_state, false), 0, "the half that follows gives nothing");
+            assert_eq!(count(pos, s, true), 2, "the half the player broke");
+            assert_eq!(count(pos, s, true), 0, "remembered for one break only");
+        }
     }
 }

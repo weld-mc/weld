@@ -608,8 +608,11 @@ pub fn block_break<M>(
     _p: &BlockPos,
     _pl: &&Player,
 ) -> Option<bool> {
-    let events = events()?;
-    if events.block_break.is_empty() || events.block_break(player, *pos, *state) {
+    let allowed = events().is_none_or(|e| e.block_break.is_empty() || e.block_break(player, *pos, *state));
+    if allowed {
+        if let Some(r) = super::registered() {
+            r.loot_files.before_break(world, *pos);
+        }
         return None;
     }
     // The delayed break (player tick) ignores the result, so the resync is done here for both paths.
