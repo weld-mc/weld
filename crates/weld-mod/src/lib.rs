@@ -453,6 +453,7 @@ pub mod events_ii {
     use super::events::Verdict;
     use super::hooks::{Face, Hand, Held, Pos, State, World, pos};
     use super::host_hooks as host;
+    use super::mobs::Order;
 
     /// An effect an entity has: its level (from 1) and the ticks left (below 0: for good).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -567,6 +568,44 @@ pub mod events_ii {
         /// Ends an animation `play` started.
         pub fn stop_playing(&self, animation: &str) {
             self.ask(&host::EntityChange::Play((animation.to_owned(), false)));
+        }
+        /// Sends one of the mods' mobs somewhere, when the hook returns, at `speed` times its own; `.order()` says how it goes. A new one
+        /// takes the old one's place. It needs `.orders()` in its goals, and goes at most half a minute.
+        pub fn walk_to(&self, pos: Pos, speed: f64) {
+            self.ask(&host::EntityChange::WalkTo((super::hooks::host_pos(pos), speed)));
+        }
+        /// How its last `walk_to` goes; `None` without one, or after `stop`.
+        #[must_use]
+        pub fn order(&self) -> Option<Order> {
+            host::entity_order(&self.0.uuid).map(|o| match o {
+                host::MobOrder::Waiting => Order::Waiting,
+                host::MobOrder::Walking => Order::Walking,
+                host::MobOrder::Arrived => Order::Arrived,
+                host::MobOrder::NoWay => Order::NoWay,
+                host::MobOrder::TookTooLong => Order::TookTooLong,
+            })
+        }
+        /// Has one of the mods' mobs look at an entity, by its id, for two seconds, while it walks too: `ctx.me().look_at(&ctx.player().uuid())`.
+        pub fn look_at(&self, id: &str) {
+            self.ask(&host::EntityChange::LookAt(id.to_owned()));
+        }
+        /// Has it look at a block for two seconds.
+        pub fn look_at_pos(&self, pos: Pos) {
+            self.ask(&host::EntityChange::LookAtPos(super::hooks::host_pos(pos)));
+        }
+        /// Sends one of the mods' mobs against an entity, by its id, before whom it goes for by itself: until that one is dead or farther than
+        /// its `.follow_range`, or `stop`. It needs `melee` in its goals. Not against a player in Creative.
+        pub fn attack(&self, id: &str) {
+            self.ask(&host::EntityChange::Attack(id.to_owned()));
+        }
+        /// Ends what `walk_to`, `look_at` and `attack` said. What it does by itself goes on.
+        pub fn stop(&self) {
+            self.ask(&host::EntityChange::Stop);
+        }
+        /// Whom a mob fights now, by itself or as `attack` said.
+        #[must_use]
+        pub fn target(&self) -> Option<Self> {
+            host::entity_target(&self.0.uuid).map(Self)
         }
         /// Hurts it, when the hook returns, with armor and other mods' say as any damage: `hurt("minecraft:magic", 4.0)`.
         pub fn hurt(&self, damage_type: &str, amount: f32) {
@@ -2482,7 +2521,7 @@ pub mod prelude {
     pub use super::loot::{Loot, Tier, Tool};
     pub use super::permissions::Permission;
     pub use super::settings::Setting;
-    pub use super::saved::{BlockData, ChunkData, PlayerData, ServerData, WorldData};
+    pub use super::saved::{BlockData, ChunkData, MobData, PlayerData, ServerData, WorldData};
     pub use super::state::ModState;
     pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, OtherBlock, Registrar};
 }
@@ -2715,12 +2754,31 @@ pub mod migrate {
 
 /// Mobs (step9i.md): `reg.mob("ruby_golem").health(60.0).attack(8.0).goals(|g| g.float().melee(1.0).stroll(0.6)).register()`.
 pub mod mobs {
-    use super::{host, loot::Loot};
+    use std::cell::RefCell;
+
+    use super::events_ii::{DamagedEvent, DeathEvent, EntityView};
+    use super::hooks::{Held, Pos, World};
+    use super::{host, host_hooks, loot::Loot};
 
     /// The same file as woven mods'.
     #[path = "../../../../mods/steel/weld_api/src/mob.rs"]
     mod words;
-    pub use words::{Goals, MobKind, MobSounds, MobSpec, ModMob, Targets};
+    pub use words::{Goals, MobKind, MobSounds, MobSpec, ModMob, Order, Targets};
+
+    type TickHook = Box<dyn Fn(&MobContext<'_>) + Send + Sync>;
+    type UseHook = Box<dyn Fn(&MobUseContext<'_>) -> bool + Send + Sync>;
+    type HurtHook = Box<dyn Fn(&DamagedEvent<'_>) + Send + Sync>;
+    type DeathHook = Box<dyn Fn(&DeathEvent<'_>) + Send + Sync>;
+
+    thread_local! {
+        static TICKS: RefCell<Vec<TickHook>> = const { RefCell::new(Vec::new()) };
+        static USES: RefCell<Vec<UseHook>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn number<T>(v: &mut Vec<T>, hook: T) -> u32 {
+        v.push(hook);
+        u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
+    }
 
     /// A mob being added (`Registrar::mob`).
     #[must_use = "finish the mob with .register()"]
@@ -2728,16 +2786,42 @@ pub mod mobs {
         name: String,
         spec: MobSpec,
         drops: Option<Loot>,
+        on_tick: Option<(u32, u32)>,
+        on_use: Option<u32>,
+        on_hurt: Vec<HurtHook>,
+        on_death: Vec<DeathHook>,
     }
     impl MobBuilder {
         pub(crate) fn new(name: &str) -> Self {
-            Self { name: name.to_owned(), spec: MobSpec::default(), drops: None }
+            Self { name: name.to_owned(), spec: MobSpec::default(), drops: None, on_tick: None, on_use: None, on_hurt: Vec::new(), on_death: Vec::new() }
         }
         words::mob_words!();
         /// What it drops: `Loot::new().item("example_gems:ruby").count(1..=3)`, and so on. Instead, a file of the mod's can say
         /// it, `data/<mod id>/loot_table/entities/<name>.json`. Without either: nothing.
         pub fn drops(mut self, loot: Loot) -> Self {
             self.drops = Some(loot);
+            self
+        }
+        /// Runs every `ticks` ticks for each of them (20 are a second), while its chunk is active and it's alive:
+        /// `.on_tick(100, |ctx| ctx.me().heal(1.0))`.
+        pub fn on_tick(mut self, ticks: u32, hook: impl Fn(&MobContext<'_>) + Send + Sync + 'static) -> Self {
+            self.on_tick = Some((ticks, TICKS.with_borrow_mut(|v| number(v, Box::new(hook)))));
+            self
+        }
+        /// Runs when a player right-clicks one: true when that did something (their arm swings). It then takes the click also when the
+        /// answer is false, so what's in their hand isn't used on something behind it.
+        pub fn on_use(mut self, hook: impl Fn(&MobUseContext<'_>) -> bool + Send + Sync + 'static) -> Self {
+            self.on_use = Some(USES.with_borrow_mut(|v| number(v, Box::new(hook))));
+            self
+        }
+        /// `Registrar::on_entity_damaged`, for this mob only.
+        pub fn on_hurt(mut self, hook: impl Fn(&DamagedEvent<'_>) + Send + Sync + 'static) -> Self {
+            self.on_hurt.push(Box::new(hook));
+            self
+        }
+        /// `Registrar::on_entity_death`, for this mob only.
+        pub fn on_death(mut self, hook: impl Fn(&DeathEvent<'_>) + Send + Sync + 'static) -> Self {
+            self.on_death.push(Box::new(hook));
             self
         }
         /// Adds the mob, `<mod id>:<name>`.
@@ -2757,9 +2841,96 @@ pub mod mobs {
                 drops: self.drops.map(|loot| super::changed_loot(&loot).0),
                 egg: s.egg,
                 text: s.name,
+                on_tick: self.on_tick,
+                on_use: self.on_use,
             };
-            ModMob(Box::leak(host::mob(&self.name, &parts).into_boxed_str()))
+            let kind: &'static str = Box::leak(host::mob(&self.name, &parts).into_boxed_str());
+            for hook in self.on_hurt {
+                let hook = move |ev: &DamagedEvent<'_>| {
+                    if ev.entity().kind() == kind {
+                        hook(ev);
+                    }
+                };
+                host::on_entity_damaged(super::events_ii::add_damaged(Box::new(hook)));
+            }
+            for hook in self.on_death {
+                let hook = move |ev: &DeathEvent<'_>| {
+                    if ev.entity().kind() == kind {
+                        hook(ev);
+                    }
+                };
+                host::on_entity_death(super::events_ii::add_death(Box::new(hook)));
+            }
+            ModMob(kind)
         }
+    }
+
+    /// What a mob's `.on_tick` gets.
+    pub struct MobContext<'a>(&'a host_hooks::MobContext);
+
+    impl MobContext<'_> {
+        /// The mob, to read, change and send about: `ctx.me().heal(1.0)`, `ctx.me().walk_to(home, 1.0)`.
+        #[must_use]
+        pub fn me(&self) -> EntityView {
+            EntityView(self.0.me())
+        }
+        /// Where it is (the block its feet are in).
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            self.me().pos()
+        }
+        /// The world it's in, to change it (applied when the hook returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+    }
+
+    /// What a mob's `.on_use` gets: a player's right-click on it.
+    pub struct MobUseContext<'a>(&'a host_hooks::MobUseContext);
+
+    impl MobUseContext<'_> {
+        /// The mob, to read, change and send about: `ctx.me().heal(1.0)`.
+        #[must_use]
+        pub fn me(&self) -> EntityView {
+            EntityView(self.0.me())
+        }
+        /// Where it is (the block its feet are in).
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            self.me().pos()
+        }
+        /// The world they're in, to change it (applied when the hook returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+        /// Who clicked: `ctx.player().tell("It likes that")`.
+        #[must_use]
+        pub fn player(&self) -> EntityView {
+            EntityView(self.0.player())
+        }
+        /// What they hold in their main hand, as it was at the click.
+        #[must_use]
+        pub fn held(&self) -> Held {
+            Held(self.0.held())
+        }
+        /// Takes up to `n` of what they hold, when the hook returns; how many that is. In creative mode their hand keeps them.
+        pub fn take_held(&self, n: i32) -> i32 {
+            self.0.take_held(n)
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn __call_tick(n: u32, ctx: &host_hooks::MobContext) {
+        let ran = TICKS.with_borrow(|v| v.get(n as usize).map(|h| h(&MobContext(ctx))));
+        ran.unwrap_or_else(|| panic!("the server asked for mob tick hook {n}, which this mod never registered"));
+    }
+
+    #[doc(hidden)]
+    pub fn __call_use(n: u32, ctx: &host_hooks::MobUseContext) -> bool {
+        let ran = USES.with_borrow(|v| v.get(n as usize).map(|h| h(&MobUseContext(ctx))));
+        ran.unwrap_or_else(|| panic!("the server asked for mob use hook {n}, which this mod never registered"))
     }
 }
 
@@ -3398,6 +3569,11 @@ pub mod hooks {
             let list: Vec<(String, i32)> = items.into_iter().map(|(k, n)| (k.to_owned(), n)).collect();
             self.0.drop_items(host_pos(at), &list);
         }
+        /// Puts a new mob at a block, when the hook returns: `world.spawn(golem, pos)`, `world.spawn("minecraft:pig", pos)`. Any that
+        /// `/summon` can make; a monster not in Peaceful.
+        pub fn spawn(&self, kind: impl AsRef<str>, pos: Pos) {
+            self.0.spawn(kind.as_ref(), host_pos(pos));
+        }
         /// Rolls a loot table and drops what it gives at `pos`: `world.drop_loot(pos, "ruby:chests/shrine")`. Any table that
         /// isn't a block's, vanilla's or a mod's; an unknown one is skipped with an error in the log.
         pub fn drop_loot(&self, at: Pos, table: &str) {
@@ -3963,7 +4139,7 @@ pub struct ModBlock(u32);
 #[derive(Debug, Clone, Copy)]
 pub struct ModItem(u32);
 
-/// What `Registrar::migrate_rename` takes: a handle from registering a block, an attribute, an effect, a potion or a sound.
+/// What `Registrar::migrate_rename` takes: a handle from registering a block, an item, a mob, an attribute, an effect, a potion or a sound.
 pub trait Renamed {
     #[doc(hidden)]
     fn rename(self, old_name: &str);
@@ -3972,6 +4148,19 @@ pub trait Renamed {
 impl Renamed for ModBlock {
     fn rename(self, old_name: &str) {
         host::migrate_rename(old_name, self.0);
+    }
+}
+
+impl Renamed for ModItem {
+    fn rename(self, old_name: &str) {
+        host::migrate_item(old_name, self.0);
+    }
+}
+
+/// Its spawn egg's old name goes along.
+impl Renamed for mobs::ModMob {
+    fn rename(self, old_name: &str) {
+        host::migrate_entry("mob", old_name, self.name());
     }
 }
 
@@ -4135,6 +4324,11 @@ impl Registrar {
     pub fn block_data<T>(&mut self, key: &str) -> saved::BlockData<T> {
         host::declare_place_data(host::PlaceScope::Block, key);
         saved::BlockData::new(Box::leak(key.to_owned().into_boxed_str()))
+    }
+    /// A value kept with one of the mods' mobs, saved with it: `get(&ctx.me())`, `set`, `update`, `remove`. Gone when the mob is.
+    pub fn mob_data<T>(&mut self, key: &str) -> saved::MobData<T> {
+        host::declare_mob_data(key);
+        saved::MobData::new(Box::leak(key.to_owned().into_boxed_str()))
     }
 
     /// Goes through blocks (vanilla and every mod's) at the end of registration: `.with_tag(..).each(..)`.
@@ -4312,7 +4506,8 @@ impl Registrar {
         host::migrate_property(block.0, property, default);
     }
 
-    /// Old saves call this `<mod id>:<old_name>`: they load it as `now`, a block, an attribute or a sound.
+    /// Old saves call this `<mod id>:<old_name>`: they load it as `now`, a block (with its item), an item, a mob
+    /// (with its spawn egg), an attribute, an effect, a potion or a sound.
     pub fn migrate_rename(&mut self, old_name: &str, now: impl Renamed) {
         now.rename(old_name);
     }
@@ -4847,6 +5042,7 @@ pub mod saved {
     handle!(ServerData, "A value kept for the whole server (per domain: `Registrar::server_data`).");
     handle!(ChunkData, "A value kept per chunk (`Registrar::chunk_data`), by any position in it.");
     handle!(BlockData, "A value kept per block (`Registrar::block_data`): it goes when the block there changes.");
+    handle!(MobData, "A value kept with one of the mods' mobs (`Registrar::mob_data`): it goes when the mob does.");
 
     /// The same four methods for a value at a position: `$get` and `$set` are the world's calls.
     macro_rules! at_pos {
@@ -4882,6 +5078,33 @@ pub mod saved {
 
     at_pos!(ChunkData, chunk_data, set_chunk_data, "chunk");
     at_pos!(BlockData, block_data, set_block_data, "block");
+
+    impl<T: Serialize + DeserializeOwned> MobData<T> {
+        /// The mob's value; `None` when unset.
+        #[must_use]
+        pub fn get(&self, mob: &super::events_ii::EntityView) -> Option<T> {
+            decode(self.key, &host::mob_data(&mob.uuid(), self.key)?)
+        }
+        /// Sets the mob's value.
+        pub fn set(&self, mob: &super::events_ii::EntityView, value: T) {
+            if let Some(bytes) = encode(self.key, &value) {
+                host::set_mob_data(&mob.uuid(), self.key, Some(&bytes));
+            }
+        }
+        /// Removes the mob's value.
+        pub fn remove(&self, mob: &super::events_ii::EntityView) {
+            host::set_mob_data(&mob.uuid(), self.key, None);
+        }
+        /// Reads, changes and keeps the mob's value (`None` when unset; leave it `None` to remove it).
+        pub fn update<R>(&self, mob: &super::events_ii::EntityView, f: impl FnOnce(&mut Option<T>) -> R) -> Option<R> {
+            let id = mob.uuid();
+            let (out, change) = update(self.key, host::mob_data(&id, self.key), f);
+            if let Some(change) = change {
+                host::set_mob_data(&id, self.key, change.as_deref());
+            }
+            Some(out)
+        }
+    }
 
     impl<T: Serialize + DeserializeOwned> PlayerData<T> {
         /// The player's value; `None` when unset or the player isn't online.
@@ -5044,6 +5267,12 @@ macro_rules! export {
             }
             fn call_effect(hook: u32, ctx: &$crate::bindings::weld::api::hooks::EffectContext) {
                 $crate::effects::__call_effect(hook, ctx)
+            }
+            fn call_mob_tick(hook: u32, ctx: &$crate::bindings::weld::api::hooks::MobContext) {
+                $crate::mobs::__call_tick(hook, ctx)
+            }
+            fn call_mob_use(hook: u32, ctx: &$crate::bindings::weld::api::hooks::MobUseContext) -> bool {
+                $crate::mobs::__call_use(hook, ctx)
             }
             fn call_client_message(hook: u32, data: ::std::vec::Vec<u8>, ctx: &$crate::bindings::weld::api::hooks::MessageContext) {
                 $crate::messages::__call_client_message(hook, &data, ctx)

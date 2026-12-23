@@ -26,9 +26,10 @@ use steel_utils::codec::VarInt;
 use steel_utils::locks::SyncMutex;
 use steel_utils::random::legacy_random::LegacyRandom;
 use steel_utils::serial::WriteTo as _;
-use steel_utils::types::Difficulty;
+use steel_utils::types::{Difficulty, InteractionHand};
 use steel_utils::{BlockPos, BlockStateId, Downcast as _, DowncastType, DowncastTypeKey, Identifier, WorldAabb};
 
+use crate::behavior::InteractionResult;
 use crate::behavior::items::SpawnEggItem;
 use crate::entity::ai::goal::{
     FloatGoal, Goal as SteelGoal, HurtByTargetGoal, LookAtPlayerGoal, MeleeAttackGoal, NearestAttackableTargetGoal, PanicGoal,
@@ -43,21 +44,29 @@ use crate::entity::{
 };
 use crate::loot::{LOOT_TABLES, LootTableRef};
 use crate::physics::MoveResult;
+use crate::player::Player;
 use crate::world::World;
 
 use super::loot::Loot;
+use super::hooks::{Hook, ModRef};
+use steel_registry::weld_names::Of;
 use super::mob_animation::Animation;
+use super::mob_code::{self, Code, Orders};
 use super::mob_model::Model;
+use super::saved::{Entries, decode_file, encode_file};
 use super::sounds::did_you_mean;
 use super::{ClientEntry, Kind, LookAlike, Registered, Registrar};
 
 #[path = "mob.rs"]
 mod words;
 pub(crate) use words::{Goal, Target};
-pub use words::{Goals, MobKind, MobSounds, MobSpec, ModMob, Targets};
+pub use super::mob_code::{MobContext, MobUseContext};
+pub use words::{Goals, MobKind, MobSounds, MobSpec, ModMob, Order, Targets};
 
 /// What a mob has when its mod doesn't say.
 const BASE: [(&str, f64); 3] = [("max_health", 20.0), ("movement_speed", 0.25), ("attack_damage", 2.0)];
+/// Where a mob's saved form has what mods keep with it.
+const VALUES: &str = "weld_values";
 /// How many chunks away players see one (vanilla's animals and golems).
 const TRACKING_RANGE: i32 = 10;
 /// The largest a mob can be, in blocks: SteelMC looks for entities only so far around a place.
@@ -74,7 +83,9 @@ pub struct MobDef {
     /// Its mod.
     owner: &'static str,
     /// How it looks (`geo/<name>.geo.json`); a plain box without one.
-    look: OnceLock<Model>,
+    pub(crate) look: OnceLock<Model>,
+    by: ModRef,
+    pub(crate) code: Code,
     /// Its animations, read at start; messages name them by number.
     pub(crate) moves: OnceLock<Vec<Animation>>,
     pub name: String,
@@ -123,11 +134,12 @@ pub struct MobBuilder<'r, 'a> {
     id: String,
     spec: MobSpec,
     drops: Option<Loot>,
+    code: Code,
 }
 
 impl<'r, 'a> MobBuilder<'r, 'a> {
     pub(crate) fn new(reg: &'r mut Registrar<'a>, name: &str) -> Self {
-        Self { reg, id: name.to_owned(), spec: MobSpec::default(), drops: None }
+        Self { reg, id: name.to_owned(), spec: MobSpec::default(), drops: None, code: Code::default() }
     }
 
     words::mob_words!();
@@ -139,16 +151,53 @@ impl<'r, 'a> MobBuilder<'r, 'a> {
         self
     }
 
+    /// Runs every `ticks` ticks for each of them (20 are a second), while its chunk is active and it's alive:
+    /// `.on_tick(100, |ctx| ctx.me().heal(1.0))`.
+    pub fn on_tick(mut self, ticks: u32, hook: impl Fn(&MobContext<'_>) + Send + Sync + 'static) -> Self {
+        self.code.tick = Some((ticks, Hook::Native(Arc::new(hook))));
+        self
+    }
+
+    /// Runs when a player right-clicks one: true when that did something (their arm swings). It then takes the click also when the answer
+    /// is false, so what's in their hand isn't used on something behind it.
+    pub fn on_use(mut self, hook: impl Fn(&MobUseContext<'_>) -> bool + Send + Sync + 'static) -> Self {
+        self.code.used = Some(Hook::Native(Arc::new(hook)));
+        self
+    }
+
+    /// `Registrar::on_entity_damaged`, for this mob only.
+    pub fn on_hurt(self, hook: impl Fn(&super::events_ii::DamagedEvent<'_>) + Send + Sync + 'static) -> Self {
+        let kind = format!("{}:{}", self.reg.owner, self.id);
+        self.reg.on_entity_damaged(move |ev| {
+            if ev.entity().kind() == kind {
+                hook(ev);
+            }
+        });
+        self
+    }
+
+    /// `Registrar::on_entity_death`, for this mob only.
+    pub fn on_death(self, hook: impl Fn(&super::events_ii::DeathEvent<'_>) + Send + Sync + 'static) -> Self {
+        let kind = format!("{}:{}", self.reg.owner, self.id);
+        self.reg.on_entity_death(move |ev| {
+            if ev.entity().kind() == kind {
+                hook(ev);
+            }
+        });
+        self
+    }
+
     /// All of it at once (packages send it so).
-    pub(crate) fn package(mut self, spec: MobSpec, drops: Option<Loot>) -> Self {
+    pub(crate) fn package(mut self, spec: MobSpec, drops: Option<Loot>, code: Code) -> Self {
         self.spec = spec;
         self.drops = drops;
+        self.code = code;
         self
     }
 
     /// Adds the mob, `<mod id>:<name>`.
     pub fn register(self) -> ModMob {
-        let Self { reg, id: name, spec, drops } = self;
+        let Self { reg, id: name, spec, drops, code } = self;
         let Some(id) = reg.own_key(&name) else { return ModMob("") };
         let handle = ModMob(Box::leak(id.to_string().into_boxed_str()));
         if reg.registry.entity_types.by_key(&id).is_some() {
@@ -175,6 +224,9 @@ impl<'r, 'a> MobBuilder<'r, 'a> {
                 errors.push(format!("goals: the speed {speed} isn't more than 0"));
             }
         }
+        if code.tick.as_ref().is_some_and(|(every, _)| *every == 0) {
+            errors.push("on_tick: every 0 ticks; at least 1".to_owned());
+        }
         let targets = targets(reg, &id, &spec, &mut errors);
         let [hurt, death, step, ambient] = sounds(reg, &spec.sounds, &mut errors);
         if !errors.is_empty() {
@@ -196,10 +248,14 @@ impl<'r, 'a> MobBuilder<'r, 'a> {
         if spec.egg {
             spawn_egg(reg, entity_type, &shown, spec.sounds.like.as_deref());
         }
+        reg.out.entries.push((Of::EntityType, id.clone()));
         reg.out.mobs.push(Arc::new(MobDef {
             name: shown,
             owner: reg.owner,
-            look: OnceLock::new(), moves: OnceLock::new(),
+            by: ModRef::of(reg.owner),
+            code,
+            look: OnceLock::new(),
+            moves: OnceLock::new(),
             entity_type,
             kind: spec.kind,
             loot,
@@ -319,7 +375,6 @@ pub(super) fn check_start(reg: &mut Registrar<'_>) {
     for warning in warnings {
         log::warn!("[Weld API] {warning}");
     }
-    log::warn!("[Weld API] mobs of mods on this server: {}. A removed mod's mobs can't be taken out of a save yet, so back it up before removing one", reg.out.mobs.len());
 }
 
 /// The animations asked for since the last tick's packets: the world, the mob's number, the animation's, and whether it starts.
@@ -385,6 +440,10 @@ pub(crate) fn json(registered: &Registered) -> String {
             "fire_immune": m.entity_type.fire_immune,
             "attributes": vanilla.chain(of_mods).collect::<Vec<_>>(),
         });
+        // As a used block: the player's game leaves the click to the server.
+        if m.code.used.is_some() {
+            mob["used"] = json!(true);
+        }
         if let Some(look) = m.look.get() {
             mob["model"] = look.json();
         }
@@ -543,6 +602,9 @@ pub struct ModMobEntity {
     living_base: LivingEntityBase,
     mob_base: MobBase,
     entity_data: SyncMutex<EndermiteEntityData>,
+    orders: SyncMutex<Orders>,
+    /// What mods keep with it (`Registrar::mob_data`).
+    values: SyncMutex<Entries>,
 }
 
 // SAFETY: The owner-scoped type key uniquely identifies ModMobEntity.
@@ -579,11 +641,16 @@ impl ModMobEntity {
                     Goal::Stroll(speed) => goals.add_goal(priority, WaterAvoidingRandomStrollGoal::new(speed)),
                     Goal::LookAtPlayers(distance) => goals.add_goal(priority, LookAtPlayerGoal::new(f64::from(distance))),
                     Goal::LookAround => goals.add_goal(priority, RandomLookAroundGoal::new()),
+                    Goal::Orders => {
+                        goals.add_goal(priority, mob_code::WalkGoal::default());
+                        goals.add_goal(priority, mob_code::LookGoal)
+                    }
                 };
             }
         }
         {
             let mut targets = mob_base.target_selector().lock();
+            targets.add_goal(-1, mob_code::FightGoal::default());
             for (priority, target) in (0..).zip(&def.targets) {
                 match target {
                     Hunts::WhoHurtMe { call: false } => targets.add_goal(priority, HurtByTargetGoal::new()),
@@ -600,7 +667,7 @@ impl ModMobEntity {
                 };
             }
         }
-        Self { def, base, living_base, mob_base, entity_data: SyncMutex::new(entity_data) }
+        Self { def, base, living_base, mob_base, entity_data: SyncMutex::new(entity_data), orders: SyncMutex::default(), values: SyncMutex::default() }
     }
 
     /// What its mod said about it.
@@ -608,6 +675,16 @@ impl ModMobEntity {
     pub const fn def(&self) -> &'static MobDef {
         self.def
     }
+
+    pub(crate) const fn orders(&self) -> &SyncMutex<Orders> {
+        &self.orders
+    }
+}
+
+/// `f` on what mods keep with a mob, by its id; `None` when it's gone.
+pub(crate) fn with_values<R>(id: &uuid::Uuid, f: impl FnOnce(&mut Entries) -> R) -> Option<R> {
+    let mob = super::saved::find_world(|w| w.get_entity_by_uuid(id))?;
+    Some(f(&mut mob.downcast_ref::<ModMobEntity>()?.values.lock()))
 }
 
 /// `who_hurt_me_or_mine`: SteelMC's goal finds the ones to call by their Rust type, which all mods' mobs share.
@@ -721,10 +798,23 @@ impl Entity for ModMobEntity {
 
     fn save_additional(&self, nbt: &mut NbtCompound) {
         self.save_mob(nbt);
+        let values = self.values.lock();
+        if !values.is_empty() {
+            match encode_file(&values) {
+                Ok(bytes) => nbt.insert(VALUES, simdnbt::owned::NbtTag::ByteArray(bytes)),
+                Err(e) => log::error!("[Weld API] what mods keep with a {} isn't saved: {e}", self.def.id),
+            }
+        }
     }
 
     fn load_additional(&self, nbt: BorrowedNbtCompoundView<'_, '_>) {
         self.load_mob(nbt);
+        if let Some(bytes) = nbt.byte_array(VALUES) {
+            match decode_file(bytes) {
+                Ok(values) => *self.values.lock() = values,
+                Err(e) => log::error!("[Weld API] what mods kept with a {} can't be read: {e}", self.def.id),
+            }
+        }
     }
 }
 
@@ -779,6 +869,15 @@ impl Mob for ModMobEntity {
 
     fn remove_when_far_away(&self, _dist_sqr: f64) -> bool {
         self.def.despawns
+    }
+
+    fn custom_server_ai_step(&self) {
+        mob_code::ticked(self, self.def.by, &self.def.code);
+    }
+
+    fn mob_interact(&self, player: &Player, hand: InteractionHand) -> InteractionResult {
+        // `SuccessServer`, as for a used block: the server sends the arm's swing.
+        if mob_code::used(self, self.def.by, &self.def.code, player, hand) { InteractionResult::SuccessServer } else { InteractionResult::Pass }
     }
 
     fn tick_goal_selectors(&self, entity: &SharedEntity) {
@@ -839,7 +938,8 @@ pub(crate) mod tests {
 
     pub(crate) fn register_test_mobs(reg: &mut Registrar<'_>) {
         reg.owner = OWNER;
-        reg.mob("test_golem")
+        let golem = reg
+            .mob("test_golem")
             .size(1.4, 2.7)
             .health(60.0)
             .attack(8.0)
@@ -850,12 +950,22 @@ pub(crate) mod tests {
             .drops(Loot::new().item("minecraft:brick"))
             .spawn_egg()
             .register();
+        reg.migrate_rename("old_golem", golem);
         reg.mob("test_ghoul").kind(MobKind::Monster).targets(|t| t.nearest("minecraft:player")).register();
+        reg.mob("test_servant")
+            .attack(2.0)
+            .goals(|g| g.melee(1.0).orders().stroll(0.6))
+            .on_tick(5, |ctx| {
+                ctx.me().heal(1.0);
+                ctx.world().spawn("weld_api:cow", ctx.pos());
+            })
+            .on_use(|ctx| ctx.held().is("minecraft:brick") && ctx.take_held(2) > 0)
+            .register();
         // Named as one of the game's, and with nothing said about it.
         reg.mob("cow").register();
     }
 
-    fn mob(world: &Arc<World>, name: &str, x: f64) -> SharedEntity {
+    pub(crate) fn mob(world: &Arc<World>, name: &str, x: f64) -> SharedEntity {
         let id = Identifier::new(OWNER, name.to_owned());
         let kind = REGISTRY.entity_types.by_key(&id).expect("the test mobs are registered");
         let entity = ENTITIES.create(kind, DVec3::new(x, 65.0, 8.0), Arc::downgrade(world)).expect("it has a factory");
@@ -1004,6 +1114,155 @@ pub(crate) mod tests {
         assert!(take_plays(world).is_empty());
     }
 
+    /// An order is carried out by the goals, after what comes before `orders` in the list, and never takes the mob's goals itself.
+    #[test]
+    fn a_mob_takes_orders() {
+        use crate::mods::weld_api::hooks::Pos;
+        use crate::mods::weld_api::mob_code::{LookAt, Tell, order, tell};
+        init_globals();
+        let fixture = fresh_test_world("mods_mob_orders");
+        let world = &fixture.world;
+        crate::mods::weld_api::saved::test_world(world);
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let (servant, cow) = (mob(world, "test_servant", 8.0), mob(world, "cow", 4.0));
+        let think = |n: usize| {
+            for _ in 0..n {
+                servant.as_living_entity().unwrap().server_ai_step(&servant);
+                servant.advance_tick_count();
+            }
+        };
+        let target = || servant.as_mob().unwrap().target().map(|t| t.uuid());
+        let place = Pos { x: 2, y: 65, z: 2 };
+        // An order, while the goals are locked as by a hit it's dealing.
+        {
+            let mob = servant.as_mob().unwrap();
+            let (_goals, _targets) = (mob.mob_base().goal_selector().lock(), mob.mob_base().target_selector().lock());
+            tell(world, servant.as_ref(), Tell::walk_to(place, 1.0).unwrap()).unwrap();
+            tell(world, servant.as_ref(), Tell::Look(LookAt::Entity(cow.uuid()))).unwrap();
+        }
+        assert_eq!(order(servant.as_ref()), Some(Order::Waiting));
+        think(4);
+        // In the air there's no path yet; it's on its way all the same.
+        assert_eq!(order(servant.as_ref()), Some(Order::Walking));
+        // Standing there already.
+        tell(world, servant.as_ref(), Tell::walk_to(Pos { x: 8, y: 65, z: 8 }, 1.0).unwrap()).unwrap();
+        think(4);
+        assert_eq!(order(servant.as_ref()), Some(Order::Arrived));
+        tell(world, servant.as_ref(), Tell::Attack(cow.uuid())).unwrap();
+        think(4);
+        assert_eq!(target(), Some(cow.uuid()));
+        tell(world, servant.as_ref(), Tell::Stop).unwrap();
+        think(4);
+        assert_eq!((target(), order(servant.as_ref())), (None, None));
+        // Somebody who isn't there is forgotten.
+        tell(world, servant.as_ref(), Tell::Attack(uuid::Uuid::from_u128(1))).unwrap();
+        think(4);
+        assert_eq!(target(), None);
+        for (whom, what, why) in [
+            (&servant, Tell::Attack(servant.uuid()), "against itself"),
+            (&cow, Tell::Attack(servant.uuid()), "`.melee(..)`"),
+            (&cow, Tell::walk_to(place, 1.0).unwrap(), "`.orders()`"),
+            (&cow, Tell::look_at_pos(place), "`.orders()`"),
+        ] {
+            assert!(tell(world, whom.as_ref(), what).unwrap_err().contains(why), "{why}");
+        }
+        assert!(Tell::walk_to(place, 0.0).is_err());
+    }
+
+    /// `on_hurt` and `on_death` run while the attacker's goals are locked: whatever they ask for the attacker must not wait for those.
+    /// (Asked on a thread of its own, so that a wait fails the test and doesn't hang it.)
+    #[test]
+    fn nothing_a_mod_asks_for_waits_for_the_goals() {
+        use crate::mods::weld_api::attributes::Change;
+        use crate::mods::weld_api::entities::{Ask, apply};
+        use crate::mods::weld_api::hooks::Pos;
+        init_globals();
+        let fixture = fresh_test_world("mods_mob_locks");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let r = crate::mods::weld_api::registered().unwrap();
+        let golem = r.mobs.iter().find(|m| &*m.id.path == "ruby_golem").unwrap();
+        let attacker: SharedEntity = ENTITIES.create(golem.entity_type, DVec3::new(8.0, 65.0, 8.0), Arc::downgrade(world)).unwrap();
+        world.try_add_entity(Arc::clone(&attacker)).unwrap();
+        let cow = mob(world, "cow", 4.0);
+        let pos = Pos { x: 2, y: 65, z: 2 };
+        let other = cow.uuid().to_string();
+        let speed = "minecraft:movement_speed".to_owned();
+        let asks = vec![
+            Ask::Effect { effect: "minecraft:speed".to_owned(), ticks: 100, level: 1 },
+            Ask::EndEffect("minecraft:speed".to_owned()),
+            Ask::Heal(1.0),
+            Ask::Attribute { attribute: speed, name: "x".to_owned(), to: Some((Change::Add, 0.1)), lasting: false },
+            Ask::Play { animation: "shiver".to_owned(), start: true },
+            Ask::WalkTo { to: pos, speed: 1.0 },
+            Ask::LookAt(other.clone()),
+            Ask::LookAtPos(pos),
+            Ask::Attack(other.clone()),
+            Ask::Stop,
+            Ask::Hurt { kind: "minecraft:mob_attack".to_owned(), amount: 1.0, by: Some(other.clone()) },
+            // The last blow too.
+            Ask::Hurt { kind: "minecraft:mob_attack".to_owned(), amount: 1000.0, by: Some(other) },
+        ];
+        let (done, waits) = std::sync::mpsc::channel();
+        let mob_base = attacker.as_mob().unwrap().mob_base();
+        let (goals, targets) = (mob_base.goal_selector().lock(), mob_base.target_selector().lock());
+        let (its, id) = (Arc::clone(world), attacker.uuid());
+        std::thread::spawn(move || {
+            for ask in asks {
+                let what = format!("{ask:?}");
+                let ask = ask.look_up().unwrap_or_else(|e| panic!("{what}: {e}"));
+                apply(&its, "test", &id, ask);
+                done.send(what).unwrap();
+            }
+        });
+        let mut last = "nothing yet".to_owned();
+        loop {
+            match waits.recv_timeout(std::time::Duration::from_secs(20)) {
+                Ok(what) => last = what,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(_) => panic!("what comes after {last} waits for the mob's goals"),
+            }
+        }
+        drop((goals, targets));
+        assert!(last.contains("1000"), "it stopped after {last}");
+        assert!(attacker.as_living_entity().unwrap().is_dead_or_dying());
+    }
+
+    /// Its hooks: `on_tick` in its own thinking, every fifth tick here, and `on_use` with what the player holds.
+    #[test]
+    fn a_mobs_code_runs() {
+        use crate::test_support::TestPlayerBuilder;
+        use steel_registry::item_stack::ItemStack;
+        init_globals();
+        let fixture = fresh_test_world("mods_mob_code");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let servant = mob(world, "test_servant", 8.0);
+        servant.as_living_entity().unwrap().set_health(10.0);
+        for _ in 0..10 {
+            servant.as_living_entity().unwrap().server_ai_step(&servant);
+            servant.advance_tick_count();
+        }
+        assert_eq!(servant.as_living_entity().unwrap().get_health(), 12.0);
+        let around = WorldAabb::new(0.0, 0.0, 0.0, 16.0, 128.0, 16.0);
+        assert_eq!(world.get_entities_in_aabb_matching(&around, |e| &*e.entity_type().key.path == "cow").len(), 2, "one each time");
+
+        let player = TestPlayerBuilder::new(Arc::clone(world), "Giver", 4401).build();
+        let hold = |stack| player.inventory.lock().set_item_in_hand(InteractionHand::MainHand, stack);
+        let held = || player.inventory.lock().get_item_in_hand(InteractionHand::MainHand).count();
+        let click = |hand| servant.as_mob().unwrap().mob_interact(&player, hand);
+        hold(ItemStack::with_count(&vanilla_items::BRICK, 3));
+        assert_eq!((click(InteractionHand::MainHand), held()), (InteractionResult::SuccessServer, 1));
+        assert_eq!((click(InteractionHand::OffHand), held()), (InteractionResult::Pass, 1));
+        hold(ItemStack::with_count(&vanilla_items::STICK, 3));
+        assert_eq!((click(InteractionHand::MainHand), held()), (InteractionResult::Pass, 3));
+        // Players' games are told that it takes clicks.
+        let r = crate::mods::weld_api::registered().unwrap();
+        let list: serde_json::Value = serde_json::from_str(&crate::mods::weld_api::bundle::content_json(r, &BTreeMap::new())).unwrap();
+        let used: Vec<_> = list["mobs"].as_array().unwrap().iter().filter(|m| m["used"] == true).map(|m| m["id"].as_str().unwrap()).collect();
+        assert!(used.contains(&"weld_api:test_servant") && !used.contains(&"weld_api:cow"), "{used:?}");
+    }
+
     /// The way chunks save and load: SteelMC's own.
     #[test]
     fn a_mob_is_saved_and_loaded() {
@@ -1013,11 +1272,39 @@ pub(crate) mod tests {
         insert_ready_full_chunk(&fixture.world, at);
         let golem = mob(&fixture.world, "test_golem", 8.0);
         golem.as_living_entity().unwrap().set_health(12.0);
+        crate::mods::weld_api::saved::test_world(&fixture.world);
+        assert!(with_values(&golem.uuid(), |v| v.insert("some:value".to_owned(), b"7".to_vec())).is_some());
         let saved = ChunkStorage::entity_tree_to_persistent(&golem).expect("it's saved");
         assert_eq!(saved.entity_type.to_string(), "weld_api:test_golem");
         let again = ChunkStorage::persistent_to_entity_at_level(&saved, at, &Arc::downgrade(&fixture.world)).expect("it's loaded");
         assert!(again.downcast_ref::<ModMobEntity>().is_some_and(|m| m.def().name == "Test Golem"));
         assert_eq!((again.uuid(), again.as_living_entity().unwrap().get_health()), (golem.uuid(), 12.0));
+        assert_eq!(again.downcast_ref::<ModMobEntity>().unwrap().values.lock().get("some:value").map(Vec::as_slice), Some(&b"7"[..]));
+    }
+
+    /// An old save's name for it finds it, in chunks and on its egg (9i-5).
+    #[test]
+    fn a_renamed_mob_is_still_there() {
+        init_globals();
+        let fixture = fresh_test_world("mods_mob_renamed");
+        insert_ready_full_chunk(&fixture.world, ChunkPos::new(0, 0));
+        let mut saved = ChunkStorage::entity_tree_to_persistent(&mob(&fixture.world, "test_golem", 8.0)).unwrap();
+        saved.entity_type = Identifier::new(OWNER, "old_golem");
+        let again = ChunkStorage::persistent_to_entity_at_level(&saved, ChunkPos::new(0, 0), &Arc::downgrade(&fixture.world)).expect("it loads");
+        assert_eq!(&*again.entity_type().key.path, "test_golem");
+        assert_eq!(&*ChunkStorage::entity_tree_to_persistent(&again).unwrap().entity_type.path, "test_golem");
+        let egg = REGISTRY.items.by_key(&Identifier::new(OWNER, "old_golem_spawn_egg")).expect("the egg goes along");
+        assert_eq!(&*egg.key.path, "test_golem_spawn_egg");
+        // The start check takes both for the same, and a really removed one not.
+        use crate::mods::weld_api::content::{ContentList, ModContent};
+        let r = crate::mods::weld_api::registered().unwrap();
+        let list = |mob: &str, item: &str| {
+            let content = ModContent { entries: [("mob".to_owned(), [mob.to_owned()].into())].into(), items: [(item.to_owned(), Default::default())].into(), ..ModContent::default() };
+            ContentList { mods: [(OWNER.to_owned(), content)].into(), ..ContentList::default() }
+        };
+        let now = list("weld_api:test_golem", "weld_api:test_golem_spawn_egg");
+        assert_eq!(list("weld_api:old_golem", "weld_api:old_golem_spawn_egg").problems(&now, &r.migrations), Vec::<String>::new());
+        assert_eq!(list("weld_api:gone_golem", "weld_api:gone_golem_spawn_egg").problems(&now, &r.migrations).len(), 2);
     }
 
     #[test]

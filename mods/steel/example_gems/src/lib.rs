@@ -428,7 +428,8 @@ pub fn register(reg: &mut Registrar) {
         .register();
 
     // Step 9i: a ruby golem, from its egg or `/summon example_gems:ruby_golem`. It strolls about, fights blazes and whoever hits it, and
-    // drops a few rubies.
+    // drops a few rubies. It guards the place where it was made and goes back there, mends itself slowly, and a ruby mends it at once.
+    let home = reg.mob_data::<(i32, i32, i32)>("home");
     reg.mob("ruby_golem")
         .size(1.4, 2.7)
         .health(60.0)
@@ -437,17 +438,32 @@ pub fn register(reg: &mut Registrar) {
         .attribute("minecraft:knockback_resistance", 0.8)
         .xp(5)
         .sounds(MobSounds::of("minecraft:iron_golem"))
-        .goals(|g| g.float().melee(1.0).stroll(0.6).look_at_players(6.0).look_around())
+        .goals(|g| g.float().melee(1.0).orders().stroll(0.6).look_at_players(6.0).look_around())
         .targets(|t| t.who_hurt_me().nearest("minecraft:blaze"))
         .drops(Loot::new().item("example_gems:ruby").count(1..=3))
         .spawn_egg()
+        .on_tick(100, move |ctx| {
+            let (me, at) = (ctx.me(), ctx.pos());
+            me.heal(1.0);
+            let Some((x, y, z)) = home.get(&me) else { return home.set(&me, (at.x, at.y, at.z)) };
+            if me.target().is_none() && (at.x - x).abs().max((at.z - z).abs()) > 12 {
+                me.walk_to(Pos { x, y, z }, 1.0);
+            }
+        })
+        .on_use(|ctx| {
+            let me = ctx.me();
+            let hurt = me.health() < me.attribute("minecraft:max_health").map(|most| most as f32);
+            if !hurt || !ctx.held().is("example_gems:ruby") || ctx.take_held(1) == 0 {
+                return false;
+            }
+            me.heal(15.0);
+            me.look_at(&ctx.player().uuid());
+            ctx.world().sound(ctx.pos(), "minecraft:entity.iron_golem.repair").play();
+            true
+        })
+        // Its walk, its blow and its end play by themselves; this one when it's hit.
+        .on_hurt(|ev| ev.entity().play("shiver"))
         .register();
-    // Its walk, its blow and its end play by themselves; this one when it's hit.
-    reg.on_entity_damaged(|ev| {
-        if ev.entity().kind() == "example_gems:ruby_golem" {
-            ev.entity().play("shiver");
-        }
-    });
 }
 
 /// The six positions around `p`.

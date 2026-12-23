@@ -62,6 +62,19 @@ impl Names {
         self.blocks.contains(name) || self.items.contains(name)
     }
 
+    /// Whether a kind of entity is being removed.
+    pub(crate) fn mob(&self, kind: &steel_utils::Identifier) -> bool {
+        !self.entries.is_empty() && self.entry(Of::EntityType, &kind.to_string())
+    }
+
+    /// Whether a statistic's key is: under `killed` and `killed_by` it's a mob's, elsewhere a block's or an item's.
+    pub(crate) fn stat(&self, table: &str, key: &str) -> bool {
+        match table.strip_prefix("minecraft:").unwrap_or(table) {
+            "killed" | "killed_by" => self.entry(Of::EntityType, key),
+            _ => self.any_name(key),
+        }
+    }
+
     pub(crate) fn entry(&self, of: Of, name: &str) -> bool {
         !self.entries.is_empty() && self.entries.contains(&(of, name.to_owned()))
     }
@@ -246,6 +259,9 @@ pub(crate) fn stopped_keeping(be: &PersistentBlockEntity, nbt: &NbtCompound, nam
 }
 
 pub(crate) fn scan_entity(entity: &PersistentEntity, names: &Names, found: &mut BTreeMap<String, usize>) {
+    if names.mob(&entity.entity_type) {
+        *found.entry(entity.entity_type.to_string()).or_default() += 1;
+    }
     if let Some(nbt) = read_nbt(&entity.nbt_data) {
         walk_compound(&nbt, names, found);
         bare_component(Some(&entity.entity_type), &nbt, names, found);
@@ -255,22 +271,23 @@ pub(crate) fn scan_entity(entity: &PersistentEntity, names: &Names, found: &mut 
     }
 }
 
-/// What a block entity or entity saves as a component's value, but not under `components`: the field, and which
-/// component's rules it follows.
-pub(crate) fn bare_field(kind: Option<&steel_utils::Identifier>) -> Option<(&'static str, &'static str)> {
-    let kind = kind.filter(|k| k.namespace == "minecraft")?;
-    match &*kind.path {
-        "banner" => Some(("patterns", "minecraft:banner_patterns")),
-        "area_effect_cloud" => Some(("potion_contents", "minecraft:potion_contents")),
-        _ => None,
+/// What a block entity or entity saves as a component's value, but not under `components`: the fields, and which
+/// component's rules each follows.
+pub(crate) fn bare_fields(kind: Option<&steel_utils::Identifier>) -> &'static [(&'static str, &'static str)] {
+    match kind.filter(|k| k.namespace == "minecraft").map(|k| &*k.path) {
+        Some("banner") => &[("patterns", "minecraft:banner_patterns")],
+        Some("area_effect_cloud") => &[("potion_contents", "minecraft:potion_contents")],
+        Some("beehive") => &[("bees", "minecraft:bees")],
+        Some("mob_spawner" | "spawner_minecart") => &[("SpawnData", weld_names::SPAWN_DATA), ("SpawnPotentials", weld_names::SPAWN_POTENTIALS)],
+        _ => &[],
     }
 }
 
 fn bare_component(kind: Option<&steel_utils::Identifier>, nbt: &NbtCompound, names: &Names, found: &mut BTreeMap<String, usize>) {
-    if let Some((field, component)) = bare_field(kind)
-        && let Some(value) = nbt.get(field)
-    {
-        names_in_component(component, value, names, found);
+    for (field, component) in bare_fields(kind) {
+        if let Some(value) = nbt.get(field) {
+            names_in_component(component, value, names, found);
+        }
     }
 }
 
@@ -445,17 +462,17 @@ fn scan_stats_file(file: &Path, names: &Names) -> io::Result<BTreeMap<String, us
     let text = fs::read_to_string(file)?;
     let table: toml::Table = toml::from_str(&text).map_err(io::Error::other)?;
     let mut found = BTreeMap::new();
-    fn walk(t: &toml::Table, names: &Names, found: &mut BTreeMap<String, usize>) {
+    fn walk(at: &str, t: &toml::Table, names: &Names, found: &mut BTreeMap<String, usize>) {
         for (k, v) in t {
-            if names.any_name(k) {
+            if names.stat(at, k) {
                 *found.entry(k.clone()).or_default() += 1;
             }
             if let toml::Value::Table(inner) = v {
-                walk(inner, names, found);
+                walk(k, inner, names, found);
             }
         }
     }
-    walk(&table, names, &mut found);
+    walk("", &table, names, &mut found);
     Ok(found)
 }
 

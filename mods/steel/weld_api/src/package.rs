@@ -36,6 +36,8 @@ wasmtime::component::bindgen!({
         "weld:api/hooks.message-context": MessageCall,
         "weld:api/hooks.menu-context": MenuCall,
         "weld:api/hooks.effect-context": EffectCall,
+        "weld:api/hooks.mob-context": MobCall,
+        "weld:api/hooks.mob-use-context": MobUseCall,
         "weld:api/hooks.held-item": Held,
         "weld:api/hooks.block-state": BlockView,
         "weld:api/hooks.use-context": UseCall,
@@ -407,6 +409,7 @@ enum Op {
     ItemTag(String, u32),
     MigrateProperty(u32, String, String),
     MigrateRename(String, u32),
+    MigrateItem(String, u32),
     MigrateEntry(String, String, String),
     /// The mod's creative tab (0.1.8): its icon, its name.
     TabIcon(String),
@@ -439,7 +442,7 @@ enum Op {
     Effect(String, super::effects::EffectSpec, super::effects::WasmHooks),
     Potion(String, super::effects::PotionSpec),
     /// A mob, and what it drops (0.1.19).
-    Mob(String, super::mobs::MobSpec, Option<super::loot::Loot>),
+    Mob(String, super::mobs::MobSpec, Option<super::loot::Loot>, super::mob_code::Code),
     /// A particle (0.1.19).
     Particle(String, super::particles::Look),
     /// A HUD element and a key (0.1.10).
@@ -1515,7 +1518,11 @@ impl weld::api::registrar::Host for State {
             egg: m.egg,
             name: m.text,
         };
-        self.ops.push(Op::Mob(name, spec, drops));
+        let code = super::mob_code::Code {
+            tick: m.on_tick.map(|(every, n)| (every, super::hooks::Hook::Wasm(n))),
+            used: m.on_use.map(super::hooks::Hook::Wasm),
+        };
+        self.ops.push(Op::Mob(name, spec, drops, code));
         full
     }
     fn potion(&mut self, name: String, effects: Vec<(String, i32, u32)>, text: Option<String>) -> String {
@@ -1567,6 +1574,9 @@ impl weld::api::registrar::Host for State {
     }
     fn migrate_rename(&mut self, old_name: String, block: u32) {
         self.ops.push(Op::MigrateRename(old_name, block));
+    }
+    fn migrate_item(&mut self, old_name: String, item: u32) {
+        self.ops.push(Op::MigrateItem(old_name, item));
     }
     fn migrate_entry(&mut self, kind: String, old_name: String, name: String) {
         self.ops.push(Op::MigrateEntry(kind, old_name, name));
@@ -1652,6 +1662,9 @@ impl weld::api::registrar::Host for State {
             weld::api::registrar::PlaceScope::Block => super::saved::Scope::Block,
         };
         self.ops.push(Op::Data(scope, key));
+    }
+    fn declare_mob_data(&mut self, key: String) {
+        self.ops.push(Op::Data(super::saved::Scope::Mob, key));
     }
     fn declare_permission(&mut self, name: String) {
         self.ops.push(Op::Permission(name));
@@ -2360,6 +2373,26 @@ impl weld::api::hooks::Host for State {
     fn has_advancement(&mut self, player_id: String, advancement: String) -> bool {
         super::entities::find(&player_id).is_some_and(|e| super::events_ii::EntityView::shared(e).has_advancement(&advancement))
     }
+    fn entity_order(&mut self, id: String) -> Option<weld::api::hooks::MobOrder> {
+        use super::mobs::Order;
+        use weld::api::hooks::MobOrder as W;
+        super::mob_code::order(super::entities::find(&id)?.as_ref()).map(|o| match o {
+            Order::Waiting => W::Waiting,
+            Order::Walking => W::Walking,
+            Order::Arrived => W::Arrived,
+            Order::NoWay => W::NoWay,
+            Order::TookTooLong => W::TookTooLong,
+        })
+    }
+    fn entity_target(&mut self, id: String) -> Option<weld::api::hooks::EntityInfo> {
+        super::mob_code::target(super::entities::find(&id)?.as_ref()).map(|e| entity_info(super::events_ii::EntityView::shared(e)))
+    }
+    fn mob_data(&mut self, id: String, key: String) -> Option<Vec<u8>> {
+        super::saved::wasm_mob(self.owner, &id, &key)
+    }
+    fn set_mob_data(&mut self, id: String, key: String, value: Option<Vec<u8>>) {
+        super::saved::wasm_set_mob(self.owner, &id, &key, value);
+    }
     fn change_entity(&mut self, id: String, what: weld::api::hooks::EntityChange) {
         use super::entities::Ask;
         use weld::api::hooks::EntityChange as W;
@@ -2369,6 +2402,11 @@ impl weld::api::hooks::Host for State {
             W::EndEffect(effect) => Ask::EndEffect(effect),
             W::Heal(amount) => Ask::Heal(amount),
             W::Play((animation, start)) => Ask::Play { animation, start },
+            W::WalkTo((to, speed)) => Ask::WalkTo { to: hook_wire::from_pos(to), speed },
+            W::LookAt(id) => Ask::LookAt(id),
+            W::LookAtPos(pos) => Ask::LookAtPos(hook_wire::from_pos(pos)),
+            W::Attack(id) => Ask::Attack(id),
+            W::Stop => Ask::Stop,
             W::Hurt((kind, amount, by)) => Ask::Hurt { kind, amount, by },
             W::Change((attribute, name, how, amount, lasting)) => {
                 Ask::Attribute { attribute, name, to: Some((hook_wire::change_how(how), amount)), lasting }
@@ -2410,6 +2448,11 @@ impl weld::api::hooks::HostWorld for State {
     fn schedule_tick(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, delay: i32) {
         if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
             w.schedule_tick(hook_wire::from_pos(pos), delay);
+        }
+    }
+    fn spawn(&mut self, r: Resource<WorldCall>, kind: String, pos: weld::api::hooks::Pos) {
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            w.spawn(kind, hook_wire::from_pos(pos));
         }
     }
     fn drop_loot(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, table: String) {
@@ -3525,6 +3568,80 @@ pub(crate) fn call_effect(live: Option<&mut Live>, n: u32, ctx: &super::effects:
     Ok(())
 }
 
+/// What a mob's `on_tick` in a package is lent (0.1.19).
+pub struct MobCall {
+    me: weld::api::hooks::EntityInfo,
+    world: Arc<crate::world::World>,
+    owner: &'static str,
+}
+
+/// What a mob's `on_use` in a package is lent (0.1.19).
+pub struct MobUseCall {
+    mob: MobCall,
+    player: weld::api::hooks::EntityInfo,
+    held: steel_registry::item_stack::ItemStack,
+    taken: i32,
+}
+
+impl MobCall {
+    fn new(me: super::events_ii::EntityView<'_>, (world, owner): (&Arc<crate::world::World>, &'static str)) -> Self {
+        Self { me: entity_info(me), world: Arc::clone(world), owner }
+    }
+}
+
+impl weld::api::hooks::HostMobContext for State {
+    fn me(&mut self, r: Resource<MobCall>) -> weld::api::hooks::EntityInfo {
+        self.lent(&r).map(|c| c.me.clone()).unwrap_or_else(no_entity)
+    }
+    fn world(&mut self, r: Resource<MobCall>) -> Resource<WorldCall> {
+        let world = self.lent(&r).map(|c| WorldCall::event(&c.world, c.owner));
+        self.lend(WorldCall(world.and_then(|w| w.0)))
+    }
+    fn drop(&mut self, _r: Resource<MobCall>) -> wasmtime::Result<()> {
+        Ok(())
+    }
+}
+
+impl weld::api::hooks::HostMobUseContext for State {
+    fn me(&mut self, r: Resource<MobUseCall>) -> weld::api::hooks::EntityInfo {
+        self.lent(&r).map(|c| c.mob.me.clone()).unwrap_or_else(no_entity)
+    }
+    fn player(&mut self, r: Resource<MobUseCall>) -> weld::api::hooks::EntityInfo {
+        self.lent(&r).map(|c| c.player.clone()).unwrap_or_else(no_entity)
+    }
+    fn held(&mut self, r: Resource<MobUseCall>) -> Resource<Held> {
+        let stack = self.lent(&r).map(|c| c.held.clone()).unwrap_or_else(steel_registry::item_stack::ItemStack::empty);
+        self.lend(Held::new(stack))
+    }
+    fn take_held(&mut self, r: Resource<MobUseCall>, n: i32) -> i32 {
+        let Ok(call) = self.table.get_mut(&r) else { return 0 };
+        let n = n.clamp(0, call.held.count() - call.taken);
+        call.taken += n;
+        n
+    }
+    fn world(&mut self, r: Resource<MobUseCall>) -> Resource<WorldCall> {
+        let world = self.lent(&r).map(|c| WorldCall::event(&c.mob.world, c.mob.owner));
+        self.lend(WorldCall(world.and_then(|w| w.0)))
+    }
+    fn drop(&mut self, _r: Resource<MobUseCall>) -> wasmtime::Result<()> {
+        Ok(())
+    }
+}
+
+/// A WebAssembly mod's mob's `on_tick` number `n`.
+pub(crate) fn call_mob_tick(live: Option<&mut Live>, n: u32, ctx: &super::mobs::MobContext<'_>) -> Result<(), String> {
+    let ((), _call): ((), MobCall) = call_hook(live, "call-mob-tick", MobCall::new(ctx.me(), ctx.parts()), |c| (n, c))?;
+    Ok(())
+}
+
+/// A WebAssembly mod's mob's `on_use` number `n`: whether it did something.
+pub(crate) fn call_mob_use(live: Option<&mut Live>, n: u32, ctx: &super::mobs::MobUseContext<'_>) -> Result<bool, String> {
+    let call = MobUseCall { mob: MobCall::new(ctx.me(), ctx.parts()), player: entity_info(ctx.player()), held: ctx.held().stack.clone(), taken: 0 };
+    let ((did,), call): ((bool,), MobUseCall) = call_hook(live, "call-mob-use", call, |c| (n, c))?;
+    ctx.take_held(call.taken);
+    Ok(did)
+}
+
 /// What a WebAssembly server event handler is lent.
 pub struct ServerCall {
     server: Arc<crate::server::Server>,
@@ -4152,6 +4269,10 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 let b = block(reg, &blocks, h);
                 reg.migrate_rename(&old, b);
             }
+            Op::MigrateItem(old, h) => {
+                let i = item(reg, &items, h);
+                reg.migrate_rename(&old, i);
+            }
             Op::MigrateEntry(kind, old, name) => match steel_registry::weld_names::Of::by_word(&kind) {
                 Some(of) => reg.rename_entry(of, &old, &name),
                 None => reg.error(format_args!("migrate_rename: this server can't rename a \"{kind}\"")),
@@ -4218,8 +4339,8 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             Op::Potion(name, spec) => {
                 let _ = reg.potion(&name).spec(spec).register();
             }
-            Op::Mob(name, spec, drops) => {
-                let _ = reg.mob(&name).package(spec, drops).register();
+            Op::Mob(name, spec, drops, code) => {
+                let _ = reg.mob(&name).package(spec, drops, code).register();
             }
             Op::Particle(name, look) => {
                 let _ = reg.particle(&name).look(look).register();
@@ -4587,7 +4708,12 @@ mod tests {
         let old = steel_utils::Identifier::new_static("hello_wasm", "old_shine");
         assert_eq!(steel_registry::RegistryExt::by_key(&reg.registry.attributes, &old).map(|a| &a.key), Some(&shine));
         let name = |n| steel_utils::Identifier::new_static("hello_wasm", n);
-        assert_eq!(reg.out.migrations.entries, [(Of::Attribute, old, shine.clone()), (Of::Effect, name("old_dizzy"), name("dizzy"))]);
+        assert_eq!(reg.out.migrations.entries, [(Of::Attribute, old, shine.clone()), (Of::Effect, name("old_dizzy"), name("dizzy")), (Of::EntityType, name("old_bug"), name("glow_bug"))]);
+        // Items wait until all of them are there; the mob's egg goes along.
+        reg.after_files();
+        let mut items = reg.out.migrations.items.clone();
+        items.sort();
+        assert_eq!(items, [(name("old_bug_spawn_egg"), name("glow_bug_spawn_egg")), (name("old_dust"), name("glow_dust"))]);
         // its effects and potion
         use crate::mods::weld_api::effects::{EffectKind, PotionDef};
         let effects: Vec<_> = reg.out.effects.iter().map(|e| (&e.id, e.name.as_str(), e.kind, e.color, e.is_instant())).collect();
@@ -4807,6 +4933,50 @@ mod tests {
         crate::mods::weld_api::saved::test_world(&fixture.world);
         crate::mods::weld_api::effects::run_instant(&reg.out.effects[1], pig.as_ref(), 3);
         assert_eq!(pig.get_health(), 7.0);
+    }
+
+    /// A mob's code in a package: `on_use` takes from the hand and keeps a value with the mob, which `on_tick` reads (9i-4).
+    #[test]
+    fn a_packages_mob_hooks_run_in_its_instance() {
+        use steel_registry::item_stack::ItemStack;
+        use steel_registry::vanilla_items;
+        use steel_utils::Downcast as _;
+        use steel_utils::types::InteractionHand;
+
+        use crate::mods::weld_api::hooks::ModRef;
+        use crate::mods::weld_api::mob_code;
+        use crate::mods::weld_api::mobs::{ModMobEntity, Order, tests::mob};
+        use crate::test_support::{TestPlayerBuilder, fresh_test_world, insert_ready_full_chunk};
+
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let bug = reg.out.mobs.iter().find(|m| &*m.id.path == "glow_bug").unwrap();
+        let owner = ModRef::of("hello_wasm");
+        let fixture = fresh_test_world("wasm_mob");
+        crate::mods::weld_api::saved::test_world(&fixture.world);
+        insert_ready_full_chunk(&fixture.world, steel_utils::ChunkPos::new(0, 0));
+        // The package's code, with a mob this server really has.
+        let servant = mob(&fixture.world, "test_servant", 8.0);
+        let it = servant.downcast_ref::<ModMobEntity>().unwrap();
+        let player = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Feeder", 4402).build();
+        let click = || mob_code::used(it, owner, &bug.code, &player, InteractionHand::MainHand);
+        assert!(!click(), "an empty hand");
+        player.inventory.lock().set_item_in_hand(InteractionHand::MainHand, ItemStack::with_count(&vanilla_items::GLOWSTONE_DUST, 5));
+        assert!(click() && click());
+        assert_eq!(player.inventory.lock().get_item_in_hand(InteractionHand::MainHand).count(), 1);
+        servant.as_living_entity().unwrap().set_health(10.0);
+        for _ in 0..20 {
+            mob_code::ticked(it, owner, &bug.code);
+            servant.advance_tick_count();
+        }
+        // Healed by the four it ate, and sent somewhere.
+        assert_eq!(servant.as_living_entity().unwrap().get_health(), 14.0);
+        assert_eq!(mob_code::order(servant.as_ref()), Some(Order::Waiting));
     }
 
     #[test]

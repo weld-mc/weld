@@ -80,6 +80,7 @@ pub mod loot;
 pub mod menus;
 pub mod migrate;
 pub(crate) mod mob_animation;
+pub(crate) mod mob_code;
 pub(crate) mod mob_model;
 pub mod mobs;
 #[cfg(test)]
@@ -440,6 +441,8 @@ pub struct Registrar<'a> {
     /// Asked for while registering, done once the data files are read: old names of their entries, and the enchantments
     /// code was written for.
     renames: Vec<(&'static str, Of, String, String)>,
+    /// Items' old names (owner, old, new), until every item is there; `true`: the mod asked for just this, so a mistake is told.
+    item_renames: Vec<(&'static str, Identifier, Identifier, bool)>,
     enchantments: Vec<(&'static str, String)>,
     files_read: bool,
     out: Registered,
@@ -504,6 +507,7 @@ impl<'a> Registrar<'a> {
             owner: "",
             errors: Vec::new(),
             renames: Vec::new(),
+            item_renames: Vec::new(),
             enchantments: Vec::new(),
             files_read: false,
             out,
@@ -684,6 +688,10 @@ impl<'a> Registrar<'a> {
     /// it's set, and goes when that block is broken or replaced by another (pistons don't carry it).
     pub fn block_data<T>(&mut self, key: &str) -> saved::BlockData<T> {
         saved::BlockData::new(self.declare_data(key, saved::Scope::Block))
+    }
+    /// A value kept with one of the mods' mobs, saved with it: `get(&ctx.me())`, `set`, `update`, `remove`. Gone when the mob is.
+    pub fn mob_data<T>(&mut self, key: &str) -> saved::MobData<T> {
+        saved::MobData::new(self.declare_data(key, saved::Scope::Mob))
     }
 
     /// Declares a saved data key: its full name, or a registration error (and a handle that does nothing harmful:
@@ -887,7 +895,8 @@ impl<'a> Registrar<'a> {
         self.out.migrations.defaults.push((block.key.clone(), property.to_owned(), default.to_owned()));
     }
 
-    /// Old saves call this `<mod id>:<old_name>`: they load it as `now`, a block, an attribute or a sound.
+    /// Old saves call this `<mod id>:<old_name>`: they load it as `now`, a block (with its item), an item, a mob
+    /// (with its spawn egg), an attribute, an effect, a potion or a sound.
     pub fn migrate_rename(&mut self, old_name: &str, now: impl migrate::Renamed) {
         now.rename(self, old_name);
     }
@@ -904,6 +913,10 @@ impl<'a> Registrar<'a> {
         if !self.out.entries.contains(&(of, new.clone())) {
             self.error(format_args!("migrate_rename: this mod has no {} \"{new}\"", of.word()));
         } else if of.second_name(self.registry, &old, &new) {
+            if of == Of::EntityType {
+                let egg = |mob: &Identifier| Identifier::new(mob.namespace.to_string(), format!("{}_spawn_egg", mob.path));
+                self.item_renames.push((self.owner, egg(&old), egg(&new), false));
+            }
             self.out.migrations.entries.push((of, old, new));
         } else {
             self.error(format_args!("migrate_rename: {} \"{old}\" is still registered, so it can't be an old name", of.word()));
@@ -930,7 +943,22 @@ impl<'a> Registrar<'a> {
                 self.error(format_args!("enchantment_code: there's no enchantment \"{name}\" (its full name, \"{owner}:..\"; the enchantment itself is a file, data/{owner}/enchantment/<name>.json)"));
             }
         }
+        for (owner, old, new, asked) in std::mem::take(&mut self.item_renames) {
+            self.owner = owner;
+            if steel_registry::weld_names::item_second_name(self.registry, &old, &new) {
+                self.out.migrations.items.push((old, new));
+            } else if asked {
+                self.error(format_args!("migrate_rename: item \"{old}\" is still registered, so it can't be an old name"));
+            }
+        }
         self.owner = last;
+    }
+
+    pub(crate) fn rename_item(&mut self, old_name: &str, item: ModItem) {
+        // An empty handle: its registration failed, and said so.
+        let Some(item) = item.0 else { return };
+        let Some(old) = self.own_key(old_name) else { return };
+        self.item_renames.push((self.owner, old, item.key.clone(), true));
     }
 
     pub(crate) fn rename_block(&mut self, old_name: &str, block: ModBlock) {
@@ -941,6 +969,8 @@ impl<'a> Registrar<'a> {
             return;
         }
         let new = self.infos[i].block.key.clone();
+        // Its item, in chests and hands, if it has one.
+        self.item_renames.push((self.owner, old.clone(), new.clone(), false));
         self.out.migrations.renames.push((old, new));
     }
 

@@ -98,6 +98,24 @@ fn cases() -> Vec<(&'static str, Of, &'static str, Value, Value)> {
             json!([{ "pattern": "@", "color": "red" }, { "pattern": "minecraft:skull", "color": "white" }]),
             json!([{ "pattern": "minecraft:skull", "color": "white" }]),
         ),
+        ("entity_data", EntityType, "minecraft:cow", json!({ "id": "@", "Health": 5.5 }), Value::Null),
+        (
+            "entity_data",
+            EntityType,
+            "minecraft:cow",
+            json!({ "id": "minecraft:pig", "Passengers": [{ "id": "minecraft:bat" }, { "id": "@" }] }),
+            json!({ "id": "minecraft:pig", "Passengers": [{ "id": "minecraft:bat" }] }),
+        ),
+        (
+            "bees",
+            EntityType,
+            "minecraft:cow",
+            json!([
+                { "entity_data": { "id": "@" }, "ticks_in_hive": 1, "min_ticks_in_hive": 2 },
+                { "entity_data": { "id": "minecraft:bee" }, "ticks_in_hive": 1, "min_ticks_in_hive": 2 }
+            ]),
+            json!([{ "entity_data": { "id": "minecraft:bee" }, "ticks_in_hive": 1, "min_ticks_in_hive": 2 }]),
+        ),
         ("suspicious_stew_effects", Effect, "minecraft:speed", json!([effect("@"), effect("minecraft:luck")]), json!([effect("minecraft:luck")])),
         ("potion_contents", Potion, "minecraft:swiftness", json!("@"), Value::Null),
         ("potion_contents", Potion, "minecraft:swiftness", json!({ "potion": "@", "custom_color": 5 }), json!({ "custom_color": 5 })),
@@ -236,11 +254,11 @@ fn an_unknown_name_is_noted_in_every_component() {
 
 /// The components that name nothing a mod can add through Weld. A new one in SteelMC is in neither list, and this test
 /// says so: look at what it saves, then put it in the table (`weld_names::COMPONENTS`) or here.
-const NAME_NOTHING: &str = "additional_trade_cost attack_animation attack_range axolotl/variant base_color bees block_entity_data block_state \
+const NAME_NOTHING: &str = "additional_trade_cost attack_animation attack_range axolotl/variant base_color block_entity_data block_state \
     block_transformer brewing_fuel bucket_entity_data bundle_contents cat/collar cat/sound_variant cat/variant charged_projectiles \
     chicken/sound_variant chicken/variant compostable container container_loot cooking_fuel cow/sound_variant cow/variant creative_slot_lock \
     cushion/color custom_data custom_model_data custom_name damage debug_stick_state dye dyed_color enchantable enchantment_glint_override \
-    entity_data firework_explosion fireworks food fox/variant frog/variant glider horse/variant interact_animation intangible_projectile item_model \
+    firework_explosion fireworks food fox/variant frog/variant glider horse/variant interact_animation intangible_projectile item_model \
     item_name llama/variant lock lodestone_tracker lore map_color map_decorations map_id map_post_processing max_damage max_stack_size \
     minimum_attack_charge mob_visibility mooshroom/variant note_block_sound ominous_bottle_amplifier painting/variant parrot/variant pig/sound_variant \
     pig/variant pot_decorations potion_duration_scale profile provides_pottery_pattern rabbit/variant rarity recipes repair_cost repairable \

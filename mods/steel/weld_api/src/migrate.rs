@@ -33,9 +33,11 @@ pub struct Migrations {
     pub defaults: Vec<(Identifier, String, String)>,
     /// Old name → new name of anything else (an attribute, a sound, ..): the registry knows both.
     pub entries: Vec<(Of, Identifier, Identifier)>,
+    /// The same for items: an item's own rename, a renamed block's item, a renamed mob's egg.
+    pub items: Vec<(Identifier, Identifier)>,
 }
 
-/// What `migrate_rename` takes: a handle from registering a block, an attribute or a sound.
+/// What `migrate_rename` takes: a handle from registering a block, an item, a mob, an attribute, an effect, a potion or a sound.
 pub trait Renamed {
     #[doc(hidden)]
     fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str);
@@ -44,6 +46,19 @@ pub trait Renamed {
 impl Renamed for super::ModBlock {
     fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str) {
         reg.rename_block(old_name, self);
+    }
+}
+
+impl Renamed for super::ModItem {
+    fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str) {
+        reg.rename_item(old_name, self);
+    }
+}
+
+/// Its spawn egg's old name goes along.
+impl Renamed for super::mobs::ModMob {
+    fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str) {
+        reg.rename_entry(Of::EntityType, old_name, self.name());
     }
 }
 

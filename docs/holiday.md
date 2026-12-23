@@ -49,6 +49,8 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.14.jar` (branch `holiday` t
 | 42 | 9i-2 | Look at a golem from all sides, and walk round it | Dark stone with red crystals, a tilted diamond on its chest; its head follows you. |
 | 43 | 9i-3 | Watch the golem walk; let it fight a blaze or you | Legs and arms swing in step, no sliding; it lifts both arms and slams them down with each hit |
 | 44 | 9i-3 | Hit the golem, then kill it | It shivers at each hit, a moment only; it falls over on its face and is gone after a second |
+| 45 | 9i-4 | Hit a golem (in survival), then right-click it holding rubies | One ruby gone, a repair sound, it looks at you, and it takes more hits again. A whole golem takes no ruby |
+| 46 | 9i-4 | Hit a golem and run about 20 blocks, out of its sight, until it gives up | It walks back to where it was made |
 
 ## Decided by Claude meanwhile (easy to change)
 
@@ -82,3 +84,7 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.14.jar` (branch `holiday` t
   its own). A trigger SteelMC has nothing for is refused at start; the mod gives such an advancement in code.
 - A removed mod's advancement progress stays in the players' files, in case it comes back.
 - A block's own `move_items` doesn't wake it, so `sleep_for(20)` really is "once a second".
+- Mobs: a click on a mob with `on_use` never also uses what's in the hand, even when the mod did nothing with it. `look_at` lasts two seconds, a
+  `walk_to` half a minute at most.
+- When a removed mod's mob was what a player rode, and somebody else rode it too, the player sits on that one afterwards (it had
+  nowhere else to be saved).

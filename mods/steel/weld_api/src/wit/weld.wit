@@ -113,7 +113,16 @@ interface hooks {
         advancement(tuple<string, option<string>, bool>),
         /// One of a mod's mob's animations, started (true) or stopped.
         play(tuple<string, bool>),
+        /// Orders for a mod's mob: where to and how fast; at whom or what to look; whom to fight; none of them any more.
+        walk-to(tuple<pos, f64>),
+        look-at(string),
+        look-at-pos(pos),
+        attack(string),
+        stop,
     }
+
+    /// How a mob's `walk-to` goes (0.1.19).
+    enum mob-order { waiting, walking, arrived, no-way, took-too-long }
 
     /// An entity, by id (0.1.19); none when it's gone.
     find-entity: func(id: string) -> option<entity-info>;
@@ -124,6 +133,12 @@ interface hooks {
     entity-enchantment: func(id: string, enchantment: string) -> u32;
     entity-effect: func(id: string, effect: string) -> option<tuple<u32, s32>>;
     change-entity: func(id: string, what: entity-change);
+    entity-order: func(id: string) -> option<mob-order>;
+    /// Whom it fights, by id.
+    entity-target: func(id: string) -> option<entity-info>;
+    /// A mod's mob's saved value for a declared key (0.1.19); none when unset or gone.
+    mob-data: func(id: string, key: string) -> option<list<u8>>;
+    set-mob-data: func(id: string, key: string, value: option<list<u8>>);
     /// Whether a player, by id, has completed an advancement (0.1.19), as of their last tick; false when they're offline.
     has-advancement: func(player-id: string, advancement: string) -> bool;
 
@@ -150,6 +165,8 @@ interface hooks {
         drop-items: func(pos: pos, items: list<tuple<string, s32>>);
         /// Rolls a loot table and drops what it gives (0.1.19).
         drop-loot: func(pos: pos, table: string);
+        /// Puts a new mob at a block (0.1.19), when the hook returns.
+        spawn: func(kind: string, pos: pos);
         /// Moves up to `n` items (only `item`, or any) from one block to another, as a hopper would (0.1.18).
         move-items: func(%from: pos, to: pos, item: option<string>, n: s32);
         /// A number the block at `pos` keeps (0.1.18); none when it has none of that name.
@@ -317,6 +334,21 @@ interface hooks {
         ticks-left: func() -> s32;
         /// Ends the effect, when the hook returns.
         end: func();
+        %world: func() -> %world;
+    }
+
+    /// What a mob's `on-tick` gets (0.1.19).
+    resource mob-context {
+        me: func() -> entity-info;
+        %world: func() -> %world;
+    }
+    /// What a mob's `on-use` gets (0.1.19).
+    resource mob-use-context {
+        me: func() -> entity-info;
+        player: func() -> entity-info;
+        held: func() -> held-item;
+        /// Takes up to `n` of what's held, when the hook returns; how many.
+        take-held: func(n: s32) -> s32;
         %world: func() -> %world;
     }
 
@@ -799,7 +831,7 @@ interface registrar {
         fire-immune: bool,
         despawns: option<bool>,
         sounds: mob-sounds,
-        /// "float", "melee", "leap", "panic", "stroll", "look_at_players", "look_around", and a speed, height or distance.
+        /// "float", "melee", "leap", "panic", "stroll", "look_at_players", "look_around", "orders", and a speed, height or distance.
         goals: list<tuple<string, f64>>,
         /// "who_hurt_me", "who_hurt_me_or_mine", "nearest", and whom.
         targets: list<tuple<string, string>>,
@@ -808,6 +840,9 @@ interface registrar {
         /// Whether it has a spawn egg, `<mod id>:<name>_spawn_egg`.
         egg: bool,
         text: option<string>,
+        /// Every this many ticks, and the hook.
+        on-tick: option<tuple<u32, u32>>,
+        on-use: option<u32>,
     }
     /// Adds a mob, `<mod id>:<name>` (0.1.19). Returns its full name.
     mob: func(name: string, parts: mob-parts) -> string;
@@ -1019,7 +1054,9 @@ interface registrar {
     item-tag: func(tag: string, item: u32);
     migrate-property: func(block: u32, property: string, default: string);
     migrate-rename: func(old-name: string, block: u32);
-    /// The same for something else that has a name (0.1.19): `kind` is "attribute", "banner pattern", "damage type", "effect", "enchantment", "potion", "song", "sound", "trim material" or "trim pattern", `name` its full name now.
+    /// The same for an item that isn't a block's (0.1.19).
+    migrate-item: func(old-name: string, item: u32);
+    /// The same for something else that has a name (0.1.19): `kind` is "attribute", "banner pattern", "damage type", "effect", "enchantment", "mob" (its egg goes along), "potion", "song", "sound", "trim material" or "trim pattern", `name` its full name now.
     migrate-entry: func(kind: string, old-name: string, name: string);
     /// The mod's creative tab (0.1.8): the item on it (one of the mod's names, or a full id) and its name.
     creative-tab-icon: func(item: string);
@@ -1057,6 +1094,8 @@ interface registrar {
     /// Declares a chunk or block data key (a separate enum: a new case would change `data-scope` for older mods).
     enum place-scope { chunk, block }
     declare-place-data: func(scope: place-scope, key: string);
+    /// Declares a key kept with the mods' mobs (0.1.19).
+    declare-mob-data: func(key: string);
     /// Declares a permission, `<mod id>.<name>` (0.1.16): lowercase letters, digits, `_` and `-`, dots between
     /// parts, once per mod; not under `command`, which the mod's commands use.
     declare-permission: func(name: string);
@@ -1114,7 +1153,7 @@ world weld-mod {
     use hooks.{use-context, drops-context, placed-context, neighbor-context, tick-context, block-context, used, drops};
     use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event, menu-context, key-context, message-context};
     use hooks.{damage-event, hurt-event, server-event, use-event, use-verdict, chat-event, player-event};
-    use hooks.{command-event, suggest-context, effect-context};
+    use hooks.{command-event, suggest-context, effect-context, mob-context, mob-use-context};
     use registrar.{other-block};
 
     /// Runs once, in the registration window.
@@ -1151,6 +1190,9 @@ world weld-mod {
     export call-key: func(hook: u32, ctx: borrow<key-context>);
     /// An effect's hooks (0.1.19), by number.
     export call-effect: func(hook: u32, ctx: borrow<effect-context>);
+    /// A mob's hooks (0.1.19), by number: whether the click did something.
+    export call-mob-tick: func(hook: u32, ctx: borrow<mob-context>);
+    export call-mob-use: func(hook: u32, ctx: borrow<mob-use-context>) -> bool;
     /// A message from the mod's client part (0.1.12), by handler number.
     export call-client-message: func(hook: u32, data: list<u8>, ctx: borrow<message-context>);
     /// Step 9b's events (0.1.14), by handler number.

@@ -593,6 +593,14 @@ file = "steel-registry/src/enchantment/mod.rs"
 visibility = "crate"
 target = "EnchantmentRegistry::enchantments_by_key"
 [[widen]]
+file = "steel-registry/src/entity_type.rs"
+visibility = "crate"
+target = "EntityTypeRegistry::types_by_key"
+[[widen]]
+file = "steel-registry/src/items/mod.rs"
+visibility = "crate"
+target = "ItemRegistry::items_by_key"
+[[widen]]
 file = "steel-registry/src/potion.rs"
 visibility = "crate"
 target = "PotionRegistry::potions_by_key"
@@ -837,6 +845,10 @@ target = "RootVehicleFile"
 file = "steel-core/src/player/player_data_storage/mod.rs"
 visibility = "crate"
 target = "RootVehicleFile::entity"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "RootVehicleFile::attach"
 [[widen]]
 file = "steel-core/src/player/player_data_storage/mod.rs"
 visibility = "crate"

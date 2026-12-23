@@ -316,7 +316,7 @@ impl ContentList {
                     ));
                 }
             }
-            gone.items.extend(saved.items.keys().filter(|k| !current.items.contains_key(*k)).cloned());
+            gone.items.extend(saved.items.keys().filter(|k| !current.items.contains_key(*k) && !migrations.items.iter().any(|(old, _)| old.to_string() == **k)).cloned());
             for (kind, name) in each(&saved.entries) {
                 let renamed = Of::by_word(kind).is_some_and(|of| migrations.entry_renamed(of, name));
                 if !renamed && !current.entries.get(kind).is_some_and(|now| now.contains(name)) {

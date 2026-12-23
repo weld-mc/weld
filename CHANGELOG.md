@@ -17,9 +17,18 @@ Design: `docs/design/step9i.md`. Needs Weld Client 0.1.15 on servers with mods' 
 - **Animations from Blockbench** for them: `assets/<mod>/animations/<name>.animation.json`. "idle", "walk", "attack" and "death" play by
   themselves; any other when the mod says so, `entity.play("shiver")`, until `entity.stop_playing(..)` for one that loops. Linear, smooth
   and step keyframes; formulas are refused at start, by name.
-- Example Gems: a **ruby golem**.
+- **Code for mobs**: `.on_tick(100, |ctx| ctx.me().heal(1.0))`, `.on_use(|ctx| ..)` for a right-click (`ctx.held()`, `ctx.take_held(1)`),
+  `.on_hurt(..)` and `.on_death(..)`.
+- **Orders**: `me.walk_to(pos, 1.0)` and `me.look_at(id)` with `.orders()` in its goals, `me.attack(id)`, `me.stop()`; `me.order()` says how
+  the walk goes (`Walking`, `Arrived`, `NoWay`, ..), `me.target()` whom it fights.
+- **Values kept with a mob**: `let home = reg.mob_data::<(i32, i32, i32)>("home")`, `home.set(&ctx.me(), ..)`, saved with it.
+- `ctx.world().spawn(golem, pos)` in any hook: a new mob, a mod's or vanilla's.
+- Example Gems: a **ruby golem**, which guards the place where it was made, mends itself slowly, and at once with a ruby.
 - **Every player needs Weld Client** on a server with mods' mobs: `require_companion = false` stops the start, naming the mob.
-- A removed mod's mobs can't be taken out of a save yet; the server says so at start.
+- **A removed mod's mobs** are taken out of a save as its blocks are: in chunks, spawners, hives, spawn eggs, under players, and in the
+  counts of kills. Who rode one stays, where it was.
+- `reg.migrate_rename("old_golem", golem)` for a mob (its egg goes along), and for an item. **Fixed**: a renamed block's item in a chest or a
+  hand counted as removed; it's renamed too now.
 - WebAssembly mods: the same calls (`weld:api@0.1.19`).
 
 ## Next (branch `holiday`): Phase 2 step 9h, what the world generates

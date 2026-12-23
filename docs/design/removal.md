@@ -241,6 +241,9 @@ verification tell old damage from new (below).
   empty `can_break` would mean "breaks nothing", the closest to the removed meaning). As built (7f-2): a pot's
   removed decoration becomes `minecraft:brick` instead, since its four sides are positions.
 
+**Entities** (9i-5): one of a removed kind goes, alone: who rides it stays, at its own place. Kinds of mobs are also named by spawners
+(`SpawnData`, `SpawnPotentials`), hives (`bees`), spawn eggs (`entity_data`) and the statistics `killed` and `killed_by`.
+
 **Block states in entities**: a bare string or an `{id, ...}` compound naming a removed block, at the known keys:
 a falling block, block display or primed TNT goes whole; a minecart's display block is removed (the field); an
 arrow's `inBlockState` is removed (the arrow falls as if the block broke); a moving piston's `blockState`

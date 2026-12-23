@@ -274,6 +274,15 @@ impl World<'_> {
         super::entities::find_in(self.world, &id.parse().ok()?).map(super::events_ii::EntityView::shared)
     }
 
+    /// Puts a new mob at a block, when the hook returns: `world.spawn(golem, pos)`, `world.spawn("minecraft:pig", pos)`. Any that
+    /// `/summon` can make; a monster not in Peaceful.
+    pub fn spawn(&self, kind: impl AsRef<str>, pos: Pos) {
+        match super::entities::summonable(kind.as_ref()) {
+            Ok(kind) => super::writes::queue(self.world, super::writes::Change::Spawn { pos: pos.into(), kind }),
+            Err(e) => log::error!("[Weld API] mod `{}`: spawn: {e}", self.owner),
+        }
+    }
+
     /// Asks for a scheduled tick of this hook's block at `pos` in `delay_ticks` ticks: its `on_scheduled_tick`
     /// (and its base's tick) runs then, if the block is still there. In an event: of the block at `pos` now.
     pub fn schedule_tick(&self, pos: Pos, delay_ticks: i32) {
@@ -1097,6 +1106,12 @@ pub fn next_tick(_server: &Server) -> Option<(u64, bool)> {
 /// A handle to a mod, for calling its hooks (`call`).
 #[derive(Clone, Copy)]
 pub struct ModRef(&'static ModEntry);
+
+impl std::fmt::Debug for ModRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.id())
+    }
+}
 
 static MODS: OnceLock<Mutex<HashMap<&'static str, &'static ModEntry>>> = OnceLock::new();
 

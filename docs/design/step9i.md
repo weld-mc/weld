@@ -142,7 +142,8 @@ entity's number so that a hundred golems don't all think in the same tick.
 - **Whom to fight**: `attack(target)`, carried out by a goal of Weld's before all others in the target list, so `nearest` and
   `who_hurt_me` don't take over. It ends when the target is dead, gone or out of reach of `follow_range`, or with `stop()`. The hitting is
   `melee`'s; `attack` on a mob without it says so once in the log.
-- `.orders()` missing from the goals while the mod gives a `walk_to`: the same, once in the log.
+- `.orders()` missing from the goals while the mod gives a `walk_to` or `look_at`: the same, once in the log. Only mods' mobs take orders.
+- `me.order()` is also `None` after `stop()`; `look_at` lasts two seconds *(Claude's)*.
 
 **Spawning** (`mobs/spawning.rs`): Weld's own, **for mods' mobs only**, in numbers a person can picture instead of vanilla's
 weights: those only mean something against vanilla's other mobs and caps, and SteelMC has neither while playing.
@@ -257,8 +258,9 @@ everything that reads names finds it; the egg's item is renamed along |
    registered before the items on the client), saving; drawn as a plain box.
 2. 🧪 **9i-2 Models**: the geo file, its checks, the renderer. Example Gems: a ruby golem that stands, walks, fights.
 3. 🧪 **9i-3 Animations**: the file, the four names, `play`.
-4. ⬜ **9i-4 Code**: `on_tick`, `on_use`, orders, kept values, `spawn`. The golem mends itself, takes a ruby, guards a place.
-5. ⬜ **9i-5 Removal and renames**, in all the places. Until then a server with mobs says at start that they can't be removed yet.
+4. 🧪 **9i-4 Code**: `on_tick`, `on_use`, orders, kept values, `spawn`. The golem mends itself, takes a ruby, guards a place.
+5. 🧪 **9i-5 Removal and renames**, in all the places. In a player's file the riders of a removed mount have nowhere else to be: the first
+   becomes what the player rides *(Claude's)*. Items can be renamed too now, and a renamed block's item is.
 6. ⬜ **9i-6 Spawning**: new chunks first, then while playing.
 7. ⬜ **9i-7 Animals**: `reg.animal`. Example Gems: a ruby beetle.
 

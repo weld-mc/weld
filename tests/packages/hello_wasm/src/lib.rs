@@ -93,8 +93,9 @@ pub fn register(reg: &mut Registrar) {
     reg.migrate_rename("old_dizzy", dizzy);
     let jolt = reg.effect("jolt").name("A Jolt").instant(|ctx| ctx.entity().hurt("minecraft:magic", ctx.level() as f32)).register();
     let _ = reg.potion("odd").effect(dizzy, 100, 2).effect(jolt, 1, 3).name("Oddness").register();
-    // A mob (step 9i-1).
-    let _ = reg
+    // A mob (step 9i-1), and its code (9i-4): fed, it remembers how much, heals by it, and goes somewhere.
+    let fed = reg.mob_data::<i32>("fed");
+    let bug = reg
         .mob("glow_bug")
         .kind(MobKind::Monster)
         .size(0.5, 0.4)
@@ -105,7 +106,23 @@ pub fn register(reg: &mut Registrar) {
         .targets(|t| t.who_hurt_me().nearest("minecraft:player"))
         .drops(Loot::new().item("minecraft:glowstone_dust").count(1..=2))
         .spawn_egg()
+        .on_use(move |ctx| {
+            let n = if ctx.held().is("minecraft:glowstone_dust") { ctx.take_held(2) } else { 0 };
+            if n > 0 {
+                fed.update(&ctx.me(), |f| *f.get_or_insert(0) += n);
+            }
+            n > 0
+        })
+        .on_tick(20, move |ctx| {
+            if let Some(n) = fed.get(&ctx.me()) {
+                ctx.me().heal(n as f32);
+                if ctx.me().order().is_none() && ctx.me().target().is_none() {
+                    ctx.me().walk_to(ctx.pos(), 1.0);
+                }
+            }
+        })
         .register();
+    reg.migrate_rename("old_bug", bug);
     let _ = reg.particle("glint").glows().rises().tint(0x123456).register();
     let block = reg
         .block("glow_block")
@@ -146,7 +163,8 @@ pub fn register(reg: &mut Registrar) {
         .register();
     reg.block_item(block);
     reg.block_tag("minecraft:mineable/pickaxe", block);
-    reg.item("glow_dust").copy_of("minecraft:glowstone_dust").name("Glow Dust").trim_material("hello_wasm:glow").plays("minecraft:cat").banner_patterns("minecraft:creeper").register();
+    let dust = reg.item("glow_dust").copy_of("minecraft:glowstone_dust").name("Glow Dust").trim_material("hello_wasm:glow").plays("minecraft:cat").banner_patterns("minecraft:creeper").register();
+    reg.migrate_rename("old_dust", dust);
 
     // A lamp chain (step 7a): a glow chain lamp next to a redstone block or a lit one lights two ticks later, so
     // a row of them lights one by one. A neighbour change asks for a tick (`schedule_tick`), the tick lights it

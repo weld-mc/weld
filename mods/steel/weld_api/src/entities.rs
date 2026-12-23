@@ -19,6 +19,8 @@ use crate::world::World;
 
 use super::attributes::Change;
 use super::events_ii::EntityView;
+use super::mob_code::{LookAt, Tell};
+use super::mobs::Order;
 use super::sounds::did_you_mean;
 use super::writes;
 
@@ -33,6 +35,8 @@ pub(crate) enum Do {
     Advancement { key: Identifier, part: Option<String>, give: bool },
     /// One of a mod's mob's animations, started or stopped (`mobs::play`).
     Play { animation: String, start: bool },
+    /// An order for a mod's mob (`mob_code`).
+    Tell(super::mob_code::Tell),
 }
 
 /// The same with names, as the interface has it.
@@ -45,6 +49,11 @@ pub(crate) enum Ask {
     Attribute { attribute: String, name: String, to: Option<(Change, f64)>, lasting: bool },
     Advancement { name: String, part: Option<String>, give: bool },
     Play { animation: String, start: bool },
+    WalkTo { to: super::hooks::Pos, speed: f64 },
+    LookAt(String),
+    LookAtPos(super::hooks::Pos),
+    Attack(String),
+    Stop,
 }
 
 macro_rules! find {
@@ -58,15 +67,19 @@ macro_rules! find {
     }};
 }
 
+fn uuid(id: &str) -> Result<Uuid, String> {
+    id.parse().map_err(|_| format!("\"{id}\" isn't an entity's id"))
+}
+
 impl Ask {
-    fn look_up(self) -> Result<Do, String> {
+    pub(crate) fn look_up(self) -> Result<Do, String> {
         let number = |v: f32| if v.is_finite() && v >= 0.0 { Ok(v) } else { Err(format!("{v} isn't an amount")) };
         Ok(match self {
             Self::Effect { effect, ticks, level } => Do::Effect { effect: find!(mob_effects, &effect, "an effect")?, ticks, level },
             Self::EndEffect(effect) => Do::EndEffect(find!(mob_effects, &effect, "an effect")?),
             Self::Heal(amount) => Do::Heal(number(amount)?),
             Self::Hurt { kind, amount, by } => {
-                let by = by.map(|id| id.parse().map_err(|_| format!("\"{id}\" isn't an entity's id"))).transpose()?;
+                let by = by.map(|id| uuid(&id)).transpose()?;
                 Do::Hurt { kind: find!(damage_types, &kind, "a kind of damage")?, amount: number(amount)?, by }
             }
             Self::Attribute { attribute, name, to, lasting } => {
@@ -77,6 +90,11 @@ impl Ask {
             }
             Self::Advancement { name, part, give } => Do::Advancement { key: super::advancements::look_up(&name, part.as_deref())?, part, give },
             Self::Play { animation, start } => Do::Play { animation, start },
+            Self::WalkTo { to, speed } => Do::Tell(Tell::walk_to(to, speed)?),
+            Self::LookAt(id) => Do::Tell(Tell::Look(LookAt::Entity(uuid(&id)?))),
+            Self::LookAtPos(pos) => Do::Tell(Tell::look_at_pos(pos)),
+            Self::Attack(id) => Do::Tell(Tell::Attack(uuid(&id)?)),
+            Self::Stop => Do::Tell(Tell::Stop),
         })
     }
 }
@@ -136,6 +154,12 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
         }
         return;
     }
+    if let Do::Tell(order) = what {
+        if let Err(why) = super::mob_code::tell(world, entity.as_ref(), order) {
+            super::saved::warn_once(&format!("{owner}: {why}"), || format!("[Weld API] `{owner}`: {why}"));
+        }
+        return;
+    }
     let Some(living) = entity.as_living_entity() else { return };
     match what {
         Do::Effect { effect, ticks, level } => {
@@ -155,7 +179,31 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
             entity.hurt(world, &source, amount);
         }
         Do::Attribute { attribute, name, to, lasting } => super::attributes::change(living, owner, attribute, &name, to, lasting),
-        Do::Advancement { .. } | Do::Play { .. } => {}
+        Do::Advancement { .. } | Do::Play { .. } | Do::Tell(_) => {}
+    }
+}
+
+/// A kind `World::spawn` can make.
+pub(crate) fn summonable(name: &str) -> Result<steel_registry::entity_type::EntityTypeRef, String> {
+    let kind = find!(entity_types, name, "a kind of entity")?;
+    if kind.summonable && crate::entity::ENTITIES.has_factory(kind) { Ok(kind) } else { Err(format!("this server can't make a \"{name}\"")) }
+}
+
+/// Puts a new one on the ground of a block, turned any way, as a mob a mod calls.
+pub(crate) fn spawn(world: &Arc<World>, owner: &str, pos: steel_utils::BlockPos, kind: steel_registry::entity_type::EntityTypeRef) {
+    use crate::entity::{EntitySpawnError, EntitySpawnPlacement, EntitySpawnReason, EntitySpawnRequest, spawn_entity};
+    let request = EntitySpawnRequest {
+        entity_type: kind,
+        placement: EntitySpawnPlacement::Block { pos, try_move_down: false, moved_up: false },
+        reason: EntitySpawnReason::MobSummoned,
+        finalize_spawn: true,
+        play_ambient_sound: false,
+        item_stack: None,
+        user_is_operator: false,
+    };
+    match spawn_entity(world, request) {
+        Ok(_) | Err(EntitySpawnError::Peaceful) => {}
+        Err(e) => log::warn!("[Weld API] `{owner}`: no {} at {} {} {}: {e:?}", kind.key, pos.x(), pos.y(), pos.z()),
     }
 }
 
@@ -221,6 +269,38 @@ impl EntityView<'_> {
     /// Ends an animation `play` started.
     pub fn stop_playing(&self, animation: &str) {
         self.ask(Ask::Play { animation: animation.to_owned(), start: false });
+    }
+    /// Sends one of the mods' mobs somewhere, when the hook returns, at `speed` times its own; `.order()` says how it goes. A new one
+    /// takes the old one's place. It needs `.orders()` in its goals, and goes at most half a minute.
+    pub fn walk_to(&self, pos: super::hooks::Pos, speed: f64) {
+        self.ask(Ask::WalkTo { to: pos, speed });
+    }
+    /// How its last `walk_to` goes; `None` without one, or after `stop`.
+    #[must_use]
+    pub fn order(&self) -> Option<Order> {
+        super::mob_code::order(self.entity())
+    }
+    /// Has one of the mods' mobs look at an entity, by its id, for two seconds, while it walks too: `ctx.me().look_at(&ctx.player().uuid())`.
+    pub fn look_at(&self, id: &str) {
+        self.ask(Ask::LookAt(id.to_owned()));
+    }
+    /// Has it look at a block for two seconds.
+    pub fn look_at_pos(&self, pos: super::hooks::Pos) {
+        self.ask(Ask::LookAtPos(pos));
+    }
+    /// Sends one of the mods' mobs against an entity, by its id, before whom it goes for by itself: until that one is dead or farther than
+    /// its `.follow_range`, or `stop`. It needs `melee` in its goals. Not against a player in Creative.
+    pub fn attack(&self, id: &str) {
+        self.ask(Ask::Attack(id.to_owned()));
+    }
+    /// Ends what `walk_to`, `look_at` and `attack` said. What it does by itself goes on.
+    pub fn stop(&self) {
+        self.ask(Ask::Stop);
+    }
+    /// Whom a mob fights now, by itself or as `attack` said.
+    #[must_use]
+    pub fn target(&self) -> Option<EntityView<'static>> {
+        super::mob_code::target(self.entity()).map(EntityView::shared)
     }
     /// Hurts it, when the hook returns, with armor and other mods' say as any damage: `hurt("minecraft:magic", 4.0)`.
     pub fn hurt(&self, damage_type: &str, amount: f32) {

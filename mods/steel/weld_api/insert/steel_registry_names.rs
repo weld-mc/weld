@@ -61,11 +61,23 @@ registries! {
     DamageType "damage type" damage_types damage_types_by_key;
     Effect "effect" mob_effects effects_by_key;
     Enchantment "enchantment" enchantments enchantments_by_key;
+    EntityType "mob" entity_types types_by_key;
     Potion "potion" potions potions_by_key;
     Song "song" jukebox_songs jukebox_songs_by_key;
     Sound "sound" sound_events sound_events_by_key;
     TrimMaterial "trim material" trim_materials trim_materials_by_key;
     TrimPattern "trim pattern" trim_patterns trim_patterns_by_key;
+}
+
+/// The same second name for an item (`Of` has none of those): `false` when there's no `new`, or `old` is still an item.
+pub fn item_second_name(registry: &mut Registry, old: &Identifier, new: &Identifier) -> bool {
+    let names = &mut registry.items.items_by_key;
+    let Some(id) = names.get(new).copied() else { return false };
+    if names.contains_key(old) {
+        return false;
+    }
+    names.insert(old.clone(), id);
+    true
 }
 
 impl Of {
@@ -91,6 +103,7 @@ pub enum Done {
 pub const COMPONENTS: &[&str] = &[
     "minecraft:attribute_modifiers",
     "minecraft:banner_patterns",
+    "minecraft:bees",
     "minecraft:blocks_attacks",
     "minecraft:break_sound",
     "minecraft:can_break",
@@ -100,6 +113,7 @@ pub const COMPONENTS: &[&str] = &[
     "minecraft:damage_type",
     "minecraft:death_protection",
     "minecraft:enchantments",
+    "minecraft:entity_data",
     "minecraft:equippable",
     "minecraft:instrument",
     "minecraft:jukebox_playable",
@@ -112,6 +126,10 @@ pub const COMPONENTS: &[&str] = &[
     "minecraft:suspicious_stew_effects",
     "minecraft:trim",
 ];
+
+/// Not components, but walked like them: what a spawner saves as `SpawnData` and `SpawnPotentials`.
+pub const SPAWN_DATA: &str = "weld:spawn_data";
+pub const SPAWN_POTENTIALS: &str = "weld:spawn_potentials";
 
 /// Every component of a saved item's `components`. Returns whether anything changed.
 pub fn components(all: &mut NbtCompound, gone: &mut Gone<'_>) -> bool {
@@ -154,6 +172,24 @@ pub fn component(key: &str, value: &mut NbtTag, gone: &mut Gone<'_>) -> Done {
         },
         "minecraft:banner_patterns" => entries(value, &mut |c, gone| field(c, "pattern", Of::BannerPattern, gone), gone),
         "minecraft:suspicious_stew_effects" => effects(value, gone),
+        // The mob in a spawn egg (also a vanilla egg somebody gave another mob), in a hive, and in a spawner.
+        "minecraft:entity_data" => match value {
+            NbtTag::Compound(c) => entity(c, gone),
+            _ => Done::Same,
+        },
+        "minecraft:bees" => entries(value, &mut |c, gone| entity_at(c, "entity_data", gone), gone),
+        SPAWN_DATA => match value {
+            NbtTag::Compound(c) => entity_at(c, "entity", gone),
+            _ => Done::Same,
+        },
+        SPAWN_POTENTIALS => entries(
+            value,
+            &mut |c, gone| match c.get_mut("data") {
+                Some(NbtTag::Compound(data)) => entity_at(data, "entity", gone),
+                _ => Done::Same,
+            },
+            gone,
+        ),
         "minecraft:potion_contents" => match value {
             NbtTag::String(_) => holder(value, Of::Potion, gone),
             NbtTag::Compound(c) => {
@@ -280,6 +316,22 @@ fn entries(value: &mut NbtTag, walk: &mut dyn FnMut(&mut NbtCompound, &mut Gone<
         this != Done::Drop
     });
     if done == Done::Changed && list.is_empty() { Done::Drop } else { done }
+}
+
+/// An entity saved inside something: it goes with its kind, and so does a removed one riding it.
+fn entity(c: &mut NbtCompound, gone: &mut Gone<'_>) -> Done {
+    if field(c, "id", Of::EntityType, gone) == Done::Drop {
+        return Done::Drop;
+    }
+    let riders = optional(c, "Passengers", &mut |v, gone| entries(v, &mut entity, gone), gone);
+    if riders { Done::Changed } else { Done::Same }
+}
+
+fn entity_at(c: &mut NbtCompound, key: &str, gone: &mut Gone<'_>) -> Done {
+    match c.get_mut(key) {
+        Some(NbtTag::Compound(e)) => entity(e, gone),
+        _ => Done::Same,
+    }
 }
 
 /// Status effects with their length and strength; one may hide a longer, weaker one inside.

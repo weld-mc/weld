@@ -53,6 +53,7 @@ pub enum Scope {
     Server,
     Chunk,
     Block,
+    Mob,
 }
 
 /// One place values live.
@@ -68,6 +69,8 @@ pub(crate) enum Slot {
     Chunk(String, i32, i32),
     /// A block position of a world.
     Block(String, i32, i32, i32),
+    /// One of the mods' mobs, which has them itself.
+    Mob(Uuid),
 }
 
 /// A world's or domain's entries, and whether they changed since they were last written.
@@ -142,6 +145,7 @@ pub(crate) fn stored(slot: &Slot, key: &str) -> Option<Vec<u8>> {
         Slot::Server(domain) => lock(&SERVERS).as_ref()?.get(domain)?.entries.get(key).cloned(),
         Slot::Chunk(world, x, z) => region_read(world, *x, *z, |c| c.entries.get(key).cloned()),
         Slot::Block(world, x, y, z) => region_read(world, *x >> 4, *z >> 4, |c| c.blocks.get(&(*x, *y, *z))?.1.get(key).cloned()),
+        Slot::Mob(id) => super::mobs::with_values(id, |v| v.get(key).cloned())?,
     }
 }
 
@@ -205,6 +209,9 @@ pub(crate) fn apply(world: Option<&Arc<SteelWorld>>, slot: Slot, key: &str, valu
             let store = servers.get_or_insert_with(HashMap::new).entry(domain).or_default();
             put(&mut store.entries, key, value);
             store.dirty = true;
+        }
+        Slot::Mob(id) => {
+            super::mobs::with_values(&id, |v| put(v, key, value));
         }
         Slot::Chunk(w, x, z) => region_change(&w, x, z, |c| put(&mut c.entries, key, value)),
         Slot::Block(w, x, y, z) => {
@@ -417,6 +424,7 @@ fn slot_world(slot: &Slot) -> String {
     match slot {
         Slot::Chunk(w, ..) | Slot::Block(w, ..) | Slot::World(w) => w.clone(),
         Slot::Player(d, _) | Slot::Server(d) => d.clone(),
+        Slot::Mob(id) => id.to_string(),
     }
 }
 
@@ -616,6 +624,7 @@ handle!(WorldData, "A value kept per world (`Registrar::world_data`).");
 handle!(ServerData, "A value kept for the whole server (per domain: `Registrar::server_data`).");
 handle!(ChunkData, "A value kept per chunk (`Registrar::chunk_data`), by any position in it.");
 handle!(BlockData, "A value kept per block (`Registrar::block_data`): it goes when the block there changes.");
+handle!(MobData, "A value kept with one of the mods' mobs (`Registrar::mob_data`): it goes when the mob does.");
 
 fn chunk_slot(world: &SteelWorld, pos: super::hooks::Pos) -> Slot {
     Slot::Chunk(world.key.to_string(), pos.x >> 4, pos.z >> 4)
@@ -654,6 +663,59 @@ macro_rules! at_pos {
 
 at_pos!(ChunkData, chunk_slot, "chunk");
 at_pos!(BlockData, block_slot, "block");
+
+/// A mod's mob's slot and its world; a warning for anything else.
+fn mob_slot(entity: &dyn crate::entity::Entity, key: &str) -> Option<(Slot, Arc<SteelWorld>)> {
+    use steel_utils::Downcast as _;
+    if !entity.is::<super::mobs::ModMobEntity>() {
+        warn_once(&format!("{key}@not a mob"), || format!("mob data `{key}`: {} isn't a mod's mob, and only those keep values", entity.entity_type().key));
+        return None;
+    }
+    Some((Slot::Mob(entity.uuid()), entity.level()?))
+}
+
+impl<T: Serialize + DeserializeOwned> MobData<T> {
+    /// The mob's value; `None` when unset.
+    #[must_use]
+    pub fn get(&self, mob: &super::events_ii::EntityView<'_>) -> Option<T> {
+        decode(self.key, &read(&mob_slot(mob.entity(), self.key)?.0, self.key)?)
+    }
+    /// Sets the mob's value.
+    pub fn set(&self, mob: &super::events_ii::EntityView<'_>, value: T) {
+        if let Some((slot, world)) = mob_slot(mob.entity(), self.key)
+            && let Some(bytes) = encode(self.key, &value)
+        {
+            write(&world, slot, self.key, Some(bytes));
+        }
+    }
+    /// Removes the mob's value.
+    pub fn remove(&self, mob: &super::events_ii::EntityView<'_>) {
+        if let Some((slot, world)) = mob_slot(mob.entity(), self.key) {
+            write(&world, slot, self.key, None);
+        }
+    }
+    /// Reads, changes and keeps the mob's value (`None` when unset; leave it `None` to remove it). `None` for what isn't a mod's mob.
+    pub fn update<R>(&self, mob: &super::events_ii::EntityView<'_>, f: impl FnOnce(&mut Option<T>) -> R) -> Option<R> {
+        let (slot, world) = mob_slot(mob.entity(), self.key)?;
+        Some(update(&world, slot, self.key, f))
+    }
+}
+
+/// A package's mob value.
+pub(crate) fn wasm_mob(owner: &str, id: &str, key: &str) -> Option<Vec<u8>> {
+    let full = declared(owner, key, Scope::Mob)?;
+    read(&mob_slot(super::entities::find(id)?.as_ref(), &full)?.0, &full)
+}
+
+/// Sets (`Some`) or removes (`None`) it.
+pub(crate) fn wasm_set_mob(owner: &str, id: &str, key: &str, value: Option<Vec<u8>>) {
+    if let Some(full) = declared(owner, key, Scope::Mob)
+        && let Some(entity) = super::entities::find(id)
+        && let Some((slot, world)) = mob_slot(entity.as_ref(), &full)
+    {
+        write(&world, slot, intern(full), value);
+    }
+}
 
 impl<T: Serialize + DeserializeOwned> PlayerData<T> {
     /// The player's value; `None` when unset or the player isn't online.

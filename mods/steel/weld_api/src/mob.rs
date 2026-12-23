@@ -40,6 +40,8 @@ pub(crate) enum Goal {
     Stroll(f64),
     LookAtPlayers(f32),
     LookAround,
+    /// What the mod's code says (`walk_to`, `look_at`).
+    Orders,
 }
 
 #[allow(dead_code, reason = "each form uses one direction of `sent` and `read`")]
@@ -54,6 +56,7 @@ impl Goal {
             Self::Stroll(n) => ("stroll", n),
             Self::LookAtPlayers(n) => ("look_at_players", f64::from(n)),
             Self::LookAround => ("look_around", 0.0),
+            Self::Orders => ("orders", 0.0),
         }
     }
     #[expect(clippy::cast_possible_truncation, reason = "it was one before it was sent")]
@@ -66,6 +69,7 @@ impl Goal {
             "stroll" => Self::Stroll(n),
             "look_at_players" => Self::LookAtPlayers(n as f32),
             "look_around" => Self::LookAround,
+            "orders" => Self::Orders,
             _ => return None,
         })
     }
@@ -116,6 +120,26 @@ impl Goals {
     pub fn look_around(self) -> Self {
         self.with(Goal::LookAround)
     }
+    /// Goes and looks where the mod's code says (`ctx.me().walk_to(pos, 1.0)`, `look_at`). What's before it in the list goes first,
+    /// what's after it waits: after `melee`, it fights before it obeys.
+    #[must_use]
+    pub fn orders(self) -> Self {
+        self.with(Goal::Orders)
+    }
+}
+
+/// How a mob's `walk_to` goes (`ctx.me().order()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    /// It hasn't begun, or something before it in its goals is busy.
+    Waiting,
+    Walking,
+    /// It's there: beside it, for a wide mob.
+    Arrived,
+    /// It came as near as it could.
+    NoWay,
+    /// It walked for half a minute without getting there.
+    TookTooLong,
 }
 
 /// Whom a mob goes for.

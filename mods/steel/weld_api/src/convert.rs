@@ -341,7 +341,14 @@ impl<'n> Cleaner<'n> {
     /// Removed enchantments, attributes, sounds and the like go out of a kept item's components (step9g.md).
     fn names_in(&mut self, components: &mut NbtCompound) -> bool {
         let names = self.names;
-        !names.entries.is_empty() && weld_names::components(components, &mut |of, name| self.gone(names, of, name))
+        if names.entries.is_empty() {
+            return false;
+        }
+        // A mob in one of them may have had stacks of its own.
+        let before = count_compound(components, names);
+        let changed = weld_names::components(components, &mut |of, name| self.gone(names, of, name));
+        self.stacks += before - count_compound(components, names);
+        changed
     }
 
     fn gone(&mut self, names: &Names, of: weld_names::Of, name: &str) -> bool {
@@ -355,13 +362,18 @@ impl<'n> Cleaner<'n> {
     /// The same for what a banner or an effect cloud saves outside `components`.
     fn bare_component(&mut self, kind: Option<&Identifier>, nbt: &mut NbtCompound) -> bool {
         let names = self.names;
-        let Some((field, component)) = removal::bare_field(kind) else { return false };
-        let Some(value) = nbt.get_mut(field) else { return false };
-        let done = weld_names::component(component, value, &mut |of, name| self.gone(names, of, name));
-        if done == Done::Drop {
-            nbt.remove(field);
+        let mut changed = false;
+        for (field, component) in removal::bare_fields(kind) {
+            let before = nbt.get(field).map_or(0, |v| count_stacks(v, names));
+            let Some(value) = nbt.get_mut(field) else { continue };
+            let done = weld_names::component(component, value, &mut |of, name| self.gone(names, of, name));
+            if done == Done::Drop {
+                nbt.remove(field);
+            }
+            self.stacks += before - nbt.get(field).map_or(0, |v| count_stacks(v, names));
+            changed |= done != Done::Same;
         }
-        done != Done::Same
+        changed
     }
 
     /// Holder sets in a kept stack's components lose removed entries; a rule left with none goes.
@@ -518,9 +530,22 @@ enum EntityOutcome {
     Gone,
 }
 
-/// Cleans an entity and its passengers.
-fn clean_entity(e: &mut PersistentEntity, cleaner: &mut Cleaner<'_>, plan: &mut PiecePlan) -> EntityOutcome {
+/// Cleans an entity and its passengers. A removed mob goes alone: who rides it and stays is put into `freed`, at its own place.
+fn clean_entity(e: &mut PersistentEntity, cleaner: &mut Cleaner<'_>, plan: &mut PiecePlan, freed: &mut Vec<PersistentEntity>) -> EntityOutcome {
     let names = cleaner.names;
+    if names.mob(&e.entity_type) {
+        plan.entities_removed += 1;
+        cleaner.note(&e.entity_type.to_string());
+        if let Some(nbt) = read_nbt(&e.nbt_data) {
+            cleaner.taking(&NbtTag::Compound(nbt));
+        }
+        for mut p in std::mem::take(&mut e.passengers) {
+            if let EntityOutcome::Kept { .. } = clean_entity(&mut p, cleaner, plan, freed) {
+                freed.push(p);
+            }
+        }
+        return EntityOutcome::Gone;
+    }
     let mut edited = false;
     if let Some(mut nbt) = read_nbt(&e.nbt_data) {
         if GOES_WHOLE.iter().any(|k| block_state_removed(&nbt, k, names).is_some()) {
@@ -555,7 +580,7 @@ fn clean_entity(e: &mut PersistentEntity, cleaner: &mut Cleaner<'_>, plan: &mut 
     }
     let mut kept = Vec::with_capacity(e.passengers.len());
     for mut p in std::mem::take(&mut e.passengers) {
-        match clean_entity(&mut p, cleaner, plan) {
+        match clean_entity(&mut p, cleaner, plan, freed) {
             EntityOutcome::Gone => edited = true,
             EntityOutcome::Kept { edited: ch } => {
                 edited |= ch;
@@ -570,6 +595,9 @@ fn clean_entity(e: &mut PersistentEntity, cleaner: &mut Cleaner<'_>, plan: &mut 
 /// Counts an entity taken out whole, with its passengers.
 fn take_entity(e: &PersistentEntity, cleaner: &mut Cleaner<'_>, plan: &mut PiecePlan) {
     plan.entities_removed += 1;
+    if cleaner.names.mob(&e.entity_type) {
+        cleaner.note(&e.entity_type.to_string());
+    }
     if let Some(nbt) = read_nbt(&e.nbt_data) {
         cleaner.taking(&NbtTag::Compound(nbt));
     }
@@ -660,13 +688,13 @@ pub fn convert_chunk(chunk: &mut PersistentChunk<'_>, names: &Names, min_y: i32)
 
     let mut kept = Vec::with_capacity(chunk.entities.len());
     for (i, mut e) in std::mem::take(&mut chunk.entities).into_iter().enumerate() {
-        match clean_entity(&mut e, &mut cleaner, &mut plan) {
-            EntityOutcome::Gone => {}
-            EntityOutcome::Kept { edited } => {
-                plan.kept_entities.push((i, edited));
-                kept.push(e);
-            }
+        let mut freed = Vec::new();
+        if let EntityOutcome::Kept { edited } = clean_entity(&mut e, &mut cleaner, &mut plan, &mut freed) {
+            plan.kept_entities.push((i, edited));
+            kept.push(e);
         }
+        plan.kept_entities.extend(freed.iter().map(|_| (i, true)));
+        kept.append(&mut freed);
     }
     chunk.entities = kept;
 
@@ -837,7 +865,7 @@ fn verify_chunk(
             }
             continue;
         }
-        entity_stacks_decode(old_e, new_e, names)?;
+        entity_stacks_decode(with_uuid(old_e, new_e), new_e, names)?;
     }
     // Rule 4: the chunk loads, and each edited piece loads on its own.
     if super::load::unknown_names(new).is_empty() {
@@ -865,7 +893,7 @@ fn verify_chunk(
     }
     for (new_e, &(i, edited)) in new.entities.iter().zip(&piece.kept_entities) {
         if edited {
-            entity_loads(&old.entities[i], new_e, pos)?;
+            entity_loads(with_uuid(&old.entities[i], new_e), new_e, pos)?;
         }
     }
     Ok(())
@@ -898,6 +926,15 @@ fn state_at(c: &PersistentChunk<'_>, min_y: i32, x: u8, y: i32, z: u8) -> Option
     };
     let state = c.block_states.get(index as usize)?;
     REGISTRY.blocks.state_id_from_properties(&state.name, &state.properties)
+}
+
+/// The entity in the original that `new` was: the top one, or a rider of it whose mount is gone.
+fn with_uuid<'e>(old: &'e PersistentEntity, new: &PersistentEntity) -> &'e PersistentEntity {
+    find_uuid(old, new.uuid).unwrap_or(old)
+}
+
+fn find_uuid(e: &PersistentEntity, uuid: [u8; 16]) -> Option<&PersistentEntity> {
+    if e.uuid == uuid { Some(e) } else { e.passengers.iter().find_map(|p| find_uuid(p, uuid)) }
 }
 
 fn entity_count(e: &PersistentEntity) -> usize {
@@ -987,7 +1024,8 @@ fn entity_loads(old: &PersistentEntity, new: &PersistentEntity, pos: ChunkPos) -
 // Player files and stats.
 
 /// Converts a player file: slots holding a removed stack go, the rest by the stack rule; the ridden vehicle
-/// and ender pearls as chunk entities.
+/// and ender pearls as chunk entities, but that a removed mount's other riders have nowhere else to go: the first becomes
+/// what the player rides, with the others on it.
 pub fn convert_player(bytes: &[u8], names: &Names) -> io::Result<(Vec<u8>, Plan)> {
     let mut file: PlayerDataFile = decode_player_file(bytes)?;
     let mut piece = PiecePlan::default();
@@ -1016,14 +1054,26 @@ pub fn convert_player(bytes: &[u8], names: &Names) -> io::Result<(Vec<u8>, Plan)
         }
         *slots = kept;
     }
-    if let Some(vehicle) = &mut file.root_vehicle
-        && let EntityOutcome::Gone = clean_entity(&mut vehicle.entity, &mut cleaner, &mut piece)
-    {
-        file.root_vehicle = None;
+    if let Some(vehicle) = &mut file.root_vehicle {
+        let mut freed = Vec::new();
+        let gone = matches!(clean_entity(&mut vehicle.entity, &mut cleaner, &mut piece, &mut freed), EntityOutcome::Gone);
+        if gone && freed.is_empty() {
+            file.root_vehicle = None;
+        } else {
+            if gone {
+                vehicle.entity = freed.remove(0);
+            }
+            vehicle.entity.passengers.append(&mut freed);
+            if find_uuid(&vehicle.entity, vehicle.attach).is_none() {
+                vehicle.attach = vehicle.entity.uuid;
+            }
+        }
     }
     let mut kept = Vec::with_capacity(file.ender_pearls.len());
     for mut pearl in std::mem::take(&mut file.ender_pearls) {
-        if !matches!(clean_entity(&mut pearl.entity, &mut cleaner, &mut piece), EntityOutcome::Gone) {
+        let mut freed = Vec::new();
+        if !matches!(clean_entity(&mut pearl.entity, &mut cleaner, &mut piece, &mut freed), EntityOutcome::Gone) {
+            pearl.entity.passengers.append(&mut freed);
             kept.push(pearl);
         }
     }
@@ -1085,7 +1135,7 @@ fn verify_player(old: &[u8], new: &[u8], plan: &Plan, names: &Names) -> Result<V
     }
     // Rule 4 for the entities
     for e in player_entities(&new) {
-        if let Some(o) = player_entities(&old).into_iter().find(|o| o.uuid == e.uuid) {
+        if let Some(o) = player_entities(&old).into_iter().find_map(|o| find_uuid(o, e.uuid)) {
             entity_stacks_decode(o, e, names)?;
             let pos = ChunkPos::new((e.pos[0] / 16.0).floor() as i32, (e.pos[2] / 16.0).floor() as i32);
             entity_loads(o, e, pos)?;
@@ -1099,31 +1149,31 @@ pub fn convert_stats(bytes: &[u8], names: &Names) -> io::Result<(Vec<u8>, Plan)>
     let text = std::str::from_utf8(bytes).map_err(io::Error::other)?;
     let mut table: toml::Table = toml::from_str(text).map_err(io::Error::other)?;
     let mut plan = Plan::default();
-    fn clean(t: &mut toml::Table, names: &Names, removed: &mut BTreeMap<String, usize>) {
+    fn clean(at: &str, t: &mut toml::Table, names: &Names, removed: &mut BTreeMap<String, usize>) {
         t.retain(|k, _| {
-            let gone = names.any_name(k);
+            let gone = names.stat(at, k);
             if gone {
                 *removed.entry(k.to_owned()).or_default() += 1;
             }
             !gone
         });
-        for (_, v) in t.iter_mut() {
+        for (k, v) in t.iter_mut() {
             if let toml::Value::Table(inner) = v {
-                clean(inner, names, removed);
+                clean(k, inner, names, removed);
             }
         }
     }
-    clean(&mut table, names, &mut plan.removed);
+    clean("", &mut table, names, &mut plan.removed);
     Ok((toml::to_string(&table).map_err(io::Error::other)?.into_bytes(), plan))
 }
 
 fn verify_stats(new: &[u8], names: &Names) -> Result<Vec<String>, String> {
     let text = std::str::from_utf8(new).map_err(|e| e.to_string())?;
     let table: toml::Table = toml::from_str(text).map_err(|e| format!("doesn't parse: {e}"))?;
-    fn any(t: &toml::Table, names: &Names) -> bool {
-        t.iter().any(|(k, v)| names.any_name(k) || matches!(v, toml::Value::Table(i) if any(i, names)))
+    fn any(at: &str, t: &toml::Table, names: &Names) -> bool {
+        t.iter().any(|(k, v)| names.stat(at, k) || matches!(v, toml::Value::Table(i) if any(k, i, names)))
     }
-    if any(&table, names) { Err("still names removed content".into()) } else { Ok(Vec::new()) }
+    if any("", &table, names) { Err("still names removed content".into()) } else { Ok(Vec::new()) }
 }
 
 #[cfg(test)]
@@ -1336,6 +1386,107 @@ mod tests {
         assert!(err[0].contains("isn't configured"), "{err:?}");
         assert!(!new_path(&file).exists());
         let _ = fs::remove_dir_all(save);
+    }
+
+    /// The ruby golem is being removed.
+    fn golem() -> Names {
+        Names { entries: [(weld_names::Of::EntityType, "example_gems:ruby_golem".to_owned())].into(), ..Names::default() }
+    }
+
+    /// One of `kind`, told apart by its number, with riders.
+    fn numbered(kind: &str, number: u8, nbt: &NbtCompound, passengers: Vec<PersistentEntity>) -> PersistentEntity {
+        let entity_type = kind.parse().unwrap();
+        PersistentEntity { entity_type, uuid: [number; 16], passengers, ..entity("pig", nbt) }
+    }
+
+    fn numbers(entities: &[PersistentEntity]) -> Vec<(u8, Vec<u8>)> {
+        entities.iter().map(|e| (e.uuid[0], e.passengers.iter().map(|p| p.uuid[0]).collect())).collect()
+    }
+
+    /// Step 9i-5: a removed mob goes, alone; who rides it stays, and so does what it rode. Spawners, hives and eggs lose it.
+    #[test]
+    fn a_removed_mob_goes_wherever_it_is() {
+        const GOLEM: &str = "example_gems:ruby_golem";
+        crate::bootstrap::init_globals();
+        let kind = |id: &str| NbtTag::Compound(compound(vec![("id", NbtTag::String(id.into()))]));
+        let none = NbtCompound::new();
+        let mut p = gems_chunk();
+        p.block_ticks.clear();
+        p.block_states.retain(|s| s.name.namespace == "minecraft");
+        p.block_entities.clear();
+        let carried = compound(vec![("item", NbtTag::Compound(stack("minecraft:diamond", 1)))]);
+        p.entities = vec![
+            numbered("minecraft:pig", 1, &none, vec![numbered(GOLEM, 2, &carried, vec![numbered("minecraft:cow", 3, &none, Vec::new())])]),
+            numbered(GOLEM, 4, &none, vec![numbered("minecraft:sheep", 5, &none, Vec::new()), numbered(GOLEM, 6, &none, Vec::new())]),
+            numbered("minecraft:pig", 7, &none, Vec::new()),
+        ];
+        let spawner = compound(vec![
+            ("SpawnData", NbtTag::Compound(compound(vec![("entity", kind(GOLEM))]))),
+            (
+                "SpawnPotentials",
+                NbtTag::List(NbtList::Compound(
+                    [GOLEM, "minecraft:pig"].iter().map(|id| compound(vec![("data", NbtTag::Compound(compound(vec![("entity", kind(id))]))), ("weight", NbtTag::Int(1))])).collect(),
+                )),
+            ),
+        ]);
+        let bee = |id: &str| compound(vec![("entity_data", kind(id)), ("ticks_in_hive", NbtTag::Int(1)), ("min_ticks_in_hive", NbtTag::Int(2))]);
+        let hive = compound(vec![("bees", NbtTag::List(NbtList::Compound(vec![bee(GOLEM), bee("minecraft:bee")])))]);
+        let mut egg = stack("minecraft:pig_spawn_egg", 3);
+        egg.insert("components", NbtTag::Compound(compound(vec![("minecraft:entity_data", kind(GOLEM))])));
+        p.entities.push(entity("item", &compound(vec![("Item", NbtTag::Compound(egg))])));
+        for (x, kind, nbt) in [(1, "mob_spawner", &spawner), (2, "beehive", &hive)] {
+            p.block_entities.push(PersistentBlockEntity { x, y: 1, z: 1, entity_type: Some(Identifier::vanilla_static(kind)), nbt_data: write_nbt(nbt) });
+        }
+        let old = wincode::serialize(&p).unwrap();
+        let old: PersistentChunk<'_> = wincode::deserialize(&old).unwrap();
+
+        let (plan, removed) = convert_chunk(&mut p, &golem(), 0).expect("it's in there");
+        assert_eq!(removed[GOLEM], 7, "three mobs, twice in the spawner, one in the hive, one in the egg");
+        assert_eq!((plan.entities_removed, plan.stacks), (3, 1));
+        assert_eq!(numbers(&p.entities), [(1, vec![]), (3, vec![]), (5, vec![]), (7, vec![]), (7, vec![])]);
+        let spawner = nbt(&p.block_entities[0].nbt_data);
+        assert!(spawner.get("SpawnData").is_none());
+        assert_eq!(spawner.list("SpawnPotentials").unwrap().compounds().unwrap().len(), 1);
+        assert_eq!(nbt(&p.block_entities[1].nbt_data).list("bees").unwrap().compounds().unwrap().len(), 1);
+        let item = nbt(&p.entities[4].nbt_data);
+        let egg = item.compound("Item").unwrap();
+        assert_eq!((egg.string("id").unwrap().to_str(), egg.int("count")), ("minecraft:pig_spawn_egg".into(), Some(3)), "the egg stays, as its own again");
+        verify_chunk(&old, &p, &plan, &golem(), 0, ChunkStatus::Features, ChunkPos::new(0, 0)).unwrap();
+        // Another mod's removal leaves the golems alone.
+        let copy = wincode::serialize(&old).unwrap();
+        let mut again: PersistentChunk<'_> = wincode::deserialize(&copy).unwrap();
+        assert!(convert_chunk(&mut again, &gems(), 0).is_none_or(|(plan, _)| plan.entities_removed == 0));
+    }
+
+    /// The same in a player's files: what they ride, and how many they killed.
+    #[test]
+    fn a_removed_mob_goes_from_players_files() {
+        const GOLEM: &str = "example_gems:ruby_golem";
+        crate::bootstrap::init_globals();
+        let fixture = fresh_test_world("convert_riders");
+        let player = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Rider", 4107).build();
+        let none = NbtCompound::new();
+        let converted = |vehicle: PersistentEntity, attach: u8| {
+            let mut data = crate::player::player_data::PersistentPlayerData::from_player(&player);
+            data.root_vehicle = Some(PersistentRootVehicle { attach: [attach; 16], entity: vehicle });
+            let old = encode_player_file(&PlayerDataFile::from_persistent(&data).unwrap()).unwrap();
+            let (new, plan) = convert_player(&old, &golem()).unwrap();
+            verify_player(&old, &new, &plan, &golem()).unwrap();
+            let vehicle = decode_player_file(&new).unwrap().root_vehicle;
+            vehicle.map(|v| (v.attach[0], numbers(&[v.entity]).remove(0)))
+        };
+        let pig = |n| numbered("minecraft:pig", n, &none, Vec::new());
+        assert_eq!(converted(numbered(GOLEM, 1, &none, Vec::new()), 1), None);
+        assert_eq!(converted(numbered(GOLEM, 1, &none, vec![pig(2), pig(3)]), 1), Some((2, (2, vec![3]))));
+        assert_eq!(converted(numbered("minecraft:pig", 1, &none, vec![numbered(GOLEM, 2, &none, vec![pig(3)])]), 2), Some((1, (1, vec![3]))));
+
+        let stats = "[\"minecraft:killed\"]\n\"example_gems:ruby_golem\" = 2\n\"minecraft:pig\" = 1\n[\"minecraft:used\"]\n\"example_gems:ruby_golem\" = 5\n";
+        let (new, plan) = convert_stats(stats.as_bytes(), &golem()).unwrap();
+        let text = String::from_utf8(new.clone()).unwrap();
+        assert_eq!(plan.removed[GOLEM], 1);
+        assert!(!text.contains("= 2") && text.contains("= 1") && text.contains("= 5"), "an item of that name keeps its count: {text}");
+        verify_stats(&new, &golem()).unwrap();
+        assert!(verify_stats(stats.as_bytes(), &golem()).is_err());
     }
 
     #[test]

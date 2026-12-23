@@ -404,7 +404,7 @@ pub mod weld_mod {
 
     /// Mobs: their builder and handle, and what one is, does and sounds like (`Registrar::mob`).
     pub mod mobs {
-        pub use super::super::weld_api::mobs::{Goals, MobBuilder, MobKind, MobSounds, ModMob, Targets};
+        pub use super::super::weld_api::mobs::{Goals, MobBuilder, MobContext, MobKind, MobSounds, MobUseContext, ModMob, Order, Targets};
     }
 
     /// Particles: their builder and handle, vanilla's, and some about to be shown (`Registrar::particle`).
@@ -481,14 +481,14 @@ pub mod weld_mod {
         pub use super::menus::{Fill, MenuContext, ModMenu};
         pub use super::permissions::Permission;
         pub use super::settings::Setting;
-        pub use super::saved::{BlockData, ChunkData, PlayerData, ServerData, WorldData};
+        pub use super::saved::{BlockData, ChunkData, MobData, PlayerData, ServerData, WorldData};
         pub use super::state::ModState;
         pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};
     }
 
     /// Saved data: values kept per player, world and server across restarts (`Registrar::player_data`).
     pub mod saved {
-        pub use super::super::weld_api::saved::{BlockData, ChunkData, PlayerData, ServerData, WorldData};
+        pub use super::super::weld_api::saved::{BlockData, ChunkData, MobData, PlayerData, ServerData, WorldData};
     }
 
     /// A mod's own state (`weld_api::state`).
