@@ -424,6 +424,8 @@ enum Op {
     /// An attribute, and a change to one of vanilla's (0.1.19).
     Attribute(String, super::attributes::AttributeSpec),
     ChangeAttribute(String, super::attributes::AttributeSpec),
+    /// An enchantment the package has code for (0.1.19).
+    EnchantmentCode(String),
     /// An effect with its hooks, and a potion (0.1.19).
     Effect(String, super::effects::EffectSpec, super::effects::WasmHooks),
     Potion(String, super::effects::PotionSpec),
@@ -1369,6 +1371,9 @@ impl weld::api::registrar::Host for State {
     fn change_attribute(&mut self, name: String, range: Option<(f64, f64)>, on: Vec<(String, f64)>) {
         self.ops.push(Op::ChangeAttribute(name, super::attributes::AttributeSpec { range, on, ..Default::default() }));
     }
+    fn enchantment_code(&mut self, name: String) {
+        self.ops.push(Op::EnchantmentCode(name));
+    }
     fn effect(&mut self, name: String, e: weld::api::registrar::EffectParts) -> String {
         use super::effects::EffectKind;
         use weld::api::registrar::EffectKind as W;
@@ -2219,6 +2224,9 @@ impl weld::api::hooks::Host for State {
     }
     fn entity_attribute(&mut self, id: String, attribute: String) -> Option<f64> {
         super::events_ii::EntityView::shared(super::entities::find(&id)?).attribute(attribute)
+    }
+    fn entity_enchantment(&mut self, id: String, enchantment: String) -> u32 {
+        super::entities::find(&id).map_or(0, |e| super::events_ii::EntityView::shared(e).enchantment(&enchantment))
     }
     fn entity_effect(&mut self, id: String, effect: String) -> Option<(u32, i32)> {
         super::events_ii::EntityView::shared(super::entities::find(&id)?).effect(effect).map(|e| (e.level, e.ticks))
@@ -4051,6 +4059,7 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 let _ = reg.attribute(&name).spec(spec).register();
             }
             Op::ChangeAttribute(name, spec) => reg.change_attribute(&name).spec(spec).register(),
+            Op::EnchantmentCode(name) => reg.needs_enchantment(&name),
             Op::Effect(name, spec, hooks) => {
                 let _ = reg.effect(&name).package(spec, hooks).register();
             }
@@ -5294,6 +5303,56 @@ mod tests {
         world.set_block(at, steel_registry::vanilla_blocks::AIR.default_state(), steel_utils::types::UpdateFlags::UPDATE_ALL);
         assert_eq!(read(&mark, "hello_wasm:marked"), None);
         super::super::saved::forget_player(player.gameprofile.id());
+    }
+
+    #[test]
+    fn a_packages_enchantment_and_its_code_work() {
+        use steel_registry::equipment::EquipmentSlot;
+        use steel_registry::item_stack::ItemStack;
+        use steel_registry::{RegistryExt as _, vanilla_items};
+        use steel_utils::Identifier;
+
+        use crate::entity::LivingEntity as _;
+        use crate::inventory::equipment::EntityEquipment as _;
+        use crate::mods::weld_api::data;
+
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        let files = data::files(&mut reg, &[]);
+        data::entries::apply(&mut reg, &files);
+        reg.resolve_tags(true);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let echo = |n| reg.registry.enchantments.by_key(&Identifier::new_static("hello_wasm", n));
+        let found = echo("echo").expect("from the package's data file");
+        assert_eq!((found.max_level, found.effects.damage.len()), (2, 1));
+        assert!(echo("old_echo").is_some_and(|old| std::ptr::eq(old, found)), "its old name");
+        // without the file, the code has nothing to work for
+        let mut registry = Registry::new_vanilla();
+        let mut bare = Registrar::new(&mut registry);
+        load_packages(&mut bare, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        data::entries::apply(&mut bare, &[]);
+        assert!(bare.errors.iter().any(|e| e.contains("there's no enchantment \"hello_wasm:echo\"")), "{:?}", bare.errors);
+
+        // and code for one of vanilla's: a health point for each level of unbreaking
+        let events = std::mem::take(&mut reg.events);
+        let fixture = crate::test_support::fresh_test_world("wasm_enchantment");
+        crate::mods::weld_api::saved::test_world(&fixture.world);
+        crate::test_support::insert_ready_full_chunk(&fixture.world, steel_utils::ChunkPos::new(0, 0));
+        let player = crate::test_support::TestPlayerBuilder::new(Arc::clone(&fixture.world), "Enchanter", 4502).uuid(uuid::Uuid::from_u128(4502)).build();
+        fixture.world.players.insert(Arc::clone(&player));
+        player.set_health(10.0);
+        let broken = || events.block_broken(&player, &fixture.world, steel_utils::BlockPos::new(2, 64, 2), steel_registry::vanilla_blocks::STONE.default_state());
+        broken();
+        assert!((player.get_health() - 10.0).abs() < 1e-4);
+        let mut pick = ItemStack::new(&vanilla_items::DIAMOND_PICKAXE);
+        pick.upgrade_enchantment(Identifier::vanilla_static("unbreaking"), 3);
+        player.inventory.lock().set(EquipmentSlot::MainHand, pick);
+        broken();
+        assert!((player.get_health() - 13.0).abs() < 1e-4, "{}", player.get_health());
     }
 
     #[test]

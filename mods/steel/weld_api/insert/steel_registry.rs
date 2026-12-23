@@ -116,6 +116,15 @@ pub fn light_override(
     *table.get(usize::from(state.0.checked_sub(*first)?))?
 }
 
+/// Puts a mod's enchantment in the place of the one with its name (`register` would add a second one), before the
+/// freeze. Its number stays, so every tag and saved item is right.
+pub fn replace_enchantment(registry: &mut Registry, new: crate::enchantment::EnchantmentRef) {
+    let enchantments = &mut registry.enchantments;
+    if let Some(id) = enchantments.enchantments_by_key.get(&new.key).copied() {
+        enchantments.enchantments_by_id[id] = new;
+    }
+}
+
 // ---- Recipes from mods' data files (api.md 9a-2) ----
 
 /// Takes a recipe out before the freeze (a mod's file disables it): `RecipeRegistry` has no remove. Its two maps

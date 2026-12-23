@@ -116,6 +116,8 @@ interface hooks {
     /// An attribute's value now; none when the entity is gone or doesn't have it.
     entity-attribute: func(id: string, attribute: string) -> option<f64>;
     /// The level (from 1) and the ticks left (-1: for good) of an effect it has.
+    /// The level of an enchantment on what it wears and holds, in the slots it works in; 0 for none.
+    entity-enchantment: func(id: string, enchantment: string) -> u32;
     entity-effect: func(id: string, effect: string) -> option<tuple<u32, s32>>;
     change-entity: func(id: string, what: entity-change);
 
@@ -702,6 +704,9 @@ interface registrar {
     /// Changes one of vanilla's (0.1.19): its range, and what kinds of entities start with.
     change-attribute: func(name: string, range: option<tuple<f64, f64>>, on: list<tuple<string, f64>>);
 
+    /// Code was written for this enchantment (0.1.19): an error when there is none.
+    enchantment-code: func(name: string);
+
     enum effect-kind { beneficial, harmful, neutral }
 
     /// An effect (0.1.19). Its hooks are the mod's numbers, run through `call-effect`.
@@ -931,7 +936,7 @@ interface registrar {
     item-tag: func(tag: string, item: u32);
     migrate-property: func(block: u32, property: string, default: string);
     migrate-rename: func(old-name: string, block: u32);
-    /// The same for something else that has a name (0.1.19): `kind` is "attribute", "effect", "potion" or "sound", `name` its full name now.
+    /// The same for something else that has a name (0.1.19): `kind` is "attribute", "damage type", "effect", "enchantment", "potion" or "sound", `name` its full name now.
     migrate-entry: func(kind: string, old-name: string, name: string);
     /// The mod's creative tab (0.1.8): the item on it (one of the mod's names, or a full id) and its name.
     creative-tab-icon: func(item: string);

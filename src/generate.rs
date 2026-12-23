@@ -381,6 +381,16 @@ pub mod weld_mod {
         pub use super::super::weld_api::attributes::{AttributeBuilder, AttributeChange, Change, ModAttribute, WornIn};
     }
 
+    /// Enchantments' behaviour (`Registrar::enchantment_code`); the enchantments themselves are data files.
+    pub mod enchantments {
+        pub use super::super::weld_api::enchantment_code::EnchantmentCode;
+    }
+
+    /// Entries of data files that got another name (`Registrar::migrate_rename`).
+    pub mod migrate {
+        pub use super::super::weld_api::migrate::Entry;
+    }
+
     /// Effects and potions: their builders and handles, and what an effect's hooks get (`Registrar::effect`, `::potion`).
     pub mod effects {
         pub use super::super::weld_api::effects::{EffectBuilder, EffectContext, EffectKind, ModEffect, ModPotion, PotionBuilder};

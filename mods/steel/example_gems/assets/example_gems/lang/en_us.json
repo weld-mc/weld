@@ -1,0 +1,4 @@
+{
+  "death.attack.example_gems.polisher": "%1$s was polished to nothing",
+  "death.attack.example_gems.polisher.player": "%1$s was polished to nothing whilst trying to escape %2$s"
+}

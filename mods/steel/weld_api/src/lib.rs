@@ -61,6 +61,7 @@ pub mod data;
 pub mod effects;
 #[cfg(test)]
 mod effects_tests;
+pub mod enchantment_code;
 pub mod entities;
 pub mod events;
 pub mod events_ii;
@@ -111,6 +112,7 @@ pub use changes::{changed_defaults, wrap_changed_behavior};
 pub use loot_event::loot_generated;
 pub use menus::{forget_player, mark_with_client, menu_removed};
 pub use attributes::{attributes_loaded, effects_restored, for_entity, respawn_restored};
+pub use data::entries::packets;
 pub use effects::{effect_behaviors, effects_changed, effects_loaded, effects_tick, player_effects_restored, respawning};
 pub use keys::{tick_keys, weld_payload};
 pub use events::{block_break, block_broken, block_placed, player_joined_event, player_left_event, resend_kept_block_entities};
@@ -262,6 +264,8 @@ pub struct Registered {
     pub changed: std::collections::HashMap<usize, loot::Declared>,
     /// The loot tables read from data files (`Rule::File`), and the blocks whose table one overrides.
     pub loot_files: data::loot::FileTables,
+    /// Enchantments and damage types from data files (step9g.md).
+    pub data: data::entries::FromFiles,
     /// The light of each modded block state whose block set its own (`light`, `light_when`).
     pub light: Vec<(steel_utils::BlockStateId, steel_registry::blocks::BlockLightProperties)>,
     /// One creative tab per mod with items, in load order (`Registrar::creative_tab`).
@@ -404,6 +408,11 @@ pub struct Registrar<'a> {
     registry: &'a mut Registry,
     owner: &'static str,
     errors: Vec<String>,
+    /// Asked for while registering, done once the data files are read: old names of their entries, and the enchantments
+    /// code was written for.
+    renames: Vec<(&'static str, Of, String, String)>,
+    enchantments: Vec<(&'static str, String)>,
+    files_read: bool,
     out: Registered,
     infos: Vec<BlockInfo>,
     block_behaviors: Vec<(&'static str, BlockRef, MakeBlockBehavior)>,
@@ -454,6 +463,9 @@ impl<'a> Registrar<'a> {
             registry,
             owner: "",
             errors: Vec::new(),
+            renames: Vec::new(),
+            enchantments: Vec::new(),
+            files_read: false,
             out,
             infos: Vec::new(),
             block_behaviors: Vec::new(),
@@ -830,6 +842,10 @@ impl<'a> Registrar<'a> {
 
     /// The same for anything with a name in one of SteelMC's registries. `new` is a full name.
     pub(crate) fn rename_entry(&mut self, of: Of, old_name: &str, new: &str) {
+        if matches!(of, Of::Enchantment | Of::DamageType) && !self.files_read {
+            self.renames.push((self.owner, of, old_name.to_owned(), new.to_owned()));
+            return;
+        }
         // An empty handle: its registration failed, and said so.
         let Ok(new) = new.parse::<Identifier>() else { return };
         let Some(old) = self.own_key(old_name) else { return };
@@ -840,6 +856,29 @@ impl<'a> Registrar<'a> {
         } else {
             self.error(format_args!("migrate_rename: {} \"{old}\" is still registered, so it can't be an old name", of.word()));
         }
+    }
+
+    /// Code written for an enchantment: it must be there once the files are read.
+    pub(crate) fn needs_enchantment(&mut self, name: &str) {
+        self.enchantments.push((self.owner, name.to_owned()));
+    }
+
+    /// What waited for the data files' entries.
+    pub(crate) fn after_files(&mut self) {
+        let last = self.owner;
+        self.files_read = true;
+        for (owner, of, old, new) in std::mem::take(&mut self.renames) {
+            self.owner = owner;
+            let new = if new.contains(':') { new } else { format!("{owner}:{new}") };
+            self.rename_entry(of, &old, &new);
+        }
+        for (owner, name) in std::mem::take(&mut self.enchantments) {
+            self.owner = owner;
+            if name.parse::<Identifier>().ok().is_none_or(|id| self.registry.enchantments.by_key(&id).is_none()) {
+                self.error(format_args!("enchantment_code: there's no enchantment \"{name}\" (its full name, \"{owner}:..\"; the enchantment itself is a file, data/{owner}/enchantment/<name>.json)"));
+            }
+        }
+        self.owner = last;
     }
 
     pub(crate) fn rename_block(&mut self, old_name: &str, block: ModBlock) {
@@ -890,6 +929,13 @@ impl<'a> Registrar<'a> {
     /// of entity starts with: `reg.change_attribute("minecraft:max_health").on("minecraft:zombie", 40.0).register()`.
     pub fn change_attribute(&mut self, name: &str) -> attributes::AttributeChange<'_, 'a> {
         attributes::AttributeChange::new(self, name)
+    }
+
+    /// What an enchantment does in code, for a player who wears or holds it:
+    /// `reg.enchantment_code("example_gems:gem_finder").on_block_broken(|ev, level| ..)`. The enchantment itself is a file,
+    /// `data/<mod id>/enchantment/<name>.json` (step9g.md); vanilla's names work too.
+    pub fn enchantment_code(&mut self, name: &str) -> enchantment_code::EnchantmentCode<'_, 'a> {
+        enchantment_code::EnchantmentCode::new(self, name)
     }
 
     /// Starts an effect, `<mod id>:<name>`, as speed or poison is (step9g.md):
@@ -1671,6 +1717,8 @@ fn register_all(registry: &mut Registry) {
 /// and after it, which may add to them), and the late pass (`changes`).
 pub(crate) fn data_and_late_pass(reg: &mut Registrar<'_>, woven: &[&str]) {
     let files = data::files(reg, woven);
+    // Entries first: the tags name them.
+    data::entries::apply(reg, &files);
     data::read_tags(reg, &files);
     reg.resolve_tags(false);
     // Loot files before the late pass: an override is the base every `change_drops` builds on.
@@ -1783,7 +1831,7 @@ pub fn start_check(
     });
     if let (Ok(()), Some(r)) = (&outcome, registered()) {
         let assets = bundle::assets(r);
-        for why in sounds::warnings(r, &assets).into_iter().chain(particles::warnings(r, &assets)).chain(effects::warnings(r, &assets)) {
+        for why in sounds::warnings(r, &assets).into_iter().chain(particles::warnings(r, &assets)).chain(effects::warnings(r, &assets)).chain(data::entries::warnings(&r.data, &steel_registry::REGISTRY, &assets)) {
             log::warn!("[Weld API] {why}");
         }
     }

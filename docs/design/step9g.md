@@ -402,3 +402,20 @@ formats 12 to
   start, so changing the setting needs a restart for that part.
 - A discarded or unloaded entity gets no `.on_end`; nor does a mob that turns into another.
 - `bundle_format` takes a list of (format, needed) now, instead of thirteen yes-or-nos in a row.
+
+### As built: 9g-5, enchantments and damage types
+
+- As designed: files in vanilla's format, read into SteelMC's own entries, all of vanilla's compared in a test. A part, a
+  condition or an effect SteelMC doesn't run is refused by name.
+- **The code's hooks are the events a mod already has**, with "does this player have it, and at what level" asked first,
+  instead of a list per player that is worked out again when equipment changes. One less thing to keep right; the cost is
+  one look at the slots per `.every`, hit or broken block. So `.on_hit(|ev, level|)` gets the damage event itself, and
+  packages need no `call-enchantment`.
+  - `.on_hit` counts hits by hand (attack, mace, spear), not shots or what a mod deals, so it can `hurt` without
+    starting itself again.
+  - `.on_block_broken` runs after the block broke: a tool that broke with that very block isn't counted.
+  - Only players: a zombie with the enchantment gets what its file says, not the code.
+- `EntityView::enchantment(name)`: the highest level on what anyone wears or holds, in the slots it works in.
+- Code for an enchantment that doesn't exist stops the start, naming the file it looked for.
+- Renames of file entries wait until the files are read: `reg.migrate_rename("old", Entry::enchantment("new"))`.
+- Weld Client needs nothing new: enchantments and damage types go to every client at login.

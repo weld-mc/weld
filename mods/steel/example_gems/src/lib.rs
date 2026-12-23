@@ -313,6 +313,21 @@ pub fn register(reg: &mut Registrar) {
         UseVerdict::Handled
     });
 
+    // Step 9g-5's enchantment and damage type, both files. Gem Finder, from the enchanting table, on a pickaxe: one more
+    // ruby per ore for each level. It has no effects in its file, so all of it is here.
+    reg.enchantment_code("example_gems:gem_finder").on_block_broken(|ev, level| {
+        if ev.state().is("example_gems:ruby_ore") {
+            ev.world().drop_items(ev.pos(), [("example_gems:ruby", level as i32)]);
+        }
+    });
+    // Standing on a Ruby Polisher hurts, and who dies of it is told so (`lang/en_us.json`).
+    reg.on_player_tick(|ev| {
+        let at = ev.pos();
+        if ev.world().block_at(Pos { y: at.y - 1, ..at }).is("example_gems:ruby_polisher") {
+            ev.player().hurt("example_gems:polisher", 1.0);
+        }
+    });
+
     // Step 9c's saved data: each player's mined ruby ore, and everyone's, kept across restarts and told on
     // joining.
     let mined = reg.player_data::<u32>("rubies_mined");

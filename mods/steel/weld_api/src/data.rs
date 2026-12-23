@@ -6,11 +6,15 @@
 //! the mod and the file named, so one start lists them all.
 
 pub mod conditions;
+pub(crate) mod enchantments;
+pub mod entries;
 pub mod loot;
 pub mod recipes;
 pub mod tags;
 
 use std::borrow::Cow;
+
+use steel_registry::weld_names::Of;
 
 use super::Registrar;
 
@@ -34,6 +38,8 @@ pub(crate) enum Kind {
     Recipe { key: String },
     /// `data/<ns>/loot_table/<path>.json`: the loot table `<ns>:<path>`.
     LootTable { key: String },
+    /// `data/<ns>/<enchantment or damage_type>/<path>.json`: an entry of that registry.
+    Entry { of: Of, key: String },
     /// `data/<ns>/predicate/<path>.json`: the predicate `<ns>:<path>`, which loot tables may name.
     Predicate { key: String },
 }
@@ -119,7 +125,7 @@ pub(crate) fn classify(path: &str) -> Result<Kind, String> {
             }
             Ok(Kind::Tag { folder, tag: format!("{ns}:{name}") })
         }
-        "recipe" | "loot_table" | "predicate" => {
+        "recipe" | "loot_table" | "predicate" | "enchantment" | "damage_type" => {
             let what = kind.replace('_', " ");
             let Some(name) = inner.strip_suffix(".json") else { return Err(format!("a {what} file must be a .json file")) };
             if name.is_empty() || !name.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/')) {
@@ -129,6 +135,7 @@ pub(crate) fn classify(path: &str) -> Result<Kind, String> {
             Ok(match kind {
                 "recipe" => Kind::Recipe { key },
                 "loot_table" => Kind::LootTable { key },
+                _ if let Some(of) = entries::of_folder(kind) => Kind::Entry { of, key },
                 _ => Kind::Predicate { key },
             })
         }
@@ -184,6 +191,7 @@ mod tests {
         assert_eq!(classify("data/gems/tags/worldgen/biome/has_shrine.json"), tag("worldgen/biome", "gems:has_shrine"));
         assert_eq!(classify("data/gems/recipe/tools/ruby_pick.json"), Ok(Kind::Recipe { key: "gems:tools/ruby_pick".into() }));
         assert_eq!(classify("data/gems/loot_table/blocks/ore.json"), Ok(Kind::LootTable { key: "gems:blocks/ore".into() }));
+        assert_eq!(classify("data/gems/enchantment/a/b.json"), Ok(Kind::Entry { of: Of::Enchantment, key: "gems:a/b".into() }));
         assert_eq!(classify("data/gems/predicate/rare.json"), Ok(Kind::Predicate { key: "gems:rare".into() }));
         for (path, want) in [
             ("data/c/tags/game_event/x.json", "aren't supported"),

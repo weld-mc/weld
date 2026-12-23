@@ -26,14 +26,19 @@ effects and potions (15).
 - **Potions**: `reg.potion("ruby_sight").effect(sight, 3600, 1).register()` gives the bottle, the splash and lingering one
   and the arrow. `ctx.give(&potion.bottle(), 1)`: wherever a mod gives or drops an item, it can now be written as `/give`
   takes it, components and all.
+- **Enchantments and damage types** are data files in vanilla's format: `data/<mod>/enchantment/gem_finder.json` and
+  `data/<mod>/damage_type/polisher.json`; a file with vanilla's name replaces vanilla's. A part SteelMC doesn't do yet is
+  refused, and named. What no file can say goes in code: `reg.enchantment_code("example_gems:gem_finder")
+  .on_block_broken(|ev, level| ..)`, with `.on_hit` and `.every`. `entity.enchantment("minecraft:looting")` reads a level.
 - `entity.tell(..)` and `entity.show_above_hotbar(..)` talk to a player.
 - **Names on items**: a chunk with an item that names a missing mod's attribute, sound, enchantment and so on stays on
   disk, and taking the mod out removes just that name from the item. Before, SteelMC dropped the whole item.
-- `migrate_rename` takes attributes, effects, potions and sounds as well as blocks.
+- `migrate_rename` takes attributes, effects, potions, sounds, enchantments and damage types as well as blocks.
 - WebAssembly mods: WIT `weld:api@0.1.19`; `weld-mod` gains the same calls.
 - Example Gems: the polisher hums and sparkles, walking on ruby blocks chimes, a **Ruby Charm** (new) in the off hand gives
   luck and hearts, and `/gems luck` and `/gems hearts` show and set them; using a polished ruby gives **Ruby Sight** (new), which
-  also comes as a potion.
+  also comes as a potion. **Gem Finder** (new), from the enchanting table on a pickaxe, gives a ruby more per level, and
+  standing on a polisher hurts.
 
 ## Next (branch `holiday`): Phase 2 step 9f, blocks that hold items and work
 

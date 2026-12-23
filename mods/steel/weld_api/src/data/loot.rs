@@ -725,59 +725,59 @@ pub(crate) struct Reader<'r> {
 }
 
 /// One JSON object being read: its keys are checked off, and a key nobody read is an error.
-struct Obj<'j> {
-    map: &'j Map<String, Value>,
+pub(super) struct Obj<'j> {
+    pub map: &'j Map<String, Value>,
     at: String,
     seen: Vec<&'static str>,
 }
 
-fn obj<'j>(v: &'j Value, at: &str) -> Result<Obj<'j>, String> {
+pub(super) fn obj<'j>(v: &'j Value, at: &str) -> Result<Obj<'j>, String> {
     match v {
         Value::Object(map) => Ok(Obj { map, at: at.to_owned(), seen: Vec::new() }),
         _ => Err(format!("{at}: must be an object")),
     }
 }
 
-fn join(at: &str, key: &str) -> String {
+pub(super) fn join(at: &str, key: &str) -> String {
     if at.is_empty() { key.to_owned() } else { format!("{at}.{key}") }
 }
 
 impl<'j> Obj<'j> {
-    fn get(&mut self, key: &'static str) -> Option<&'j Value> {
+    pub fn get(&mut self, key: &'static str) -> Option<&'j Value> {
         self.seen.push(key);
         self.map.get(key)
     }
-    fn need(&mut self, key: &'static str) -> Result<&'j Value, String> {
+    pub fn need(&mut self, key: &'static str) -> Result<&'j Value, String> {
         let at = join(&self.at, key);
         self.get(key).ok_or_else(|| format!("{at}: missing"))
     }
-    fn at(&self, key: &str) -> String {
+    pub fn at(&self, key: &str) -> String {
         join(&self.at, key)
     }
-    fn text(&mut self, key: &'static str) -> Result<Option<&'j str>, String> {
+    pub fn text(&mut self, key: &'static str) -> Result<Option<&'j str>, String> {
         let at = self.at(key);
         self.get(key).map(|v| v.as_str().ok_or_else(|| format!("{at}: must be text"))).transpose()
     }
-    fn int(&mut self, key: &'static str, default: i32) -> Result<i32, String> {
+    pub fn int(&mut self, key: &'static str, default: i32) -> Result<i32, String> {
         let at = self.at(key);
         self.get(key).map_or(Ok(default), |v| v.as_i64().and_then(|n| i32::try_from(n).ok()).ok_or_else(|| format!("{at}: must be a whole number")))
     }
-    fn float(&mut self, key: &'static str) -> Result<f32, String> {
+    pub fn float(&mut self, key: &'static str) -> Result<f32, String> {
         let at = self.at(key);
         self.need(key)?.as_f64().map(|f| f as f32).ok_or_else(|| format!("{at}: must be a number"))
     }
-    fn boolean(&mut self, key: &'static str, default: bool) -> Result<bool, String> {
+    pub fn boolean(&mut self, key: &'static str, default: bool) -> Result<bool, String> {
         let at = self.at(key);
         self.get(key).map_or(Ok(default), |v| v.as_bool().ok_or_else(|| format!("{at}: must be true or false")))
     }
     /// Every key was read (vanilla's `deny_unknown_fields`), besides `type` and the load conditions.
-    fn done(&self) -> Result<(), String> {
+    pub fn done(&self) -> Result<(), String> {
         let extra = self.map.keys().find(|k| *k != "type" && !self.seen.contains(&k.as_str()) && !super::conditions::KEYS.contains(&k.as_str()));
         extra.map_or(Ok(()), |k| Err(format!("{}: unknown field", self.at(k))))
     }
 }
 
-fn kind_of<'j>(o: &mut Obj<'j>) -> Result<&'j str, String> {
+pub(super) fn kind_of<'j>(o: &mut Obj<'j>) -> Result<&'j str, String> {
     let at = o.at("type");
     let t = o.map.get("type").and_then(Value::as_str).ok_or_else(|| format!("{at}: missing"))?;
     Ok(t.strip_prefix("minecraft:").unwrap_or(t))
@@ -795,7 +795,7 @@ fn state_values(o: &mut Obj<'_>) -> Result<Vec<(String, String)>, String> {
     }
 }
 
-fn id(text: &str, at: &str) -> Result<Identifier, String> {
+pub(super) fn id(text: &str, at: &str) -> Result<Identifier, String> {
     text.parse().map_err(|e| format!("{at}: \"{text}\": {e}"))
 }
 
@@ -1368,7 +1368,7 @@ pub(crate) fn apply(reg: &mut super::super::Registrar<'_>, files: &[super::DataF
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use steel_registry::item_stack::ItemStack;
     use steel_registry::{REGISTRY, vanilla_items};
     use steel_utils::BlockStateId;
@@ -1379,7 +1379,7 @@ mod tests {
     use crate::bootstrap::init_globals;
 
     /// Vanilla's files of one folder from SteelMC's source: `(id, JSON)`, sorted.
-    fn vanilla(folder: &str) -> Vec<(Identifier, Value)> {
+    pub(crate) fn vanilla(folder: &str) -> Vec<(Identifier, Value)> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../steel-utils/build_assets/builtin_datapacks/minecraft").join(folder);
         let mut out = Vec::new();
         let mut dirs = vec![root.clone()];

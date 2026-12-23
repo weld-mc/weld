@@ -32,6 +32,12 @@ macro_rules! registries {
                 match self { $(Of::$name => REGISTRY.$field.by_key(key).is_some()),* }
             }
 
+            /// Whether `registry`, still being filled, has it.
+            #[must_use]
+            pub fn registered(self, registry: &Registry, key: &Identifier) -> bool {
+                match self { $(Of::$name => registry.$field.by_key(key).is_some()),* }
+            }
+
             /// Makes `old` a second name for `new`, before the freeze: every reader finds the entry under both, and
             /// saves use the new one. `false`: there is no `new`, or `old` is still an entry.
             pub fn second_name(self, registry: &mut Registry, old: &Identifier, new: &Identifier) -> bool {

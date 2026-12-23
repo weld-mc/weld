@@ -410,6 +410,13 @@ pub fn register(reg: &mut Registrar) {
             Ok(1)
         })))
         .register();
+    // Last, as the tests call the handlers above by their numbers. An enchantment (a data file) with its behaviour here, and its old name (step 9g-5).
+    reg.migrate_rename("old_echo", weld_mod::migrate::Entry::enchantment("echo"));
+    reg.enchantment_code("hello_wasm:echo")
+        .every(2, |ev, level| ev.tell_player(&format!("echo {level}")))
+        .on_hit(|ev, level| ev.entity().heal(level as f32))
+        .on_block_broken(|ev, level| ev.tell_player(&format!("echo broke {}", level)));
+    reg.enchantment_code("minecraft:unbreaking").on_block_broken(|ev, level| ev.player().heal(level as f32));
 }
 
 fn is_lit(state: &State) -> bool {

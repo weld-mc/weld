@@ -28,6 +28,8 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.13.jar` (branch `holiday` t
 | 21 | 9g-4 | Use a Polished Ruby near ruby ore and walk around; open the inventory | For 30 seconds a line above the hotbar with the distance to the nearest ore, sparkles, and Ruby Sight in the inventory with its picture (an eye with a ruby); `/gems luck` is 1 more |
 | 22 | 9g-4 | Use one, then drink milk; use one and let it run out; use one and rejoin | Each end says "Your ruby sight fades" once; after rejoining it just goes on |
 | 23 | 9g-4 | Take the four Ruby Sight items from the creative inventory (search "ruby sight") and drink, throw and shoot them | "Potion of Ruby Sight", "Splash ..", "Lingering ..", "Arrow of ..", ruby red; the tooltip shows the time and +1 Gem Luck; each gives the effect |
+| 24 | 9g-5 | Enchant a few pickaxes at an enchanting table, or `/enchant @s example_gems:gem_finder 3` with one in hand; mine ruby ore | "Gem Finder" with its level in the tooltip; one more ruby per level. It doesn't go on a sword, nor together with Silk Touch |
+| 25 | 9g-5 | In survival, stand on a Ruby Polisher until you die | It hurts through armour, about twice a second; the death message is "<you> was polished to nothing" |
 
 ## Decided by Claude meanwhile (easy to change)
 
@@ -41,4 +43,6 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.13.jar` (branch `holiday` t
   disconnect players without Weld Client).
 - When a mod goes, an item that used its sound in `consumable`, `equippable` and the like goes back to vanilla's sound for
   that; the rest of the item's setting stays.
+- An enchantment's code runs from the events a mod already has, for players only, and hits by hand only (step9g.md, "As
+  built: 9g-5").
 - A block's own `move_items` doesn't wake it, so `sleep_for(20)` really is "once a second".

@@ -967,6 +967,28 @@ file = "steel-core/src/server/mod.rs"
 visibility = "crate"
 target = "Server::player_permission_states"
 
+# ---- Enchantments from data files (src/data/entries.rs, step9g.md) ----
+
+[[widen]]
+file = "steel-registry/src/enchantment/mod.rs"
+visibility = "crate"
+target = "EnchantmentRegistry::enchantments_by_id"
+# Clients get a mod's enchantment as its file has it.
+[[inject]]
+file = "steel-core/src/server/registry_cache.rs"
+target = "RegistryCache::build_registry_packets"
+at = "tail"
+hook = "packets"
+# What SteelMC does of an enchantment's effects.
+[[widen]]
+file = "steel-core/src/enchantment_helper.rs"
+visibility = "crate"
+target = "entity_effect_is_supported"
+[[widen]]
+file = "steel-core/src/enchantment_helper.rs"
+visibility = "crate"
+target = "post_piercing_entity_effect_is_supported"
+
 # ---- Effects and potions (src/effects.rs, step9g.md) ----
 
 # What the mods were told about an entity's effects.

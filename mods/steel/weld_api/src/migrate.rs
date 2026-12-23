@@ -53,6 +53,29 @@ impl Renamed for super::attributes::ModAttribute {
     }
 }
 
+/// An entry of the mod's data files, for `migrate_rename`: `reg.migrate_rename("ruby_finder", Entry::enchantment("gem_finder"))`.
+#[derive(Debug, Clone, Copy)]
+pub struct Entry<'n>(Of, &'n str);
+
+impl<'n> Entry<'n> {
+    /// `data/<mod id>/enchantment/<name>.json`.
+    #[must_use]
+    pub const fn enchantment(name: &'n str) -> Self {
+        Self(Of::Enchantment, name)
+    }
+    /// `data/<mod id>/damage_type/<name>.json`.
+    #[must_use]
+    pub const fn damage_type(name: &'n str) -> Self {
+        Self(Of::DamageType, name)
+    }
+}
+
+impl Renamed for Entry<'_> {
+    fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str) {
+        reg.rename_entry(self.0, old_name, self.1);
+    }
+}
+
 impl Renamed for super::effects::ModEffect {
     fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str) {
         reg.rename_entry(Of::Effect, old_name, self.name());

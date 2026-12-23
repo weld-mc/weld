@@ -536,6 +536,12 @@ pub mod events_ii {
         pub fn attribute(&self, attribute: impl AsRef<str>) -> Option<f64> {
             host::entity_attribute(&self.0.uuid, attribute.as_ref())
         }
+        /// The level of an enchantment on what it wears or holds, in the slots the enchantment is for: `"minecraft:looting"`;
+        /// the highest when several have it, 0 for none.
+        #[must_use]
+        pub fn enchantment(&self, name: &str) -> u32 {
+            host::entity_enchantment(&self.0.uuid, name)
+        }
         /// An effect it has now, `"minecraft:speed"`.
         #[must_use]
         pub fn effect(&self, effect: impl AsRef<str>) -> Option<EffectLeft> {
@@ -2497,6 +2503,57 @@ pub mod attributes {
     }
 }
 
+/// Enchantments' behaviour (`Registrar::enchantment_code`, step9g.md); the enchantments themselves are data files.
+pub mod enchantments {
+    use super::events::BrokenEvent;
+    use super::events_ii::{DamagedEvent, PlayerTickEvent};
+    use super::{Registrar, host};
+
+    /// The same file as woven mods'.
+    #[path = "../../../../mods/steel/weld_api/src/enchantment.rs"]
+    mod words;
+
+    /// An enchantment's behaviour. Each call counts by itself: nothing to finish with.
+    pub struct EnchantmentCode<'r> {
+        reg: &'r mut Registrar,
+        name: String,
+    }
+
+    impl<'r> EnchantmentCode<'r> {
+        pub(crate) fn new(reg: &'r mut Registrar, name: &str) -> Self {
+            host::enchantment_code(name);
+            Self { reg, name: name.to_owned() }
+        }
+        words::code_words!();
+    }
+}
+
+/// Entries of data files that got another name (`Registrar::migrate_rename`).
+pub mod migrate {
+    /// An entry of the mod's data files: `reg.migrate_rename("ruby_finder", Entry::enchantment("gem_finder"))`.
+    #[derive(Debug, Clone, Copy)]
+    pub struct Entry<'n>(&'static str, &'n str);
+
+    impl<'n> Entry<'n> {
+        /// `data/<mod id>/enchantment/<name>.json`.
+        #[must_use]
+        pub const fn enchantment(name: &'n str) -> Self {
+            Self("enchantment", name)
+        }
+        /// `data/<mod id>/damage_type/<name>.json`.
+        #[must_use]
+        pub const fn damage_type(name: &'n str) -> Self {
+            Self("damage type", name)
+        }
+    }
+
+    impl super::Renamed for Entry<'_> {
+        fn rename(self, old_name: &str) {
+            super::host::migrate_entry(self.0, old_name, self.1);
+        }
+    }
+}
+
 /// Effects and potions (step9g.md): `let sight = reg.effect("ruby_sight").beneficial().every(20, |ctx| ..).register();`, then
 /// `ctx.player().give_effect(sight, 600, 1)`; `reg.potion("ruby_sight").effect(sight, 3600, 1).register()` bottles it.
 pub mod effects {
@@ -3911,6 +3968,13 @@ impl Registrar {
     /// of entity starts with: `reg.change_attribute("minecraft:max_health").on("minecraft:zombie", 40.0).register()`.
     pub fn change_attribute(&mut self, name: &str) -> attributes::AttributeChange {
         attributes::AttributeChange { name: name.to_owned(), spec: attributes::AttributeSpec::default() }
+    }
+
+    /// What an enchantment does in code, for a player who wears or holds it:
+    /// `reg.enchantment_code("example_gems:gem_finder").on_block_broken(|ev, level| ..)`. The enchantment itself is a file,
+    /// `data/<mod id>/enchantment/<name>.json` (step9g.md); vanilla's names work too.
+    pub fn enchantment_code(&mut self, name: &str) -> enchantments::EnchantmentCode<'_> {
+        enchantments::EnchantmentCode::new(self, name)
     }
 
     /// Starts an effect, `<mod id>:<name>`, as speed or poison is (step9g.md):
