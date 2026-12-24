@@ -210,6 +210,10 @@ impl Keeps {
         self.numbers.push(KeptNumber { name: name.to_owned(), max });
         self.last_slots = 0;
     }
+    pub(crate) fn shows_items(&self) -> bool {
+        !self.shows.is_empty()
+    }
+
     pub(crate) fn shows(&mut self, slot: &str, x: f32, y: f32, z: f32) {
         self.shows.push((slot.to_owned(), Shown { slot: 0, at: [x, y, z], size: 0.5, flat: false, spins: false }));
         self.last_slots = 0;

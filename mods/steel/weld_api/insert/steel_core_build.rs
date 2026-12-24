@@ -13,6 +13,8 @@
 //! - it's in a table keyed by vanilla blocks (`build/weathering.json`: copied copper doesn't weather);
 //! - SteelMC's code names it (`vanilla_blocks::SCAFFOLDING` in the scaffolding class: a copy doesn't support
 //!   itself). Tests, worldgen (which only places blocks) and the generated code are left out.
+//!
+//! And `weld_kind(name)`: vanilla's class of a block and of its item, from SteelMC's list of them (`build/classes.json`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -73,6 +75,27 @@ pub fn add_vanilla_behavior(code: &mut String) {
          \n/// Added by Weld (weld_api): why a copy of `source` with `vanilla_behavior()` acts only partly as it.\n\
          pub fn weld_partly_vanilla(source: steel_registry::blocks::BlockRef) -> Option<&'static str> {{\n{partly}None\n}}\n"
     ));
+    code.push_str(&kinds());
+}
+
+/// `weld_kind`, from `build/classes.json`.
+fn kinds() -> String {
+    let text = std::fs::read_to_string("build/classes.json").expect("Weld (weld_api): SteelMC's build/classes.json can't be read");
+    let classes: serde_json::Value = serde_json::from_str(&text).expect("Weld (weld_api): SteelMC's build/classes.json isn't JSON");
+    let text = |entry: &serde_json::Value, key: &str| entry[key].as_str().unwrap_or("").to_owned();
+    let list = |name: &str| classes[name].as_array().cloned().unwrap_or_else(|| panic!("Weld (weld_api): build/classes.json has no {name}"));
+    let items: BTreeMap<String, String> = list("items").iter().map(|i| (text(i, "block"), text(i, "class"))).collect();
+    let mut arms: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for block in list("blocks") {
+        let name = text(&block, "name");
+        let item = items.get(&name).cloned().unwrap_or_default();
+        arms.entry((text(&block, "class"), item)).or_default().push(format!("\"{name}\""));
+    }
+    let arms: String = arms.iter().map(|((block, item), names)| format!("{} => (\"{block}\", \"{item}\"),\n", names.join(" | "))).collect();
+    format!(
+        "\n/// Added by Weld (weld_api): vanilla's class of a vanilla block and of its item, empty where there's none.\n\
+         pub fn weld_kind(name: &str) -> (&'static str, &'static str) {{\nmatch name {{\n{arms}_ => (\"\", \"\"),\n}}\n}}\n"
+    )
 }
 
 /// The tables and code that name vanilla blocks (see the module's docs). Runs in the build script, whose

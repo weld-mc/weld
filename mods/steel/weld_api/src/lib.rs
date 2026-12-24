@@ -48,6 +48,7 @@ use steel_registry::{Registry, RegistryEntry, RegistryExt, TaggedRegistryExt};
 use steel_utils::Identifier;
 use text_components::TextComponent;
 
+mod block_kinds;
 pub mod bundle;
 pub mod client_check;
 pub mod commands;
@@ -431,6 +432,7 @@ impl Registered {
             (16, items(|e| e.components.iter().any(|c| ["provides_trim_material", "jukebox_playable", "provides_banner_patterns"].contains(&&*c.path)))),
             (17, !self.mobs.is_empty()),
             (18, !self.slots.defs.is_empty()),
+            (19, self.client.iter().any(|e| e.kind == Kind::Block && !block_kinds::plain(&e.copy_of))),
         ])
     }
 
@@ -868,7 +870,7 @@ impl<'a> Registrar<'a> {
     pub fn block_item(&mut self, block: ModBlock) -> ModItem {
         let Some(i) = block.0 else { return ModItem(None) };
         let info = &self.infos[i];
-        let (block, name) = (info.block, info.name.clone());
+        let (block, name, vanilla, copy_of) = (info.block, info.name.clone(), info.vanilla, info.copy_of);
         let source = self.registry.items.by_block(info.copy_of);
         let shown = self.registry.items.by_block(info.looks_like);
         if self.registry.items.by_key(&block.key).is_some() {
@@ -880,9 +882,15 @@ impl<'a> Registrar<'a> {
         let item: ItemRef = Box::leak(Box::new(item));
         self.registry.items.register(item);
         self.registry.items.register_block_item(block, item);
-        self.item_behaviors.push((self.owner, item, Box::new(|item: ItemRef| -> Box<dyn ItemBehavior> {
-            Box::new(BlockItem::new(item.block.expect("a block item has its block")))
+        self.item_behaviors.push((self.owner, item, Box::new(move |item: ItemRef| -> Box<dyn ItemBehavior> {
+            let block = item.block.expect("a block item has its block");
+            if vanilla { block_kinds::item(copy_of, block) } else { Box::new(BlockItem::new(block)) }
         })));
+        if vanilla {
+            for tag in block_kinds::tags(self.registry, copy_of).into_iter().filter(|t| block_kinds::for_items(self.registry, t)) {
+                self.tags.add("item", format!("minecraft:{tag}"), data::tags::Source::call(self.owner, &item.key));
+            }
+        }
         self.out.items.push(item);
         self.out.look_alikes.push(LookAlike { kind: Kind::Item, modded: item.key.clone(), vanilla: shown.key.clone() });
         self.out.client.push(ClientEntry {
@@ -1544,10 +1552,8 @@ impl BlockBuilder<'_, '_> {
             reg.error(format_args!("block \"{key}\" is registered twice"));
             return ModBlock(None);
         }
-        if self.vanilla && reg.registry.block_entity_types.has_block_entity(source) {
-            reg.error(format_args!(
-                "block \"{key}\": vanilla_behavior() of \"{copy_key}\" needs a block entity, which modded blocks can't have yet"
-            ));
+        if let Some(why) = block_kinds::problem(reg.registry, source) {
+            reg.error(format_args!("block \"{key}\" can't copy \"{copy_key}\": {why}"));
             return ModBlock(None);
         }
         if self.vanilla
@@ -1560,6 +1566,13 @@ impl BlockBuilder<'_, '_> {
         }
         if let Some(Err(why)) = self.light.as_ref().map(|l| l.check(source)) {
             reg.error(format_args!("block \"{key}\": {why}"));
+            return ModBlock(None);
+        }
+        if !self.vanilla && !block_kinds::tags(reg.registry, source).is_empty() && !source.properties.is_empty() {
+            log::warn!("[Weld API] block \"{key}\" copies \"{copy_key}\" without `vanilla_behavior()`: it has its shape, but does nothing it does");
+        }
+        if self.keeps.shows_items() && !block_kinds::can_show(&source.key) {
+            reg.error(format_args!("block \"{key}\" can't show items: a copy of \"{copy_key}\" can't, one of a plain block, an ore or a lamp can"));
             return ModBlock(None);
         }
         let keeps = match self.keeps.plan(reg, &key, self.hooks.block_tick.is_some()) {
@@ -1627,6 +1640,11 @@ impl BlockBuilder<'_, '_> {
                 if reg.registry.blocks.tag_keys().any(|k| *k == id) {
                     reg.tags.add("block", id.to_string(), data::tags::Source::call(reg.owner, &block.key));
                 }
+            }
+        }
+        if self.vanilla {
+            for tag in block_kinds::tags(reg.registry, source) {
+                reg.tags.add("block", format!("minecraft:{tag}"), data::tags::Source::call(reg.owner, &block.key));
             }
         }
         reg.out.blocks.push(block);
@@ -2416,7 +2434,7 @@ mod tests {
         let _ = reg.block("door").copy_of("minecraft:oak_door").drops(Loot::like("t:not_vanilla")).register();
         super::loot::check_declared(&mut reg);
         let expected = [
-            "vanilla_behavior() of \"minecraft:chest\" needs a block entity",
+            "\"t:chest\" can't copy \"minecraft:chest\": it needs a block entity",
             "\"t:lamp\" has both vanilla_behavior() and block_behavior",
             "\"t:gem_ore\" drops \"t:no_gem\", which is not an item",
             "\"t:gem_ore\" drops itself but has no item",

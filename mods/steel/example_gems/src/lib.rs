@@ -546,6 +546,20 @@ pub fn register(reg: &mut Registrar) {
         .spawn_egg()
         .spawn(Spawn::in_biomes("#minecraft:is_forest").in_new_chunks(4.0).group(2..=4))
         .register();
+
+    // Step 9l-1: blocks of vanilla's kinds. A door is a copy of a door: it opens by hand and by redstone, mobs know it, its item places
+    // both halves and it drops once. A flower is a copy of a flower: it stands on grass, and bees like it.
+    let door = reg
+        .block("ruby_door")
+        .copy_of("minecraft:oak_door")
+        .sounds(BlockSounds::of("minecraft:amethyst_block"))
+        .mined_with(Tool::Pickaxe, Tier::Wood)
+        .drops(Loot::like("minecraft:oak_door"))
+        .vanilla_behavior()
+        .register();
+    reg.block_item(door);
+    let bloom = reg.block("ruby_bloom").copy_of("minecraft:poppy").drops(Loot::itself()).vanilla_behavior().register();
+    reg.block_item(bloom);
 }
 
 /// The six positions around `p`.

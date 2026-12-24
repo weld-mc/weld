@@ -75,6 +75,8 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.15.jar` (branch `holiday` t
 | 68 | 9k-5 | Options, Controls, Inventory: give "Extra slots" a key and press it in the game; restart Minecraft | The same screen opens; the key is still set after the restart |
 | 69 | 9k-4 | With full hearts and two rings on: leave and join; go to the End and back; die, with and without `keepInventory` | Hearts are as they were (no less, and not filled up); at death the rings drop with the rest, or stay on with `keepInventory` |
 | 70 | 9k-4 | `/give` yourself a ring with Curse of Binding, put it on, try to take it off | It stays, except in Creative |
+| 71 | 9l-1 | Make a ruby door from six rubies and put it down; open it, press a button beside it, break the top half | It opens and shuts by hand and by redstone, with amethyst sounds, and drops one door |
+| 72 | 9l-1 | Put a ruby bloom on grass, then try it on stone | It stands on grass, not on stone; breaking the grass drops it |
 
 ## Decided by Claude meanwhile (easy to change)
 

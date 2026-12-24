@@ -3,6 +3,18 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## Next (branch `holiday`): Phase 2 step 9l, what the top 100 mods still needed
+
+Design: `docs/design/step9l.md`.
+- **Blocks of any of vanilla's kinds**: `reg.block("ruby_door").copy_of("minecraft:oak_door").vanilla_behavior()` is a door for players with Weld Client
+  too; so are stairs, slabs, walls, fences, buttons, leaves and flowers. Until now their game refused all but plain blocks, ores and lamps. A door's or a
+  tall flower's item places both halves.
+- Such a block is in the tags that say its kind (`fences`, `mob_interactable_doors`, `stairs`), so vanilla treats it as one; not in those that say what
+  it's made of (`oak_logs`, `c:ores`).
+- What can't be copied is refused at the start: blocks with a block entity, pots, candle cakes, stems, amethyst buds and infested blocks.
+- **Weld Client** bundle format 19 is needed where a mod has such a block.
+- Example Gems: a **ruby door** and a **ruby bloom**.
+
 ## Next (branch `holiday`): Phase 2 step 9k, values on things and extra slots
 
 Design: `docs/design/step9k.md`.
