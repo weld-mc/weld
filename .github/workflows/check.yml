@@ -92,6 +92,15 @@ jobs:
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo build --release
       - run: ./target/release/weld steel fetch
+      # A server with only packages has Weld API and no other woven mod: it mustn't lean on what another one opens up.
+      - name: Weld API without other mods compiles
+        run: |
+          mkdir -p alone/mods/steel
+          cp -r mods/steel/weld_api alone/mods/steel/
+          sed "s#^upstream = \"steel-upstream\"#upstream = \"$PWD/steel-upstream\"#" weld.toml > alone/weld.toml
+          cd alone
+          ../target/release/weld steel cargo check -p steel
+          rm -rf steel-work
       - name: weld steel check ${{ steps.mode.outputs.flags }}
         run: ./target/release/weld steel check ${{ steps.mode.outputs.flags }}
 

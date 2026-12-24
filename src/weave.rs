@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-use crate::config::{At, Mod, Server};
+use crate::config::{At, Mod, Server, Widen, WidenTo};
 use crate::edit::{self, Edit, LineIndex};
 use crate::inject::{self, Hook};
 use crate::types::{self, NewField};
@@ -205,13 +205,6 @@ pub fn weave(upstream: &Path, server: &Server, mods: &[Mod]) -> Result<Woven> {
                 .with_context(|| format!("mod `{}`: `{}` on `{}` in {file}", m.id(), inj.at.name(), inj.target))?;
             edits.entry(file).or_default().extend(new);
         }
-        for w in &m.manifest.widen {
-            let file = norm(&w.file);
-            let (text, ast) = sources.get(&file)?;
-            let owner = format!("mod `{}` (widen `{}`)", m.id(), w.target);
-            let new = types::widen_edits(text, ast, &w.target, w.visibility, rank, &owner).with_context(|| format!("{owner} in {file}"))?;
-            edits.entry(file).or_default().extend(new);
-        }
         for (j, d) in m.manifest.delegate.iter().enumerate() {
             let file = norm(&d.file);
             if !server.in_core(&file) {
@@ -232,6 +225,13 @@ pub fn weave(upstream: &Path, server: &Server, mods: &[Mod]) -> Result<Woven> {
                 .with_context(|| format!("{owner} in {file}"))?;
             edits.entry(file).or_default().extend(new);
         }
+    }
+
+    for ((file, target), (visibility, id)) in widest(mods.iter().flat_map(|m| m.manifest.widen.iter().map(|w| (m.id(), w)))) {
+        let (text, ast) = sources.get(&file)?;
+        let owner = format!("mod `{id}` (widen `{target}`)");
+        let new = types::widen_edits(text, ast, &target, visibility, 0, &owner).with_context(|| format!("{owner} in {file}"))?;
+        edits.entry(file).or_default().extend(new);
     }
 
     // New fields, per struct: the definition, then every literal and pattern of it anywhere.
@@ -404,9 +404,34 @@ fn rust_files(root: &Path) -> Result<Vec<(String, String)>> {
     Ok(out)
 }
 
+/// What gets opened, by file and target: once, as far as the mod that needs it furthest asks for (that mod's id is
+/// kept, for errors).
+fn widest<'a>(asked: impl Iterator<Item = (&'a str, &'a Widen)>) -> BTreeMap<(String, String), (WidenTo, &'a str)> {
+    let mut out = BTreeMap::new();
+    for (id, w) in asked {
+        let to = out.entry((norm(&w.file), w.target.clone())).or_insert((w.visibility, id));
+        if w.visibility == WidenTo::Pub && to.0 != WidenTo::Pub {
+            *to = (WidenTo::Pub, id);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_mods_open_the_same_item_once_as_far_as_either_needs() {
+        let ask = |file: &str, target: &str, visibility| Widen { file: file.into(), target: target.into(), visibility };
+        let near = ask("a.rs", "Food::add", WidenTo::Crate);
+        let far = ask("a.rs", "Food::add", WidenTo::Pub);
+        let other = ask("b.rs", "Food::add", WidenTo::Crate);
+        for asked in [[("api", &near), ("extras", &far), ("api", &other)], [("extras", &far), ("api", &other), ("api", &near)]] {
+            let open: Vec<_> = widest(asked.into_iter()).into_iter().map(|((file, _), (to, id))| (file, to, id)).collect();
+            assert_eq!(open, [("a.rs".to_owned(), WidenTo::Pub, "extras"), ("b.rs".to_owned(), WidenTo::Crate, "api")]);
+        }
+    }
 
     #[test]
     fn hook_paths() {

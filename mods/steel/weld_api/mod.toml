@@ -393,6 +393,12 @@ target = "LOOT_TABLES"
 at = "tail"
 hook = "more_tables"
 
+# `player.feed(..)`.
+[[widen]]
+file = "steel-core/src/player/food_data.rs"
+target = "FoodData::add"
+visibility = "crate"
+
 [[widen]]
 file = "steel-core/src/loot/mod.rs"
 visibility = "crate"

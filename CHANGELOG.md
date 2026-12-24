@@ -14,6 +14,8 @@ Design and measurements: `docs/design/step10.md`.
 - **A long wait is told**: a hook that waited longer than `tick_budget_ms` because its mod was busy elsewhere is in the log, at most once a minute.
 - Fixed: reading what a creature holds, or its enchantments, inside a hook could stop the server for good if another thread was changing that creature's
   equipment while waiting for the same mod. Such a read now gives up after 20 ms, and the item is unknown.
+- Fixed: a server with Weld API and no other woven mod didn't compile (since step 9l, never released). GitHub's check builds one now.
+- Fixed: two woven mods that open the same private item (`[[widen]]`) broke the build. It's opened once, as far as either needs.
 - `weld steel check` gives SteelMC's tests that are known to fail by chance another try, by name.
 
 ## Next (branch `holiday`): Phase 2 step 9m, bags, worn things seen, signs, vanilla blocks that keep
