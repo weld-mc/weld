@@ -155,3 +155,9 @@ The same measurements after 10-1 to 10-4:
 
 Still over: a working block (1,000 of them cost 0.9 ms a tick; it's the locks and copies that keep its items whole, and SteelMC's own 0.7 µs more for a new signal) and a woven mod's
 happening (the clock and the look at the world). Both stay (*Claude's*).
+
+**10-5, against plain SteelMC** (`docs/performance.md`): Weld without mods 0.97 to 1.01 times plain SteelMC in every running measurement, 0.12 s more at the start. The example package's
+9 % with 20 players comes from the land it adds (random ticks), not from calls. `bench/costs.py` agrees with itself within 11 %; it fails at 50 %.
+
+Building Weld without the other example mods for this found that it didn't compile (it leaned on a function another mod opened), and that two mods opening the same item broke the build.
+Both are fixed, and GitHub's check compiles Weld API alone.

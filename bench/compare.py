@@ -184,6 +184,8 @@ async def work(server, packets):
         raise RuntimeError(f"didn't get their land: {short}")
     await asyncio.sleep(10)
     result["a tick, 20 players apart, ms"] = await tick_cost(server, everybody, 500)
+    await clear(server)
+    result["the same without the land's animals, ms"] = await tick_cost(server, everybody, 500)
     for p in everybody:
         await p.leave()
     return result
