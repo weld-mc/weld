@@ -135,6 +135,15 @@ On `world()`: `time()`, `is_day()`, `is_raining()`, `is_thundering()`, `light(po
 On an entity: `exact_pos()`, `velocity()`, `push(x, y, z)`, `yaw()`, `pitch()`, `looks_at(range)` (a block with its face, or an entity), `is_sneaking()`, `is_sprinting()`, `is_on_ground()`, `set_on_fire(ticks)`, `custom_name()`, `set_custom_name(..)`, `remove()`, `stays()`, `set_stays(bool)` (whether it goes when nobody's near).
 On a player: `game_mode()`, `set_game_mode(..)`, `food()`, `feed(food, saturation)`, `xp_level()`, `give_xp(n)`, `count_items("..")`, `take_items("..", n)` (a name or `#tag`). Fractions come as `Vec3`.
 
+**Built in 9l-5** *(Claude's)*: `asking.rs`, `searches.rs`, `carried.rs`; what changes the world is queued, as all of a hook's changes.
+- An explosion ends in `.explode()`. One by a creature breaks nothing where `mobGriefing` is off. `set_time` only goes forward, to the next such time, so `day()` never goes back; a thunderstorm isn't day, as for vanilla. Players in spectator mode aren't listed.
+- Searches go as far as `/locate` does, without a radius of the mod's, and take the player's view rather than an id. `ev.found_at()` and `ev.found()`, as `ev.pos()` is the player's place, as in every event of a player.
+- **`give_loot` instead of `roll_loot`**: no mod's hook runs inside another's, so loot rolled in a hook would miss what other mods add in `on_loot`. It's rolled after the hook, and goes to the player. A chest screen with loot for each player can come with 9l-10 if a mod needs it.
+- Reading a chest's loot table waits at most 20 ms for its lock, on a thread of its own; then it's `None`.
+- Carried: a block with its block entity, stored components and what mods keep for it (`block_data`); a creature with its id. It's in the player's saved data as NBT, at most 1 MB. Not: what can't be broken, liquids, doors, beds, a piston that's out, players. A double chest's half becomes a single one. With `keepInventory` it stays with who dies.
+- A server that crashes between saving the player and the land can have a thing twice or not at all, as with items in vanilla.
+- Weld Client doesn't show what someone carries; a mod can with its client part.
+
 ## 6. V: more events
 
 | Call | When | Returns |

@@ -388,6 +388,12 @@ pub mod weld_mod {
         pub use super::super::weld_api::structures::BuildingBuilder;
     }
 
+    /// Asking the world and entities (`World::entities_near`, `EntityView::looks_at`): places with fractions, game modes, explosions.
+    pub mod asking {
+        pub use super::super::weld_api::asking::{Explosion, GameMode, LookedAt, Nearby, Vec3};
+        pub use super::super::weld_api::carried::ModCarried;
+        pub use super::super::weld_api::searches::{FoundEvent, ModSearch};
+    }
     /// Sets of blocks and kinds of wood (`Registrar::block_set`, `::wood`): their builders, handle and pieces.
     pub mod block_set {
         pub use super::super::weld_api::block_set::{ModBlockSet, Piece, SetBuilder, WoodBuilder};
@@ -495,10 +501,11 @@ pub mod weld_mod {
         pub use super::worn::{Worn, WornBuilder, WornContext};
         pub use super::mobs::{MobKind, MobSounds, ModMob, Spawn};
         pub use super::dimensions::{Land, ModDimension, Portal};
+        pub use super::asking::{FoundEvent, GameMode, LookedAt, ModCarried, ModSearch, Vec3};
         pub use super::block_set::{ModBlockSet, Piece};
         pub use super::features::Step;
         pub use super::events_ii::{EntityView, UseVerdict};
-        pub use super::hooks::{Drops, Hand, Held, Pos, State, Used};
+        pub use super::hooks::{Drops, Face, Hand, Held, Pos, State, Used};
         pub use super::loot::{Loot, Tier, Tool};
         pub use super::hud::{Anchor, ModHud};
         pub use super::particles::{ModParticle, Particle};

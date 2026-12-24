@@ -189,7 +189,7 @@ impl Held {
     /// Whether the item is in this item tag.
     #[must_use]
     pub fn in_tag(&self, tag: &str) -> bool {
-        tag.parse::<Identifier>().is_ok_and(|tag| REGISTRY.items.is_in_tag(self.stack.item, &tag))
+        super::asking::tag(tag).is_some_and(|tag| REGISTRY.items.is_in_tag(self.stack.item, &tag))
     }
 }
 
@@ -200,6 +200,13 @@ pub struct State {
 }
 
 impl State {
+    /// Whether the block is in this tag, `"minecraft:logs"` (a `#` in front is fine).
+    #[must_use]
+    pub fn in_tag(&self, tag: &str) -> bool {
+        use steel_registry::blocks::block_state_ext::BlockStateExt as _;
+        super::asking::tag(tag).is_some_and(|tag| REGISTRY.blocks.is_in_tag(self.state.get_block(), &tag))
+    }
+
     /// The block's key, as "example_gems:ruby_lamp".
     #[must_use]
     pub fn block(&self) -> String {

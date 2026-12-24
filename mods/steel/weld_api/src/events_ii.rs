@@ -774,6 +774,7 @@ pub fn entity_died<E: LivingEntity + ?Sized>(entity: &E, source: &&DamageSource,
 pub fn server_tick<N, J>(server: &Arc<Server>, _next: &mut N, _saves: &mut J) -> Option<()> {
     TICKS.fetch_add(1, Ordering::Relaxed);
     super::settings_live::tick(server);
+    super::searches::tick();
     let events = events()?;
     if !events.server_tick.is_empty() {
         events.server_event(&events.server_tick, "on_server_tick", server, 0);

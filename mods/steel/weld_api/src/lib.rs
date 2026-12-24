@@ -49,6 +49,10 @@ use steel_utils::Identifier;
 use text_components::TextComponent;
 
 mod block_kinds;
+pub mod asking;
+mod asking_model;
+pub mod carried;
+pub mod searches;
 pub mod block_set;
 mod set_model;
 mod woodwork;
@@ -375,6 +379,10 @@ pub struct Registered {
     pub keys: Vec<std::sync::Arc<keys::KeyDef>>,
     /// The handlers of messages from mods' client parts (8f-4), in registration order.
     pub messages: Vec<std::sync::Arc<messages::MessageDef>>,
+    /// The handlers of what mods search for, in registration order (`Registrar::on_found`).
+    pub found: Vec<std::sync::Arc<searches::FoundDef>>,
+    /// The full saved-data keys of what players can carry (`Registrar::carried`).
+    pub carried: Vec<&'static str>,
     /// The mods' client parts (8f), in load order, checked (`client_check`).
     pub code: Vec<ClientCode>,
 }
@@ -1254,6 +1262,19 @@ impl<'a> Registrar<'a> {
     /// `channel`, in the sending player's tick. Answer with `ctx.send_to_client(..)`.
     pub fn on_client_message(&mut self, channel: &str, hook: impl Fn(&messages::MessageContext<'_>, &[u8]) + Send + Sync + 'static) {
         messages::register(self, channel, hooks::Hook::Native(std::sync::Arc::new(hook)));
+    }
+
+    /// Runs `hook` with what the mod's searches find, a moment after `ctx.world().find_biome(&search, "minecraft:desert", pos, &player)` or
+    /// `find_structure`. One can serve many searches: `ev.what()` says which.
+    pub fn on_found(&mut self, hook: impl Fn(&searches::FoundEvent<'_>) + Send + Sync + 'static) -> searches::ModSearch {
+        searches::register(self, hooks::Hook::Native(std::sync::Arc::new(hook)))
+    }
+
+    /// A place on each player for a block or a creature they carry: `ctx.world().pick_up_block(pos, &held, &player)`, `entity.pick_up(&held,
+    /// &player)`, `ctx.world().put_down(&held, &player, pos)`. It's kept with the player, with all that's in it, and put down where they die.
+    /// `name`: as `player_data`'s.
+    pub fn carried(&mut self, name: &str) -> carried::ModCarried {
+        carried::register(self, name)
     }
 
     /// This mod's creative tab. Every mod with items gets one, named after the mod, with its first item on

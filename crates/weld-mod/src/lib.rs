@@ -21,6 +21,7 @@
 //! SteelMC's own types, so they exist for woven mods only (a package that uses them doesn't compile).
 
 #[doc(hidden)]
+#[allow(clippy::too_many_arguments, reason = "the made code passes a position as three")]
 pub mod bindings {
     wit_bindgen::generate!({
         path: "../../mods/steel/weld_api/src/wit",
@@ -45,6 +46,456 @@ mod block_states;
 /// A set's and a wood's words: the same file as the server's (`weld_api/src/set_model.rs`).
 #[path = "../../../mods/steel/weld_api/src/set_model.rs"]
 mod set_model;
+
+/// Asking the world and its entities (step9l.md): `ctx.world().is_day()`, `.biome(pos)`, `.entities_near(pos, 8.0).players().list()`,
+/// `ctx.player().looks_at(5.0)`, `.food()`; and more to change: `.explosion(pos, 3.0).explode()`, `.push(0.0, 0.5, 0.0)`.
+pub mod asking {
+    use super::events_ii::EntityView;
+    use super::hooks::{Face, Pos, World, host_pos, pos};
+    use super::host_hooks as host;
+
+    /// The same file as woven mods'.
+    #[path = "../../../../mods/steel/weld_api/src/asking_model.rs"]
+    mod words;
+    pub use words::{GameMode, Vec3};
+
+    const fn vec3((x, y, z): host::Vec3) -> Vec3 {
+        Vec3::new(x, y, z)
+    }
+    /// The middle of a block's floor: where something that's gone was, about.
+    fn corner(at: Pos) -> Vec3 {
+        Vec3::new(f64::from(at.x) + 0.5, f64::from(at.y), f64::from(at.z) + 0.5)
+    }
+    const fn face(side: host::Face) -> Face {
+        match side {
+            host::Face::Down => Face::Down,
+            host::Face::Up => Face::Up,
+            host::Face::North => Face::North,
+            host::Face::South => Face::South,
+            host::Face::West => Face::West,
+            host::Face::East => Face::East,
+        }
+    }
+
+    impl World {
+        /// The time of day, 0 to 23999: 0 is sunrise, 6000 noon, 13000 nightfall, 18000 midnight. Where time stands still, as in the
+        /// Nether and the End, always the same.
+        #[must_use]
+        pub fn time(&self) -> i32 {
+            self.sky().time
+        }
+        /// How many days have gone by.
+        #[must_use]
+        pub fn day(&self) -> i64 {
+            self.sky().day
+        }
+        /// How many ticks this world has run: it only grows, also when someone sets the time. For "again in a minute", keep
+        /// `age() + 1200`.
+        #[must_use]
+        pub fn age(&self) -> i64 {
+            self.sky().age
+        }
+        /// Whether it's day, as for beds and monsters: not in a thunderstorm, nor where time stands still.
+        #[must_use]
+        pub fn is_day(&self) -> bool {
+            self.sky().is_day
+        }
+        /// Whether it rains (or snows) in this world. Deserts stay dry: `sees_sky` and `biome` say more of a place.
+        #[must_use]
+        pub fn is_raining(&self) -> bool {
+            self.sky().raining
+        }
+        #[must_use]
+        pub fn is_thundering(&self) -> bool {
+            self.sky().thundering
+        }
+        fn sky(&self) -> host::Sky {
+            self.0.sky()
+        }
+        /// How light it is at a block now, 0 to 15, of lamps and the sky. Inside a solid block it's dark: ask the one beside it.
+        #[must_use]
+        pub fn light(&self, pos: Pos) -> u8 {
+            self.0.light(host_pos(pos)).0
+        }
+        /// The light of lamps, fire and the like only.
+        #[must_use]
+        pub fn block_light(&self, pos: Pos) -> u8 {
+            self.0.light(host_pos(pos)).1
+        }
+        /// Whether nothing is over it but sky and glass.
+        #[must_use]
+        pub fn sees_sky(&self, pos: Pos) -> bool {
+            self.0.light(host_pos(pos)).2
+        }
+        /// The biome there, `"minecraft:plains"`; `None` where the land isn't loaded.
+        #[must_use]
+        pub fn biome(&self, pos: Pos) -> Option<String> {
+            self.0.biome(host_pos(pos))
+        }
+        /// The height of the first free block above the ground of a column, water and trees' trunks counting as ground, their leaves not.
+        /// `None` where the land isn't loaded, or there is no ground.
+        #[must_use]
+        pub fn ground(&self, x: i32, z: i32) -> Option<i32> {
+            self.0.ground(x, z)
+        }
+        /// Whether the land there is loaded: blocks elsewhere can't be read or changed.
+        #[must_use]
+        pub fn is_loaded(&self, pos: Pos) -> bool {
+            self.0.is_loaded(host_pos(pos))
+        }
+        /// The dimension, `"minecraft:overworld"`.
+        #[must_use]
+        pub fn dimension(&self) -> String {
+            self.0.dimension()
+        }
+        /// The entities within `blocks` of a block's middle, at most 128 blocks, nearest first:
+        /// `world.entities_near(pos, 8.0).of("#minecraft:undead").list()`. Whoever asks is among them; players in spectator mode aren't.
+        pub fn entities_near(&self, pos: Pos, blocks: f64) -> Nearby<'_> {
+            Nearby { world: &self.0, at: host_pos(pos), blocks, of: None }
+        }
+        /// An explosion in a block's middle, when the hook returns: `world.explosion(pos, 3.0).by(&player).explode()`. TNT has power 4, a
+        /// charged creeper 6; at most 32.
+        pub fn explosion(&self, pos: Pos, power: f32) -> Explosion<'_> {
+            Explosion { world: &self.0, at: host_pos(pos), blast: host::Blast { power, fire: false, spares_blocks: false, by: None } }
+        }
+        /// Grows the plant there as one use of bone meal would, when the hook returns; nothing for what bone meal does nothing to.
+        pub fn grow(&self, pos: Pos) {
+            self.0.grow(host_pos(pos));
+        }
+        /// Moves on to a time of day (0 to 23999), when the hook returns: always forward, so `day()` never goes back. Only this
+        /// dimension; nothing where time stands still.
+        pub fn set_time(&self, time: i32) {
+            self.0.set_time(time);
+        }
+        /// Starts or ends rain, when the hook returns, for as long as vanilla's rain or dry weather lasts. Ending it ends thunder too.
+        pub fn set_raining(&self, raining: bool) {
+            self.0.set_raining(raining);
+        }
+        /// Starts a thunderstorm, or calms one to rain, when the hook returns.
+        pub fn set_thundering(&self, thundering: bool) {
+            self.0.set_thundering(thundering);
+        }
+        /// Searches for the nearest biome, `"minecraft:desert"` or `"#minecraft:is_ocean"`, within 6400 blocks, for a player; the answer comes
+        /// to `on_found` a moment later. `false` when it isn't started: a player has one search at a time, a mod eight; or there's no such biome.
+        pub fn find_biome(&self, search: &ModSearch, biome: &str, from: Pos, player: &EntityView) -> bool {
+            self.0.find_biome(search.0, biome, host_pos(from), &player.uuid())
+        }
+        /// The same for a structure, `"minecraft:village_plains"`, `"#minecraft:village"`, or a mod's own, as far as `/locate` goes.
+        pub fn find_structure(&self, search: &ModSearch, structure: &str, from: Pos, player: &EntityView) -> bool {
+            self.0.find_structure(search.0, structure, host_pos(from), &player.uuid())
+        }
+        /// The loot table a chest or the like still waits to be filled from, `"minecraft:chests/simple_dungeon"`; `None` once someone opened it.
+        #[must_use]
+        pub fn loot_table(&self, pos: Pos) -> Option<String> {
+            self.0.loot_table(host_pos(pos))
+        }
+        /// Gives a player what a loot table rolls for them, when the hook returns, as a chest at `pos` would: with `loot_table` and saved data
+        /// of who had theirs, a chest with loot for each player. What doesn't fit drops at their feet. Mods' `on_loot` sees it, as any loot.
+        pub fn give_loot(&self, table: &str, pos: Pos, player: &EntityView) {
+            self.0.give_loot(table, host_pos(pos), &player.uuid());
+        }
+        /// Has a player pick a block up, with all that's in it, when the hook returns. Nothing happens when they carry something there already,
+        /// or it can't be taken: bedrock and the like, a liquid, a half of a door or a bed.
+        pub fn pick_up_block(&self, pos: Pos, carried: &ModCarried, player: &EntityView) {
+            self.0.pick_up_block(host_pos(pos), &carried.0, &player.uuid());
+        }
+        /// Has a player put down what they carry, when the hook returns: a block turned to face them, a creature on its feet. Only where
+        /// there's room: `carried.what(player)` says next time whether it's gone.
+        pub fn put_down(&self, carried: &ModCarried, player: &EntityView, pos: Pos) {
+            self.0.put_down(&carried.0, &player.uuid(), host_pos(pos));
+        }
+    }
+
+    impl EntityView {
+        /// Has a player pick it up, when the hook returns, as `World::pick_up_block`. Not players.
+        pub fn pick_up(&self, carried: &ModCarried, player: &EntityView) {
+            host::pick_up_entity(&self.uuid(), &carried.0, &player.uuid());
+        }
+    }
+
+    /// A place on a player for one block or creature (`Registrar::carried`).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ModCarried(pub(crate) String);
+
+    impl ModCarried {
+        /// What the player carries there, `"minecraft:chest"`, `"minecraft:pig"`; `None` for nothing.
+        #[must_use]
+        pub fn what(&self, player: &EntityView) -> Option<String> {
+            host::carried(&player.uuid(), &self.0)
+        }
+    }
+
+    /// A mod's handler of what its searches find (`Registrar::on_found`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ModSearch(pub(crate) u32);
+
+    /// What `on_found` hooks get: the player searched for, as other events of a player have it, and the answer.
+    pub struct FoundEvent<'a> {
+        ctx: super::messages::MessageContext<'a>,
+        what: String,
+        found: Option<(Pos, String)>,
+    }
+
+    impl<'a> std::ops::Deref for FoundEvent<'a> {
+        type Target = super::messages::MessageContext<'a>;
+        fn deref(&self) -> &super::messages::MessageContext<'a> {
+            &self.ctx
+        }
+    }
+
+    impl FoundEvent<'_> {
+        /// What was searched for, as it was asked: `"#minecraft:is_ocean"`.
+        #[must_use]
+        pub fn what(&self) -> &str {
+            &self.what
+        }
+        /// Where the nearest is; `None` when there's none within reach. A structure's height isn't known.
+        #[must_use]
+        pub fn found_at(&self) -> Option<Pos> {
+            self.found.as_ref().map(|(pos, _)| *pos)
+        }
+        /// Which of a tag it is, `"minecraft:deep_ocean"`.
+        #[must_use]
+        pub fn found(&self) -> Option<&str> {
+            self.found.as_ref().map(|(_, name)| name.as_str())
+        }
+    }
+
+    type FoundHook = Box<dyn Fn(&FoundEvent<'_>) + Send + Sync>;
+
+    thread_local! {
+        static HOOKS: std::cell::RefCell<Vec<FoundHook>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn store(hook: impl Fn(&FoundEvent<'_>) + Send + Sync + 'static) -> ModSearch {
+        HOOKS.with_borrow_mut(|v| {
+            v.push(Box::new(hook));
+            ModSearch(u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks"))
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn __call_found(n: u32, what: String, found: Option<(host::Pos, String)>, ctx: &host::MessageContext) {
+        let ev = FoundEvent { ctx: super::messages::MessageContext(ctx), what, found: found.map(|(at, name)| (pos(at), name)) };
+        let ran = HOOKS.with_borrow(|v| v.get(n as usize).map(|h| h(&ev)));
+        ran.unwrap_or_else(|| panic!("the server asked for search hook {n}, which this mod never registered"));
+    }
+
+    /// Entities near a place (`World::entities_near`).
+    #[must_use = "`.list()` gives them"]
+    pub struct Nearby<'a> {
+        world: &'a host::World,
+        at: host::Pos,
+        blocks: f64,
+        of: Option<String>,
+    }
+
+    impl Nearby<'_> {
+        /// Only one kind, `"minecraft:zombie"`, or those of a tag, `"#minecraft:undead"`.
+        pub fn of(mut self, kind: impl AsRef<str>) -> Self {
+            self.of = Some(kind.as_ref().to_owned());
+            self
+        }
+        /// Only players.
+        pub fn players(self) -> Self {
+            self.of("minecraft:player")
+        }
+        /// The nearest first, at most 256.
+        #[must_use]
+        pub fn list(self) -> Vec<EntityView> {
+            self.world.entities_near(self.at, self.blocks, self.of.as_deref()).into_iter().map(EntityView).collect()
+        }
+    }
+
+    /// An explosion about to happen (`World::explosion`).
+    #[must_use = "it goes off with `.explode()`"]
+    pub struct Explosion<'a> {
+        world: &'a host::World,
+        at: host::Pos,
+        blast: host::Blast,
+    }
+
+    impl Explosion<'_> {
+        /// It leaves fires.
+        pub const fn fire(mut self) -> Self {
+            self.blast.fire = true;
+            self
+        }
+        /// It hurts and throws about, and breaks nothing.
+        pub const fn spares_blocks(mut self) -> Self {
+            self.blast.spares_blocks = true;
+            self
+        }
+        /// In whose name it hurts: who gets the kill, and whom animals and monsters turn on. By a mob, it breaks blocks only where the
+        /// rule `mob_griefing` lets mobs. It hurts them too.
+        pub fn by(mut self, entity: &EntityView) -> Self {
+            self.blast.by = Some(entity.0.uuid.clone());
+            self
+        }
+        /// When the hook returns.
+        pub fn explode(self) {
+            self.world.explode(self.at, &self.blast);
+        }
+    }
+
+    /// What someone looks at (`EntityView::looks_at`).
+    pub enum LookedAt {
+        /// A block, and which side of it.
+        Block { pos: Pos, face: Face },
+        Entity(EntityView),
+    }
+
+    impl EntityView {
+        /// Where it is, to a fraction of a block: its feet.
+        #[must_use]
+        pub fn exact_pos(&self) -> Vec3 {
+            self.now().map(|n| n.at).map_or_else(|| corner(self.pos()), vec3)
+        }
+        /// Where its eyes are.
+        #[must_use]
+        pub fn eye_pos(&self) -> Vec3 {
+            self.now().map(|n| n.eyes).map_or_else(|| corner(self.pos()), vec3)
+        }
+        /// The way it looks, one block long: `e.push_by(e.looking() * 0.5)` is half a block a tick forward.
+        #[must_use]
+        pub fn looking(&self) -> Vec3 {
+            self.now().map(|n| n.looking).map(vec3).unwrap_or_default()
+        }
+        /// How it moves, in blocks a tick. Players move themselves, so of theirs the server knows little but falls and pushes.
+        #[must_use]
+        pub fn velocity(&self) -> Vec3 {
+            self.now().map(|n| n.velocity).map(vec3).unwrap_or_default()
+        }
+        /// Pushes it, when the hook returns, in blocks a tick added to how it moves: `e.push(0.0, 0.5, 0.0)` tosses it up a block or so.
+        pub fn push(&self, x: f64, y: f64, z: f64) {
+            self.push_by(Vec3::new(x, y, z));
+        }
+        /// The same, by a `Vec3`.
+        pub fn push_by(&self, by: Vec3) {
+            self.ask(&host::EntityChange::Push((by.x, by.y, by.z)));
+        }
+        /// The way it's turned, in degrees as F3 shows them: 0 south, 90 west, 180 north, -90 east.
+        #[must_use]
+        pub fn yaw(&self) -> f32 {
+            self.now().map_or(0.0, |n| n.yaw)
+        }
+        /// How far down it looks, in degrees: 90 straight down, -90 straight up.
+        #[must_use]
+        pub fn pitch(&self) -> f32 {
+            self.now().map_or(0.0, |n| n.pitch)
+        }
+        /// The nearest block or entity it looks at, within `range` blocks, at most 128. Players reach 4.5.
+        #[must_use]
+        pub fn looks_at(&self, range: f64) -> Option<LookedAt> {
+            host::entity_looks_at(&self.0.uuid, range).map(|seen| match seen {
+                host::SeenThing::Block((at, side)) => LookedAt::Block { pos: pos(at), face: face(side) },
+                host::SeenThing::Entity(e) => LookedAt::Entity(EntityView(e)),
+            })
+        }
+        #[must_use]
+        pub fn is_sneaking(&self) -> bool {
+            self.now().is_some_and(|n| n.sneaking)
+        }
+        #[must_use]
+        pub fn is_sprinting(&self) -> bool {
+            self.now().is_some_and(|n| n.sprinting)
+        }
+        #[must_use]
+        pub fn is_on_ground(&self) -> bool {
+            self.now().is_some_and(|n| n.on_ground)
+        }
+        #[must_use]
+        pub fn is_on_fire(&self) -> bool {
+            self.now().is_some_and(|n| n.on_fire)
+        }
+        /// Sets it on fire for so many ticks, or puts it out with 0, when the hook returns. One that burns longer already goes on; Fire
+        /// Protection shortens it.
+        pub fn set_on_fire(&self, ticks: i32) {
+            self.ask(&host::EntityChange::Burn(ticks));
+        }
+        /// The name a name tag gave it, or a mod.
+        #[must_use]
+        pub fn custom_name(&self) -> Option<String> {
+            self.now()?.custom_name
+        }
+        /// Names it as a name tag does, or takes its name away with `None`, when the hook returns. Not players.
+        pub fn set_custom_name<'s>(&self, name: impl Into<Option<&'s str>>) {
+            self.ask(&host::EntityChange::Name(name.into().map(str::to_owned)));
+        }
+        /// Takes it away, when the hook returns: no death, no drops. Not players.
+        pub fn remove(&self) {
+            self.ask(&host::EntityChange::Remove);
+        }
+        /// Whether it stays when nobody's near, as named mobs do; `true` for what never goes by itself.
+        #[must_use]
+        pub fn stays(&self) -> bool {
+            self.now().is_some_and(|n| n.stays)
+        }
+        /// Whether a mob stays when nobody's near, when the hook returns. Animals do anyway.
+        pub fn set_stays(&self, stays: bool) {
+            self.ask(&host::EntityChange::Stays(stays));
+        }
+        /// How a player plays; `None` for anyone else.
+        #[must_use]
+        pub fn game_mode(&self) -> Option<GameMode> {
+            Some(match self.plays()?.mode {
+                host::GameMode::Survival => GameMode::Survival,
+                host::GameMode::Creative => GameMode::Creative,
+                host::GameMode::Adventure => GameMode::Adventure,
+                host::GameMode::Spectator => GameMode::Spectator,
+            })
+        }
+        /// Changes how a player plays, when the hook returns.
+        pub fn set_game_mode(&self, mode: GameMode) {
+            let mode = match mode {
+                GameMode::Survival => host::GameMode::Survival,
+                GameMode::Creative => host::GameMode::Creative,
+                GameMode::Adventure => host::GameMode::Adventure,
+                GameMode::Spectator => host::GameMode::Spectator,
+            };
+            self.ask(&host::EntityChange::PlayAs(mode));
+        }
+        /// A player's food, 0 to 20 (ten drumsticks); `None` for anyone else.
+        #[must_use]
+        pub fn food(&self) -> Option<i32> {
+            self.plays().map(|p| p.food)
+        }
+        /// What a player has left before `food` goes down, at most as much as it.
+        #[must_use]
+        pub fn saturation(&self) -> Option<f32> {
+            self.plays().map(|p| p.saturation)
+        }
+        /// Feeds a player, when the hook returns: bread is `feed(5, 6.0)`. Below 0 makes them hungry.
+        pub fn feed(&self, food: i32, saturation: f32) {
+            self.ask(&host::EntityChange::Feed((food, saturation)));
+        }
+        /// A player's level of experience; `None` for anyone else.
+        #[must_use]
+        pub fn xp_level(&self) -> Option<i32> {
+            self.plays().map(|p| p.xp_level)
+        }
+        /// Gives a player experience points, when the hook returns, or takes them (below 0).
+        pub fn give_xp(&self, points: i32) {
+            self.ask(&host::EntityChange::GiveXp(points));
+        }
+        /// How many of an item, `"minecraft:gold_ingot"`, or of a tag's, `"#minecraft:logs"`, a player has in their inventory, their armour
+        /// and off hand included; 0 for anyone else.
+        #[must_use]
+        pub fn count_items(&self, item: impl AsRef<str>) -> u32 {
+            host::count_items(&self.0.uuid, item.as_ref())
+        }
+        /// Takes up to `n` of them away, when the hook returns. What the hook did before isn't counted yet: ask `count_items` once, take once.
+        pub fn take_items(&self, item: impl AsRef<str>, n: u32) {
+            self.ask(&host::EntityChange::TakeItems((item.as_ref().to_owned(), n)));
+        }
+        fn now(&self) -> Option<host::EntityState> {
+            host::entity_now(&self.0.uuid)
+        }
+        fn plays(&self) -> Option<host::PlayerState> {
+            host::player_now(&self.0.uuid)
+        }
+    }
+}
 
 /// A block with its stairs, slab and the rest, and a whole kind of wood, from one call each (step9l.md): `reg.block_set("ruby_bricks")
 /// .copy_of("minecraft:stone_bricks").stairs().slab().wall().register()`, `reg.wood("gemwood").register()`.
@@ -721,7 +1172,7 @@ pub mod events_ii {
         pub fn show_above_hotbar(&self, message: &str) {
             host::message_to(&self.0.uuid, message, true);
         }
-        fn ask(&self, what: &host::EntityChange) {
+        pub(crate) fn ask(&self, what: &host::EntityChange) {
             host::change_entity(&self.0.uuid, what);
         }
         /// The value of an attribute, the mod's own (`Registrar::attribute`) or a name such as `"minecraft:max_health"`, with
@@ -1982,7 +2433,7 @@ pub mod messages {
     }
 
     /// What `on_client_message` hooks get: the player whose client part sent the message.
-    pub struct MessageContext<'a>(&'a host_hooks::MessageContext);
+    pub struct MessageContext<'a>(pub(crate) &'a host_hooks::MessageContext);
 
     impl MessageContext<'_> {
         /// The player as an entity, to read and change: `ctx.player().heal(2.0)`, `.give_effect(..)`, `.change(..)`.
@@ -2805,6 +3256,7 @@ pub mod prelude {
     pub use super::worn::{Worn, WornBuilder, WornContext};
     pub use super::mobs::{MobKind, MobSounds, ModMob, Spawn};
     pub use super::dimensions::{Land, ModDimension, Portal};
+    pub use super::asking::{FoundEvent, GameMode, LookedAt, ModCarried, ModSearch, Vec3};
     pub use super::block_set::{ModBlockSet, Piece};
     pub use super::features::Step;
     pub use super::commands::{Arg, CommandError, CommandEvent, SuggestContext, argument, literal};
@@ -2816,7 +3268,7 @@ pub mod prelude {
     pub use super::keys::{KeyContext, ModKey};
     pub use super::messages::MessageContext;
     pub use super::menus::{Fill, MenuContext, ModMenu};
-    pub use super::hooks::{Drops, Hand, Held, Pos, State, Used};
+    pub use super::hooks::{Drops, Face, Hand, Held, Pos, State, Used};
     pub use super::loot::{Loot, Tier, Tool};
     pub use super::permissions::Permission;
     pub use super::settings::Setting;
@@ -4174,6 +4626,11 @@ pub mod hooks {
         pub fn property(&self, name: &str) -> Option<String> {
             self.0.property(name)
         }
+        /// Whether the block is in this tag, `"minecraft:logs"` (a `#` in front is fine).
+        #[must_use]
+        pub fn in_tag(&self, tag: &str) -> bool {
+            self.0.in_tag(tag)
+        }
     }
 
     /// The world as a hook that may change it sees it (`ctx.world()`). Reads are immediate; changes are
@@ -5273,6 +5730,22 @@ impl Registrar {
         host::on_client_message(channel, messages::store(hook));
     }
 
+    /// Runs `hook` with what the mod's searches find, a moment after `ctx.world().find_biome(&search, "minecraft:desert", pos, &player)` or
+    /// `find_structure`. One can serve many searches: `ev.what()` says which.
+    pub fn on_found(&mut self, hook: impl Fn(&asking::FoundEvent<'_>) + Send + Sync + 'static) -> asking::ModSearch {
+        let search = asking::store(hook);
+        host::on_found(search.0);
+        search
+    }
+
+    /// A place on each player for a block or a creature they carry: `ctx.world().pick_up_block(pos, &held, &player)`, `entity.pick_up(&held,
+    /// &player)`, `ctx.world().put_down(&held, &player, pos)`. It's kept with the player, with all that's in it, and put down where they die.
+    /// `name`: as `player_data`'s.
+    pub fn carried(&mut self, name: &str) -> asking::ModCarried {
+        host::declare_carried(name);
+        asking::ModCarried(name.to_owned())
+    }
+
     /// Adds the item form of a block (what's held and placed).
     pub fn block_item(&mut self, block: ModBlock) -> ModItem {
         ModItem(host::block_item(block.0))
@@ -6199,6 +6672,9 @@ macro_rules! export {
             }
             fn call_client_message(hook: u32, data: ::std::vec::Vec<u8>, ctx: &$crate::bindings::weld::api::hooks::MessageContext) {
                 $crate::messages::__call_client_message(hook, &data, ctx)
+            }
+            fn call_found(hook: u32, what: ::std::string::String, found: ::std::option::Option<($crate::bindings::weld::api::hooks::Pos, ::std::string::String)>, ctx: &$crate::bindings::weld::api::hooks::MessageContext) {
+                $crate::asking::__call_found(hook, what, found, ctx)
             }
             fn call_entity_damage(hook: u32, ev: &$crate::bindings::weld::api::hooks::DamageEvent) -> $crate::bindings::weld::api::hooks::Verdict {
                 $crate::events_ii::__call_entity_damage(hook, ev)

@@ -86,6 +86,10 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.15.jar` (branch `holiday` t
 | 79 | 9l-4 | Put a gemwood log, lying; right-click it with an axe. Craft planks from it, then stairs, a door and a fence from the planks | Stripped, still lying, with the sound; 4 planks; the recipes are as oak's |
 | 80 | 9l-4 | Gemwood door, trapdoor, gate, button, pressure plate; a gemwood fence beside an oak one | They open, press and join as oak's |
 | 81 | 9l-4 | Plant a gemwood sapling on grass, bone meal it till it grows; chop a leaf, shear one | A red tree with gem-dotted bark; sometimes a sapling or sticks; the leaf itself with shears. Leaves far from a log go by themselves |
+| 82 | 9l-5 | Ruby staff (a ruby on a blaze rod): look at a mob up to 24 blocks away and use it; at a block; sneaking | The mob flies off burning; a blast that breaks nothing; it tells biome, day, light and creatures. It takes a ruby, not in Creative |
+| 83 | 9l-5 | Ruby compass: use it; right away again; sneaking | "The compass turns...", then where the nearest village is (`/locate structure #minecraft:village` says the same); "still turning"; the nearest ocean |
+| 84 | 9l-5 | Ruby gloves: on a chest with things in it, then on a block; on a cow | The chest is gone, nothing drops; it stands there with all in it, facing you. The cow too |
+| 85 | 9l-5 | Carry a chest, leave, join again, put it down; carry one and die | It comes along; it stands near where you died |
 
 ## Decided by Claude meanwhile (easy to change)
 

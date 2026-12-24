@@ -2,7 +2,7 @@
 //! declared drops sent as loot nodes, deciding hooks, reacting hooks that change the world, and a screen (8c-3).
 
 use weld_mod::loot::correct_tool;
-use weld_mod::hooks::{Face, Pos};
+use weld_mod::hooks::{Face, Pos, World};
 use weld_mod::prelude::*;
 
 /// How often `greeting` changed while running (9e), counted twice with nobody online.
@@ -581,6 +581,8 @@ pub fn register(reg: &mut Registrar) {
     });
 
     // States and a shape of its own, with every call once in one of three blocks (0.1.19); the dial is placed only on a top, turned by where that was clicked.
+    let carried = reg.carried("held");
+    let search = reg.on_found(|ev| ev.tell_player(&format!("{} {:?} {:?}", ev.what(), ev.found_at(), ev.found())));
     let dial = reg
         .block("dial")
         .copy_of("minecraft:oak_planks")
@@ -598,13 +600,17 @@ pub fn register(reg: &mut Registrar) {
             let free = ctx.block_at(ctx.pos()).is("minecraft:air") && !ctx.sneaking() && ctx.player_id().is_some();
             if ctx.face() == Face::Up && free { ctx.state().with("side", if ctx.spot()[0] < 0.5 { "west" } else { "east" }) } else { None }
         })
-        .on_used(|ctx| {
+        .on_used(move |ctx| {
             let (player, held) = (ctx.player(), ctx.held());
             if held.is("minecraft:apple") {
                 player.sit(ctx.pos(), 0.5);
             } else if player.sitting_on() == Some(ctx.pos()) {
                 player.stand_up();
                 player.set_respawn(ctx.pos());
+            } else if held.is("minecraft:clock") {
+                ask_and_change(&ctx.world(), &player, ctx.pos());
+            } else if ["minecraft:chest", "minecraft:carrot", "minecraft:shears", "minecraft:diamond", "minecraft:compass"].contains(&held.item().as_str()) {
+                carry_and_search(&carried, &search, &ctx.world(), &player, ctx.pos(), &held.item());
             } else if held.is("minecraft:dirt") {
                 if player.is_sleeping() { player.stand_up() } else { player.sleep(ctx.pos()) }
             }
@@ -635,6 +641,71 @@ pub fn register(reg: &mut Registrar) {
     reg.migrate_rename("old_tin", &wood);
     let _ = reg.block("tin_beam").copy_of("minecraft:oak_log").vanilla_behavior().drops(Loot::nothing()).strips_to("tin_post").grows_tree("minecraft:oak").register();
     let _ = reg.block("tin_post").copy_of("minecraft:oak_log").vanilla_behavior().drops(Loot::nothing()).register();
+}
+
+/// Every question to the world and its entities, and every change, once (9l-5). A wrong answer leaves the player's game mode as it was.
+/// With something in hand: carries the block below, or a pig, or puts it down; rolls loot; searches.
+fn carry_and_search(held: &ModCarried, search: &ModSearch, world: &World, player: &EntityView, pos: Pos, with: &str) {
+    let beside = Pos { x: pos.x + 1, ..pos };
+    match with {
+        "minecraft:chest" => world.pick_up_block(beside, held, player),
+        "minecraft:carrot" => world.entities_near(pos, 16.0).of("minecraft:pig").list()[0].pick_up(held, player),
+        "minecraft:shears" => world.put_down(held, player, beside),
+        "minecraft:diamond" => world.give_loot(&world.loot_table(beside).unwrap_or_default(), beside, player),
+        _ => {
+            let answers = (world.find_biome(search, "minecraft:no_such", pos, player), world.find_structure(search, "#minecraft:village", pos, player));
+            player.tell(&format!("{:?} {answers:?}", held.what(player)));
+        }
+    }
+}
+
+fn ask_and_change(world: &World, player: &EntityView, pos: Pos) {
+    let pigs = world.entities_near(pos, 16.0).of("minecraft:pig").list();
+    let below = Pos { y: pos.y - 1, ..pos };
+    let place = world.is_loaded(pos)
+        && world.dimension().contains(':')
+        && world.biome(pos).is_some()
+        && world.ground(pos.x, pos.z).is_some_and(|y| y >= pos.y)
+        && world.light(pos) >= world.block_light(pos)
+        && (world.sees_sky(pos) || !world.sees_sky(pos))
+        && world.block_at(below).in_tag("minecraft:mineable/shovel");
+    let sky = (world.time(), world.day()) == (18_000, 0) && world.age() >= 0 && !world.is_day() && !world.is_raining() && !world.is_thundering();
+    let who = pigs.len() == 2
+        && world.entities_near(pos, 16.0).players().list().len() == 1
+        && pigs[0].exact_pos().distance(player.exact_pos()) < pigs[1].exact_pos().distance(player.exact_pos())
+        && pigs[0].custom_name().is_none()
+        && !pigs[0].stays()
+        && !pigs[0].is_on_fire();
+    let me = player.game_mode() == Some(GameMode::Survival)
+        && (player.food(), player.saturation(), player.xp_level()) == (Some(10), Some(0.0), Some(0))
+        && player.count_items("minecraft:gold_ingot") == 10
+        && player.pitch() == 90.0
+        && player.yaw() == 0.0
+        && player.looking().y < -0.99
+        && player.eye_pos().y > player.exact_pos().y
+        && player.velocity().length() < 1.0
+        && !player.is_sneaking()
+        && !player.is_sprinting()
+        && (player.is_on_ground() || !player.is_on_ground())
+        && matches!(player.looks_at(4.5), Some(LookedAt::Block { face: Face::Up, .. }));
+    if place && sky && who && me {
+        player.set_game_mode(GameMode::Adventure);
+    } else {
+        player.tell(&format!("{place} {sky} {who} {me}"));
+    }
+    player.feed(5, 6.0);
+    player.give_xp(7);
+    player.take_items("minecraft:gold_ingot", 2);
+    pigs[0].push(0.0, 0.5, 0.0);
+    pigs[0].set_on_fire(100);
+    pigs[0].set_custom_name("Tin");
+    pigs[0].set_stays(true);
+    pigs[1].remove();
+    world.set_time(1000);
+    world.set_raining(true);
+    world.set_thundering(true);
+    world.grow(pos);
+    world.explosion(Pos { y: pos.y + 60, ..pos }, 1.0).spares_blocks().fire().by(player).explode();
 }
 
 fn is_lit(state: &State) -> bool {

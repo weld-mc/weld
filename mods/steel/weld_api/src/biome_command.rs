@@ -59,7 +59,7 @@ pub(super) fn go() -> CommandNodeBuilder<CommandSource, SteelCommandRuntime> {
 }
 
 /// The biomes of a name or a `#tag`, by number.
-fn wanted(name: &str) -> Result<Vec<usize>, String> {
+pub(super) fn wanted(name: &str) -> Result<Vec<usize>, String> {
     let biomes = &REGISTRY.biomes;
     if let Some(tag) = name.strip_prefix('#') {
         let all = full("minecraft", tag).and_then(|t| biomes.get_tag(&t)).ok_or_else(|| format!("There's no biome tag \"{name}\""))?;
@@ -83,10 +83,10 @@ fn start(name: &str, source: &CommandSource) -> Result<Searching, CommandSyntaxE
 }
 
 /// A place it is, and the biome there.
-type Found = Option<((i32, i32, i32), Identifier)>;
+pub(super) type Found = Option<((i32, i32, i32), Identifier)>;
 
 /// The nearest place with such a biome, ring by ring: at the asker's height first, then on the ground and in the caves.
-fn nearest(world: &World, from: DVec3, wanted: &dyn Fn(BiomeRef) -> bool, stop: &AtomicBool) -> Found {
+pub(super) fn nearest(world: &World, from: DVec3, wanted: &dyn Fn(BiomeRef) -> bool, stop: &AtomicBool) -> Found {
     let generator = &world.chunk_map.world_gen_context.generator;
     let (low, high) = (generator.min_y(), generator.min_y() + generator.gen_depth() - 1);
     let (x0, y0, z0) = (from.x.floor() as i32, (from.y.floor() as i32).clamp(low, high), from.z.floor() as i32);

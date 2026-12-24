@@ -32,9 +32,20 @@ Design: `docs/design/step9l.md`.
 - On any block: `.strips_to("stripped_ruby_log")` for an axe, `.grows_tree("ruby_tree")` for a sapling. (SteelMC's own saplings don't grow yet.)
 - The start of the log says what each set made, how many block states each mod takes and how many are left, and which pictures are missing.
 - What can't be copied is refused at the start: blocks with a block entity, pots, candle cakes, stems, amethyst buds and infested blocks.
+- **Asking the world**: `ctx.world().time()`, `.is_day()`, `.is_raining()`, `.light(pos)`, `.biome(pos)`, `.ground(x, z)`, `.dimension()`;
+  `.entities_near(pos, 8.0).of("#minecraft:undead").list()`, nearest first. `State::in_tag("minecraft:logs")`.
+- **Changing it**: `.explosion(pos, 3.0).spares_blocks().by(&player).explode()`, `.grow(pos)` as bone meal, `.set_time(1000)`, `.set_raining(true)`.
+- **Asking entities and players**: where exactly, how fast, where they look (`player.looks_at(5.0)`: a block and its side, or an entity), sneaking, on fire,
+  names; food, levels, game mode, `count_items("#minecraft:logs")`. **Changing them**: `.push(0.0, 0.5, 0.0)`, `.set_on_fire(60)`, `.set_custom_name(..)`,
+  `.remove()`, `.set_stays(true)`, `.feed(..)`, `.give_xp(..)`, `.take_items("minecraft:gold_ingot", 4)`, `.set_game_mode(..)`.
+- **Searches**: `let search = reg.on_found(|ev| ..)`, then `ctx.world().find_biome(&search, "#minecraft:is_ocean", pos, &player)` or `.find_structure(..)`.
+  The server goes on meanwhile; the answer comes as an event.
+- **Loot for each player**: `ctx.world().loot_table(pos)` of a chest nobody opened, `.give_loot(table, pos, &player)` rolls it for one.
+- **Carrying**: `let held = reg.carried("held")`, then `ctx.world().pick_up_block(pos, &held, &player)`, `entity.pick_up(&held, &player)` and `.put_down(..)`: a
+  chest with all in it, or a creature. It's saved with the player, and put down where they die.
 - **Weld Client** 0.1.15 (bundle format 20) is needed where a mod has such blocks.
 - Example Gems: a **ruby door**, a **ruby bloom**, a **ruby chair** (a click with wool lays a cushion on it), a **ruby lamp post**, a **ruby rail** and a **ruby bedroll**; **ruby bricks** with stairs, slab and wall, and
-  **gemwood**, a kind of wood.
+  **gemwood**, a kind of wood; a **ruby staff**, **ruby gloves** that carry chests and creatures, and a **ruby compass** that finds a village.
 
 ## Next (branch `holiday`): Phase 2 step 9k, values on things and extra slots
 

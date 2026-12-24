@@ -53,6 +53,8 @@ pub(crate) enum Change {
     Particles(Box<super::particles::Burst>),
     /// A new entity on the ground of a block (`entities::spawn`).
     Spawn { pos: BlockPos, kind: steel_registry::entity_type::EntityTypeRef },
+    /// An explosion, the time, the weather, a plant grown (`asking`).
+    World(Box<super::asking::Change>),
     /// Something done to an entity (`entities`), by its id.
     Entity { id: uuid::Uuid, what: Box<super::entities::Do> },
     /// A saved data change (api.md 9c): `Some` sets, `None` removes.
@@ -216,6 +218,7 @@ impl Writes {
                 Change::Sound { pos, sound, source, volume, pitch } => super::sounds::play(&w.world, pos, sound, source, volume, pitch),
                 Change::Particles(burst) => super::particles::send(&w.world, *burst),
                 Change::Spawn { pos, kind } => super::entities::spawn(&w.world, owner.id(), pos, kind),
+                Change::World(what) => super::asking::apply(&w.world, *what),
                 Change::Entity { id, what } => super::entities::apply(&w.world, owner.id(), &id, *what),
                 Change::Data { slot, key, value } => super::saved::apply(Some(&w.world), slot, key, value),
             }

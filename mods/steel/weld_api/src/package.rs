@@ -462,6 +462,9 @@ enum Op {
     Key(KeySpec),
     /// A handler of messages from the mod's client part (0.1.12): the channel and the handler number.
     ClientMessage(String, u32),
+    /// A handler of what searches find, and a place for what a player carries (0.1.19).
+    Found(u32),
+    Carried(String),
     /// A saved data key (0.1.15).
     Data(super::saved::Scope, String),
     /// One of the mod's own permissions (0.1.16).
@@ -1857,6 +1860,12 @@ impl weld::api::registrar::Host for State {
     fn on_client_message(&mut self, channel: String, hook: u32) {
         self.ops.push(Op::ClientMessage(channel, hook));
     }
+    fn on_found(&mut self, hook: u32) {
+        self.ops.push(Op::Found(hook));
+    }
+    fn declare_carried(&mut self, name: String) {
+        self.ops.push(Op::Carried(name));
+    }
     fn change_drops(&mut self, block: String, loot: Vec<weld::api::loot::LootNode>, current: Vec<u32>) {
         if let Some(loot) = self.changed_loot("change_drops", &block, loot, &current) {
             self.ops.push(Op::ChangeDrops(block, loot));
@@ -2523,6 +2532,30 @@ mod hook_wire {
     pub(super) const fn from_pos(p: w::Pos) -> Pos {
         Pos { x: p.x, y: p.y, z: p.z }
     }
+    pub(super) const fn vec3(v: super::super::asking::Vec3) -> w::Vec3 {
+        (v.x, v.y, v.z)
+    }
+    pub(super) const fn from_vec3((x, y, z): w::Vec3) -> super::super::asking::Vec3 {
+        super::super::asking::Vec3::new(x, y, z)
+    }
+    pub(super) const fn game_mode(m: super::super::asking::GameMode) -> w::GameMode {
+        use super::super::asking::GameMode as G;
+        match m {
+            G::Survival => w::GameMode::Survival,
+            G::Creative => w::GameMode::Creative,
+            G::Adventure => w::GameMode::Adventure,
+            G::Spectator => w::GameMode::Spectator,
+        }
+    }
+    pub(super) const fn from_game_mode(m: w::GameMode) -> super::super::asking::GameMode {
+        use super::super::asking::GameMode as G;
+        match m {
+            w::GameMode::Survival => G::Survival,
+            w::GameMode::Creative => G::Creative,
+            w::GameMode::Adventure => G::Adventure,
+            w::GameMode::Spectator => G::Spectator,
+        }
+    }
     pub(super) const fn face(f: Face) -> w::Face {
         match f {
             Face::Down => w::Face::Down,
@@ -2620,6 +2653,41 @@ impl weld::api::hooks::Host for State {
     fn entity_sits_on(&mut self, id: String) -> Option<weld::api::hooks::Pos> {
         super::seats::sitting_on(super::entities::find(&id)?.as_ref()).map(|p| hook_wire::pos(p.into()))
     }
+    fn entity_now(&mut self, id: String) -> Option<weld::api::hooks::EntityState> {
+        let e = super::events_ii::EntityView::shared(super::entities::find(&id)?);
+        let v = hook_wire::vec3;
+        Some(weld::api::hooks::EntityState {
+            at: v(e.exact_pos()),
+            eyes: v(e.eye_pos()),
+            looking: v(e.looking()),
+            velocity: v(e.velocity()),
+            yaw: e.yaw(),
+            pitch: e.pitch(),
+            sneaking: e.is_sneaking(),
+            sprinting: e.is_sprinting(),
+            on_ground: e.is_on_ground(),
+            on_fire: e.is_on_fire(),
+            stays: e.stays(),
+            custom_name: e.custom_name(),
+        })
+    }
+    fn player_now(&mut self, id: String) -> Option<weld::api::hooks::PlayerState> {
+        let e = super::entities::find(&id)?;
+        let mode = hook_wire::game_mode(e.as_player()?.game_mode().into());
+        let (food, saturation) = super::asking::fed(e.as_ref()).unwrap_or_default();
+        Some(weld::api::hooks::PlayerState { mode, food, saturation, xp_level: super::asking::xp_level(e.as_ref()).unwrap_or(0) })
+    }
+    fn entity_looks_at(&mut self, id: String, range: f64) -> Option<weld::api::hooks::SeenThing> {
+        use super::asking::LookedAt;
+        use weld::api::hooks::SeenThing as W;
+        Some(match super::asking::looks_at(super::entities::find(&id)?.as_ref(), range)? {
+            LookedAt::Block { pos, face } => W::Block((hook_wire::pos(pos), hook_wire::face(face))),
+            LookedAt::Entity(e) => W::Entity(entity_info(e)),
+        })
+    }
+    fn count_items(&mut self, player_id: String, item: String) -> u32 {
+        super::entities::find(&player_id).map_or(0, |e| super::asking::count_items(e.as_ref(), &item))
+    }
     fn entity_sleeps(&mut self, id: String) -> bool {
         super::entities::find(&id).is_some_and(|e| e.as_living_entity().is_some_and(crate::entity::LivingEntity::is_sleeping))
     }
@@ -2632,7 +2700,15 @@ impl weld::api::hooks::Host for State {
     fn set_entity_data(&mut self, id: String, key: String, value: Option<Vec<u8>>) {
         super::saved::wasm_set_entity(self.owner, &id, &key, value);
     }
+    fn pick_up_entity(&mut self, id: String, name: String, player_id: String) {
+        let (Some(entity), Some(player), Some(key)) = (super::entities::find(&id), super::entities::find(&player_id), carried_key(self.owner, &name)) else { return };
+        super::events_ii::EntityView::shared(entity).pick_up(&key, &super::events_ii::EntityView::shared(player));
+    }
+    fn carried(&mut self, player_id: String, name: String) -> Option<String> {
+        super::carried::what(super::entities::find(&player_id)?.as_ref(), carried_key(self.owner, &name)?.key)
+    }
     fn change_entity(&mut self, id: String, what: weld::api::hooks::EntityChange) {
+        use super::asking::More;
         use super::dimensions::To;
         use super::entities::Ask;
         use weld::api::hooks::EntityChange as W;
@@ -2659,6 +2735,15 @@ impl weld::api::hooks::Host for State {
             W::Sleep(pos) => Ask::Sleep(hook_wire::from_pos(pos)),
             W::StandUp => Ask::StandUp,
             W::Respawn(pos) => Ask::Respawn(hook_wire::from_pos(pos)),
+            W::Push(by) => Ask::More(More::Push(hook_wire::from_vec3(by))),
+            W::Burn(ticks) => Ask::More(More::Burn(ticks)),
+            W::Name(name) => Ask::More(More::Name(name)),
+            W::Remove => Ask::More(More::Remove),
+            W::Stays(stays) => Ask::More(More::Stays(stays)),
+            W::PlayAs(mode) => Ask::More(More::Mode(hook_wire::from_game_mode(mode))),
+            W::Feed((food, saturation)) => Ask::More(More::Feed(food, saturation)),
+            W::GiveXp(points) => Ask::More(More::Xp(points)),
+            W::TakeItems((item, n)) => Ask::More(More::Take(item, n)),
             W::Hurt((kind, amount, by)) => Ask::Hurt { kind, amount, by },
             W::Change((attribute, name, how, amount, lasting)) => {
                 Ask::Attribute { attribute, name, to: Some((hook_wire::change_how(how), amount)), lasting }
@@ -2700,6 +2785,108 @@ impl weld::api::hooks::HostWorld for State {
     fn schedule_tick(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, delay: i32) {
         if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
             w.schedule_tick(hook_wire::from_pos(pos), delay);
+        }
+    }
+    fn sky(&mut self, r: Resource<WorldCall>) -> weld::api::hooks::Sky {
+        let none = weld::api::hooks::Sky { time: 0, day: 0, age: 0, is_day: false, raining: false, thundering: false };
+        self.lent(&r).and_then(WorldCall::view).map_or(none, |w| weld::api::hooks::Sky {
+            time: w.time(),
+            day: w.day(),
+            age: w.age(),
+            is_day: w.is_day(),
+            raining: w.is_raining(),
+            thundering: w.is_thundering(),
+        })
+    }
+    fn light(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos) -> (u8, u8, bool) {
+        let pos = hook_wire::from_pos(pos);
+        self.lent(&r).and_then(WorldCall::view).map_or((0, 0, false), |w| (w.light(pos), w.block_light(pos), w.sees_sky(pos)))
+    }
+    fn biome(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos) -> Option<String> {
+        self.lent(&r).and_then(WorldCall::view)?.biome(hook_wire::from_pos(pos))
+    }
+    fn ground(&mut self, r: Resource<WorldCall>, x: i32, z: i32) -> Option<i32> {
+        self.lent(&r).and_then(WorldCall::view)?.ground(x, z)
+    }
+    fn is_loaded(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos) -> bool {
+        self.lent(&r).and_then(WorldCall::view).is_some_and(|w| w.is_loaded(hook_wire::from_pos(pos)))
+    }
+    fn dimension(&mut self, r: Resource<WorldCall>) -> String {
+        self.lent(&r).and_then(WorldCall::view).map(|w| w.dimension()).unwrap_or_default()
+    }
+    fn entities_near(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, blocks: f64, kind: Option<String>) -> Vec<weld::api::hooks::EntityInfo> {
+        let Some(w) = self.lent(&r).and_then(WorldCall::view) else { return Vec::new() };
+        let mut near = w.entities_near(hook_wire::from_pos(pos), blocks);
+        if let Some(kind) = kind {
+            near = near.of(kind);
+        }
+        near.list().into_iter().map(entity_info).collect()
+    }
+    fn explode(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, what: weld::api::hooks::Blast) {
+        let by = what.by.and_then(|id| super::entities::find(&id)).map(super::events_ii::EntityView::shared);
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            let mut blast = w.explosion(hook_wire::from_pos(pos), what.power);
+            if what.fire {
+                blast = blast.fire();
+            }
+            if what.spares_blocks {
+                blast = blast.spares_blocks();
+            }
+            if let Some(by) = &by {
+                blast = blast.by(by);
+            }
+            blast.explode();
+        }
+    }
+    fn grow(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos) {
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            w.grow(hook_wire::from_pos(pos));
+        }
+    }
+    fn set_time(&mut self, r: Resource<WorldCall>, time: i32) {
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            w.set_time(time);
+        }
+    }
+    fn set_raining(&mut self, r: Resource<WorldCall>, raining: bool) {
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            w.set_raining(raining);
+        }
+    }
+    fn set_thundering(&mut self, r: Resource<WorldCall>, thundering: bool) {
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            w.set_thundering(thundering);
+        }
+    }
+    fn find_biome(&mut self, r: Resource<WorldCall>, hook: u32, biome: String, from: weld::api::hooks::Pos, player_id: String) -> bool {
+        let (Some(search), Some(player)) = (super::searches::wasm_number(self.owner, hook), super::entities::find(&player_id)) else { return false };
+        let player = super::events_ii::EntityView::shared(player);
+        self.lent(&r).and_then(WorldCall::view).is_some_and(|w| w.find_biome(&search, &biome, hook_wire::from_pos(from), &player))
+    }
+    fn find_structure(&mut self, r: Resource<WorldCall>, hook: u32, structure: String, from: weld::api::hooks::Pos, player_id: String) -> bool {
+        let (Some(search), Some(player)) = (super::searches::wasm_number(self.owner, hook), super::entities::find(&player_id)) else { return false };
+        let player = super::events_ii::EntityView::shared(player);
+        self.lent(&r).and_then(WorldCall::view).is_some_and(|w| w.find_structure(&search, &structure, hook_wire::from_pos(from), &player))
+    }
+    fn loot_table(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos) -> Option<String> {
+        self.lent(&r).and_then(WorldCall::view)?.loot_table(hook_wire::from_pos(pos))
+    }
+    fn give_loot(&mut self, r: Resource<WorldCall>, table: String, pos: weld::api::hooks::Pos, player_id: String) {
+        let Some(player) = super::entities::find(&player_id).map(super::events_ii::EntityView::shared) else { return };
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            w.give_loot(&table, hook_wire::from_pos(pos), &player);
+        }
+    }
+    fn pick_up_block(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, name: String, player_id: String) {
+        let (Some(key), Some(player)) = (carried_key(self.owner, &name), super::entities::find(&player_id)) else { return };
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            w.pick_up_block(hook_wire::from_pos(pos), &key, &super::events_ii::EntityView::shared(player));
+        }
+    }
+    fn put_down(&mut self, r: Resource<WorldCall>, name: String, player_id: String, pos: weld::api::hooks::Pos) {
+        let (Some(key), Some(player)) = (carried_key(self.owner, &name), super::entities::find(&player_id)) else { return };
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            w.put_down(&key, &super::events_ii::EntityView::shared(player), hook_wire::from_pos(pos));
         }
     }
     fn spawn(&mut self, r: Resource<WorldCall>, kind: String, pos: weld::api::hooks::Pos) {
@@ -2928,6 +3115,9 @@ impl weld::api::hooks::HostBlockState for State {
     fn with_property(&mut self, r: Resource<BlockView>, name: String, value: String) -> Option<Resource<BlockView>> {
         let state = self.lent(&r)?.with(&name, &value)?;
         Some(self.lend(state))
+    }
+    fn in_tag(&mut self, r: Resource<BlockView>, tag: String) -> bool {
+        self.lent(&r).is_some_and(|b| b.in_tag(&tag))
     }
     fn drop(&mut self, r: Resource<BlockView>) -> wasmtime::Result<()> {
         self.table.delete(r)?;
@@ -3681,6 +3871,8 @@ event_host!(HostLeftEvent, LeftCall { event_world!(LeftCall); });
 /// to the event (`asked`), which does them once the mod has returned.
 fn deliver(player: &crate::player::Player, owner: &'static str, call: EventCall, asked: &super::events::Asked) {
     for m in &call.messages {
+        #[cfg(test)]
+        super::entities::note(player, m);
         player.send_packet(steel_protocol::packets::game::CSystemChat { content: text_components::TextComponent::plain(m.clone()), overlay: false });
     }
     for (item, count) in &call.gifts {
@@ -3767,6 +3959,21 @@ pub(crate) fn call_client_message(live: Option<&mut Live>, n: u32, ctx: &super::
     let ((), MessageCall(call)): ((), MessageCall) = call_hook(live, "call-client-message", MessageCall(call), |c| (n, bytes.to_vec(), c))?;
     deliver(ctx.player, ctx.owner, call, &ctx.asked);
     Ok(())
+}
+
+/// A WebAssembly mod's `on-found` handler number `n`.
+pub(crate) fn call_found(live: Option<&mut Live>, n: u32, ev: &super::searches::FoundEvent<'_>) -> Result<(), String> {
+    let call = EventCall::new(ev.ctx.world, ev.ctx.owner, ev.ctx.player, ev.ctx.pos());
+    let found = ev.found.map(|(pos, name)| (hook_wire::pos(*pos), name.clone()));
+    let ((), MessageCall(call)): ((), MessageCall) = call_hook(live, "call-found", MessageCall(call), |c| (n, ev.what.to_owned(), found, c))?;
+    deliver(ev.ctx.player, ev.ctx.owner, call, &ev.ctx.asked);
+    Ok(())
+}
+
+/// A package's place for what a player carries, by its short name.
+fn carried_key(owner: &str, name: &str) -> Option<super::carried::ModCarried> {
+    let key = super::saved::declared(owner, &super::carried::key(name), super::saved::Scope::Player)?;
+    Some(super::carried::ModCarried { key: super::saved::intern(key) })
 }
 
 /// A WebAssembly mod's key hook number `n` (pressed or released).
@@ -4784,6 +4991,12 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             Op::Key(spec) => replay_key(reg, spec),
             Op::Command(spec) => replay_command(reg, spec),
             Op::ClientMessage(channel, n) => super::messages::register(reg, &channel, super::hooks::Hook::Wasm(n)),
+            Op::Found(n) => {
+                super::searches::register(reg, super::hooks::Hook::Wasm(n));
+            }
+            Op::Carried(name) => {
+                super::carried::register(reg, &name);
+            }
             Op::Data(scope, key) => {
                 reg.declare_data(&key, scope);
             }

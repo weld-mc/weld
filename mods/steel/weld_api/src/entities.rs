@@ -60,6 +60,8 @@ pub(crate) enum Do {
     StandUp,
     /// Where a player comes back after death.
     Respawn(steel_utils::BlockPos),
+    /// The rest (`asking`).
+    More(super::asking::More),
 }
 
 /// The same with names, as the interface has it.
@@ -88,6 +90,7 @@ pub(crate) enum Ask {
     Sleep(super::hooks::Pos),
     StandUp,
     Respawn(super::hooks::Pos),
+    More(super::asking::More),
 }
 
 macro_rules! find {
@@ -147,6 +150,7 @@ impl Ask {
             Self::Sleep(pos) => Do::Sleep(pos.into()),
             Self::StandUp => Do::StandUp,
             Self::Respawn(pos) => Do::Respawn(pos.into()),
+            Self::More(what) => Do::More(what.check()?),
         })
     }
 }
@@ -217,6 +221,10 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
         if let Err(why) = sent {
             log::error!("[Weld API] `{owner}`: {} isn't sent: {why}", entity.entity_type().key);
         }
+        return;
+    }
+    if let Do::More(what) = what {
+        super::asking::change(owner, &entity, what);
         return;
     }
     if let Do::Give(stack) = what {
@@ -297,7 +305,7 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
             entity.hurt(world, &source, amount);
         }
         Do::Attribute { attribute, name, to, lasting } => super::attributes::change(living, owner, attribute, &name, to, lasting),
-        Do::Value { .. } | Do::Worn { .. } | Do::WearOut { .. } | Do::Advancement { .. } | Do::Play { .. } | Do::Tell(_) | Do::Send { .. } | Do::Give(_) | Do::Sit(..) | Do::Sleep(_) | Do::StandUp | Do::Respawn(_) => {}
+        Do::Value { .. } | Do::Worn { .. } | Do::WearOut { .. } | Do::Advancement { .. } | Do::Play { .. } | Do::Tell(_) | Do::Send { .. } | Do::Give(_) | Do::Sit(..) | Do::Sleep(_) | Do::StandUp | Do::Respawn(_) | Do::More(_) => {}
     }
 }
 
@@ -332,9 +340,28 @@ pub struct EffectLeft {
     pub ticks: i32,
 }
 
+/// What mods told players in tests. For all threads: any test's tick may answer another's search.
+#[cfg(test)]
+static SAID: std::sync::Mutex<Vec<(Uuid, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes a line a mod tells a player, for tests.
+#[cfg(test)]
+pub(crate) fn note(player: &crate::player::Player, message: &str) {
+    super::lock(&SAID).push((player.gameprofile.id(), message.to_owned()));
+}
+
+/// What a player was told since it was last asked.
+#[cfg(test)]
+pub(crate) fn said_to(player: &crate::player::Player) -> Vec<String> {
+    let id = player.gameprofile.id();
+    super::lock(&SAID).extract_if(.., |(to, _)| *to == id).map(|(_, line)| line).collect()
+}
+
 /// A line of chat for a player, or one above their hotbar.
 pub(crate) fn tell(entity: &dyn crate::entity::Entity, message: &str, above_hotbar: bool) {
     if let Some(player) = entity.as_player() {
+        #[cfg(test)]
+        note(player, message);
         let content = text_components::TextComponent::plain(message.to_owned());
         player.send_packet(steel_protocol::packets::game::CSystemChat { content, overlay: above_hotbar });
     }

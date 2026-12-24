@@ -540,6 +540,9 @@ pub(crate) fn tick(player: &Player) {
 
 /// Hook (`before` the statistics in `Player::die`), where the inventory has dropped: what they wear drops too, as armour does.
 pub fn died<S, R>(player: &Player, _source: &S) -> Option<R> {
+    if !player.get_world().get_game_rule(&KEEP_INVENTORY) {
+        super::carried::died(player);
+    }
     if slots().defs.is_empty() || player.game_mode() == GameType::Spectator || player.get_world().get_game_rule(&KEEP_INVENTORY) {
         return None;
     }

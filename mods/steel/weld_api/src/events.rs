@@ -56,6 +56,8 @@ impl Who<'_> {
         self.0.gameprofile.id().to_string()
     }
     pub(crate) fn tell(self, message: &str) {
+        #[cfg(test)]
+        super::entities::note(self.0, message);
         self.0.send_packet(CSystemChat { content: TextComponent::plain(message.to_owned()), overlay: false });
     }
 }

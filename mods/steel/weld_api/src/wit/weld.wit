@@ -91,6 +91,8 @@ interface hooks {
         property: func(name: string) -> option<string>;
         /// This state with one property changed; none if the block has no such property or value (0.1.2).
         with-property: func(name: string, value: string) -> option<block-state>;
+        /// Whether the block is in a tag, by its full name (0.1.19).
+        in-tag: func(tag: string) -> bool;
     }
 
     /// A block's default state, as "minecraft:redstone_lamp"; none if there's no such block (0.1.2).
@@ -107,6 +109,10 @@ interface hooks {
 
     /// How a change works on an attribute (0.1.19): added first, then shares of that, then shares of everything.
     enum change-how { add, multiply-base, multiply-total }
+
+    /// A place, a way or a speed with fractions (0.1.19): x, y, z.
+    type vec3 = tuple<f64, f64, f64>;
+    enum game-mode { survival, creative, adventure, spectator }
 
     /// What a mod does to an entity (0.1.19), when the hook returns.
     variant entity-change {
@@ -151,10 +157,57 @@ interface hooks {
         stand-up,
         /// Where a player comes back after death.
         respawn(pos),
+        /// Added to its speed, in blocks a tick.
+        push(vec3),
+        /// Fire for so many ticks; 0 puts it out.
+        burn(s32),
+        /// Its name, as a name tag gives.
+        name(option<string>),
+        /// Gone, without a death.
+        remove,
+        /// Whether a mob stays when nobody's near.
+        stays(bool),
+        /// A player's: how they play, food and saturation, experience points, up to so many of an item or a #tag.
+        play-as(game-mode),
+        feed(tuple<s32, f32>),
+        give-xp(s32),
+        take-items(tuple<string, u32>),
     }
 
     /// How a mob's `walk-to` goes (0.1.19).
     enum mob-order { waiting, walking, arrived, no-way, took-too-long }
+
+    /// How an entity is now (0.1.19).
+    record entity-state {
+        /// Its feet, its eyes, and the way it looks, one block long.
+        at: vec3,
+        eyes: vec3,
+        looking: vec3,
+        velocity: vec3,
+        /// In degrees, as F3 shows them.
+        yaw: f32,
+        pitch: f32,
+        sneaking: bool,
+        sprinting: bool,
+        on-ground: bool,
+        on-fire: bool,
+        /// Whether it stays when nobody's near.
+        stays: bool,
+        custom-name: option<string>,
+    }
+    /// How a player is now (0.1.19).
+    record player-state { mode: game-mode, food: s32, saturation: f32, xp-level: s32 }
+    /// The nearest thing someone looks at (0.1.19).
+    variant seen-thing { block(tuple<pos, face>), entity(entity-info) }
+
+    /// None when it's gone.
+    entity-now: func(id: string) -> option<entity-state>;
+    /// None when it's gone or no player.
+    player-now: func(id: string) -> option<player-state>;
+    /// The nearest block or entity in front of its eyes, within `range` blocks, at most 128 (0.1.19).
+    entity-looks-at: func(id: string, range: f64) -> option<seen-thing>;
+    /// How many of an item, or of a #tag's, a player has (0.1.19).
+    count-items: func(player-id: string, item: string) -> u32;
 
     /// An entity, by id (0.1.19); none when it's gone.
     find-entity: func(id: string) -> option<entity-info>;
@@ -165,6 +218,9 @@ interface hooks {
     entity-enchantment: func(id: string, enchantment: string) -> u32;
     entity-effect: func(id: string, effect: string) -> option<tuple<u32, s32>>;
     change-entity: func(id: string, what: entity-change);
+    /// Has a player pick an entity up into one of `declare-carried`'s, when the hook returns; and what they carry there (0.1.19).
+    pick-up-entity: func(id: string, name: string, player-id: string);
+    carried: func(player-id: string, name: string) -> option<string>;
     /// What it has in a hand (0.1.19); none when it's gone or that can't be known now.
     entity-held: func(id: string, hand: hand) -> option<held-item>;
     /// What a player wears in extra slots (0.1.19): the slots' names, which of each name (from 0), and the items; in the slots of one name, or
@@ -195,6 +251,20 @@ interface hooks {
         color(u32),
     }
 
+    /// A world's time and weather (0.1.19).
+    record sky {
+        /// Of the day, 0 to 23999, and how many days have gone by.
+        time: s32,
+        day: s64,
+        /// Ticks it has run.
+        age: s64,
+        is-day: bool,
+        raining: bool,
+        thundering: bool,
+    }
+    /// An explosion (0.1.19), in the name of an entity by id.
+    record blast { power: f32, fire: bool, spares-blocks: bool, by: option<string> }
+
     /// The world, for hooks that may change it (0.1.2). Reads are immediate; changes are applied when the
     /// hook returns, in order.
     resource %world {
@@ -209,6 +279,33 @@ interface hooks {
         drop-item: func(pos: pos, item: new-item);
         /// Rolls a loot table and drops what it gives (0.1.19).
         drop-loot: func(pos: pos, table: string);
+        /// Its time and weather, light at a block (all of it now, and of lamps only) and whether it sees the sky (0.1.19).
+        sky: func() -> sky;
+        light: func(pos: pos) -> tuple<u8, u8, bool>;
+        /// The biome; the first free height above a column's ground; none where the land isn't loaded (0.1.19).
+        biome: func(pos: pos) -> option<string>;
+        ground: func(x: s32, z: s32) -> option<s32>;
+        is-loaded: func(pos: pos) -> bool;
+        dimension: func() -> string;
+        /// Entities within so many blocks (at most 128) of a block's middle, of a kind or a #tag, nearest first, at most 256 (0.1.19).
+        entities-near: func(pos: pos, blocks: f64, kind: option<string>) -> list<entity-info>;
+        /// These are done when the hook returns (0.1.19): an explosion in a block's middle, bone meal, the next such time of day (0 to
+        /// 23999), rain and thunder.
+        explode: func(pos: pos, what: blast);
+        grow: func(pos: pos);
+        set-time: func(time: s32);
+        set-raining: func(raining: bool);
+        set-thundering: func(thundering: bool);
+        /// Searches a biome or a structure, by name or #tag, for a player: the answer comes to `call-found` with this handler number, one of
+        /// `on-found`'s (0.1.19). False when it isn't started.
+        find-biome: func(hook: u32, biome: string, %from: pos, player-id: string) -> bool;
+        find-structure: func(hook: u32, structure: string, %from: pos, player-id: string) -> bool;
+        /// The loot table a container waits to be filled from (0.1.19), and one rolled and given to a player when the hook returns.
+        loot-table: func(pos: pos) -> option<string>;
+        give-loot: func(table: string, pos: pos, player-id: string);
+        /// Has a player pick a block up into one of `declare-carried`'s, or put down what they carry, when the hook returns (0.1.19).
+        pick-up-block: func(pos: pos, name: string, player-id: string);
+        put-down: func(name: string, player-id: string, pos: pos);
         /// Puts a new mob at a block (0.1.19), when the hook returns.
         spawn: func(kind: string, pos: pos);
         /// Moves up to `n` items (only `item`, or any) from one block to another, as a hopper would (0.1.18).
@@ -1379,6 +1476,10 @@ interface registrar {
     /// Messages from the mod's client part (0.1.12) on `channel`: handler number `hook`, run through
     /// `call-client-message`.
     on-client-message: func(channel: string, hook: u32);
+    /// A handler of what searches find (0.1.19), run through `call-found`.
+    on-found: func(hook: u32);
+    /// A place on a player for a block or creature they carry (0.1.19).
+    declare-carried: func(name: string);
     /// This mod's id.
     owner: func() -> string;
 }
@@ -1393,7 +1494,7 @@ world weld-mod {
     import registrar;
     import log;
     import hooks;
-    use hooks.{block-state, placing-context, use-context, drops-context, placed-context, neighbor-context, tick-context, block-context, used, drops};
+    use hooks.{pos, block-state, placing-context, use-context, drops-context, placed-context, neighbor-context, tick-context, block-context, used, drops};
     use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event, menu-context, key-context, message-context};
     use hooks.{damage-event, hurt-event, server-event, use-event, use-verdict, chat-event, player-event};
     use hooks.{command-event, suggest-context, effect-context, worn-context, mob-context, mob-use-context};
@@ -1443,6 +1544,8 @@ world weld-mod {
     export call-mob-use: func(hook: u32, ctx: borrow<mob-use-context>) -> bool;
     /// A message from the mod's client part (0.1.12), by handler number.
     export call-client-message: func(hook: u32, data: list<u8>, ctx: borrow<message-context>);
+    /// What a search found (0.1.19): what was searched, the place and which of a tag it is; none when there's none in reach.
+    export call-found: func(hook: u32, what: string, found: option<tuple<pos, string>>, ctx: borrow<message-context>);
     /// Step 9b's events (0.1.14), by handler number.
     export call-entity-damage: func(hook: u32, ev: borrow<damage-event>) -> verdict;
     export call-entity-damaged: func(hook: u32, ev: borrow<hurt-event>);

@@ -531,6 +531,12 @@ pub(crate) fn chunk_finalized(world: &str, cx: i32, cz: i32) {
     }
 }
 
+/// All that's kept for the block at a place, by full key.
+pub(crate) fn of_block(world: &SteelWorld, pos: steel_utils::BlockPos) -> Entries {
+    let (x, y, z) = (pos.x(), pos.y(), pos.z());
+    region_read(&world.key.to_string(), x >> 4, z >> 4, |c| Some(c.blocks.get(&(x, y, z))?.1.clone())).unwrap_or_default()
+}
+
 /// A block is about to change: entries of the block there go if it becomes another block.
 pub(crate) fn block_changing(world: &SteelWorld, pos: steel_utils::BlockPos, new_block: &str) {
     if !ANY_BLOCKS.load(Ordering::Relaxed) {
@@ -1584,8 +1590,13 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn in_use(world: &Arc<crate::world::World>) {
-        super::USES_REGIONS.store(true, std::sync::atomic::Ordering::Relaxed);
         crate::test_support::insert_ready_full_chunk(world, steel_utils::ChunkPos::new(0, 0));
+        started(world);
+    }
+
+    /// The chunk at 0, 0 has its data, as after its load.
+    pub(crate) fn started(world: &Arc<crate::world::World>) {
+        super::USES_REGIONS.store(true, std::sync::atomic::Ordering::Relaxed);
         block_on(super::chunk_started(world, 0, 0));
     }
 

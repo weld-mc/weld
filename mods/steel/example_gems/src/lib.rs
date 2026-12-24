@@ -630,6 +630,83 @@ pub fn register(reg: &mut Registrar) {
     reg.block_tag("minecraft:mineable/axe", chair);
     reg.block_tag("minecraft:mineable/axe", rail);
     reg.block_tag("minecraft:mineable/pickaxe", post);
+
+    // Step 9l-5: asking the world. The Ruby Staff strikes what its holder looks at, up to 24 blocks away, for a ruby a blast: a mob flies off
+    // burning, at a block it goes off without breaking anything. Sneaking, it tells of the place instead.
+    reg.item("ruby_staff").copy_of("minecraft:blaze_rod").model("minecraft:item/blaze_rod").stack_size(1).register();
+    reg.on_item_use(|ev| {
+        if !ev.held().is("example_gems:ruby_staff") {
+            return UseVerdict::Pass;
+        }
+        let (world, player) = (ev.world(), ev.player());
+        if player.is_sneaking() {
+            let near = world.entities_near(ev.pos(), 32.0).list().into_iter().filter(|e| !e.is_player()).count();
+            let biome = world.biome(ev.pos()).unwrap_or_default();
+            ev.tell_player(&format!("{biome}, day {}, light {}, {near} creatures near.", world.day(), world.light(ev.pos())));
+            return UseVerdict::Handled;
+        }
+        let Some(seen) = player.looks_at(24.0) else { return UseVerdict::Handled };
+        if player.game_mode() != Some(GameMode::Creative) {
+            if player.count_items("example_gems:ruby") == 0 {
+                player.show_above_hotbar("The staff needs a ruby.");
+                return UseVerdict::Handled;
+            }
+            player.take_items("example_gems:ruby", 1);
+        }
+        match seen {
+            LookedAt::Entity(e) => {
+                e.push_by(player.looking() * 1.5 + Vec3::new(0.0, 0.5, 0.0));
+                e.set_on_fire(60);
+            }
+            LookedAt::Block { pos, .. } => world.explosion(Pos { y: pos.y + 1, ..pos }, 2.0).spares_blocks().by(&player).explode(),
+        }
+        UseVerdict::Handled
+    });
+
+    // Ruby Gloves pick up a chest with all that's in it, or a creature, and put it down again: only what stands before you, so by sneaking.
+    let held = reg.carried("held");
+    reg.item("ruby_gloves").copy_of("minecraft:leather").model("minecraft:item/leather").stack_size(1).register();
+    // A Ruby Compass looks for the nearest village, or sneaking the nearest ocean.
+    let search = reg.on_found(|ev| match (ev.found_at(), ev.found()) {
+        (Some(at), Some(name)) => ev.tell_player(&format!("The nearest {name} is at {}, {}.", at.x, at.z)),
+        _ => ev.tell_player(&format!("There's no {} near.", ev.what())),
+    });
+    reg.item("ruby_compass").copy_of("minecraft:compass").model("minecraft:item/recovery_compass_00").stack_size(1).register();
+    reg.on_item_use(move |ev| {
+        let (world, player) = (ev.world(), ev.player());
+        if ev.held().is("example_gems:ruby_compass") {
+            let started = if player.is_sneaking() {
+                world.find_biome(&search, "#minecraft:is_ocean", ev.pos(), &player)
+            } else {
+                world.find_structure(&search, "#minecraft:village", ev.pos(), &player)
+            };
+            player.show_above_hotbar(if started { "The compass turns..." } else { "The compass is still turning." });
+            return UseVerdict::Handled;
+        }
+        if !ev.held().is("example_gems:ruby_gloves") {
+            return UseVerdict::Pass;
+        }
+        match (held.what(&player), player.looks_at(4.5)) {
+            (Some(_), Some(LookedAt::Block { pos, face })) => world.put_down(&held, &player, sides(pos)[side(face)]),
+            (None, Some(LookedAt::Entity(e))) => e.pick_up(&held, &player),
+            (None, Some(LookedAt::Block { pos, .. })) if world.block_at(pos).is("minecraft:chest") => world.pick_up_block(pos, &held, &player),
+            (Some(what), _) => player.show_above_hotbar(&format!("You carry {what}.")),
+            _ => return UseVerdict::Pass,
+        }
+        UseVerdict::Handled
+    });
+}
+
+/// Which of `sides` a face looks at.
+const fn side(face: Face) -> usize {
+    match face {
+        Face::East => 0,
+        Face::West => 1,
+        Face::Up => 2,
+        Face::Down => 3,
+        Face::South => 4,
+        Face::North => 5,
+    }
 }
 
 /// The six positions around `p`.
