@@ -53,9 +53,10 @@ pub enum Kind {
     Woke,
     Piston,
     Flow,
+    Eaten,
 }
 
-pub(crate) const KINDS: usize = 12;
+pub(crate) const KINDS: usize = 13;
 
 impl Kind {
     pub(crate) const fn name(self) -> &'static str {
@@ -72,6 +73,7 @@ impl Kind {
             Self::Woke => "on_woke",
             Self::Piston => "on_piston",
             Self::Flow => "on_fluid_flow",
+            Self::Eaten => "on_eaten",
         }
     }
 }
@@ -487,6 +489,16 @@ pub(crate) fn item_dropped(player: &Player, dropped: &Option<Arc<ItemEntity>>) {
     });
 }
 
+/// `before` SteelMC does what eating or drinking up does; called where the advancements are.
+pub(crate) fn eaten(stack: &ItemStack, player: &Player) {
+    tell(Kind::Eaten, || {
+        let mut happening = Happening::new(Kind::Eaten, &player.get_world(), player.block_position());
+        happening.who = Some(shared(player)?);
+        happening.item = stack.copy_with_count(1);
+        Some(happening)
+    });
+}
+
 /// `before` a result slot counts what was made (a grid's, a furnace's): `n` of it were taken.
 pub(crate) fn crafted<S, T, I>(_slot: &S, stack: &&ItemStack, player: &&Player, _stat: &T, _item: &I, n: &i32) -> Option<()> {
     tell(Kind::Crafted, || {
@@ -807,6 +819,22 @@ impl DroppedEvent<'_> {
     #[must_use]
     pub fn thing(&self) -> Option<EntityView<'_>> {
         view(&self.0.other)
+    }
+}
+
+event!(
+    /// What `on_eaten` handlers get: a player has eaten or drunk something up.
+    EatenEvent
+);
+impl EatenEvent<'_> {
+    #[must_use]
+    pub fn player(&self) -> EntityView<'_> {
+        self.0.who()
+    }
+    /// What it was, one of it.
+    #[must_use]
+    pub fn item(&self) -> Held {
+        Held::new(self.0.item.clone())
     }
 }
 

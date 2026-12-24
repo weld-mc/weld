@@ -242,6 +242,22 @@ pub mod happenings {
     }
 
     event!(
+        /// What `on_eaten` handlers get: a player has eaten or drunk something up.
+        EatenEvent
+    );
+    impl EatenEvent<'_> {
+        #[must_use]
+        pub fn player(&self) -> EntityView {
+            who(self.0)
+        }
+        /// What it was, one of it.
+        #[must_use]
+        pub fn item(&self) -> Held {
+            Held(self.0.item())
+        }
+    }
+
+    event!(
         /// What `on_crafted` handlers get: a player took what a crafting grid, a furnace, a stonecutter or the like made.
         CraftedEvent
     );
@@ -3705,6 +3721,7 @@ pub mod recipe_kinds {
 }
 
 pub mod prelude {
+    pub use super::gear::{Gear, GearSet};
     pub use super::recipe_kinds::{KindRecipe, ModRecipeKind};
     pub use super::attributes::{Change, ModAttribute, WornIn};
     pub use super::effects::{EffectContext, ModEffect, ModPotion};
@@ -4438,6 +4455,65 @@ pub mod effects {
     pub fn __call_effect(n: u32, ctx: &host_hooks::EffectContext) {
         let ran = HOOKS.with_borrow(|v| v.get(n as usize).map(|h| h(&EffectContext(ctx))));
         ran.unwrap_or_else(|| panic!("the server asked for effect hook {n}, which this mod never registered"));
+    }
+}
+
+use gear::Gear;
+use loot::{Tier, Tool};
+
+/// Tools, armour and food (step9l.md, 8): `reg.item("ruby_pickaxe").gear(Gear::Pickaxe, Tier::Diamond).made_of("example_gems:ruby")`.
+pub mod gear {
+    use super::loot::{Tier, Tool};
+    use super::{host, wire};
+
+    /// The same file as woven mods'.
+    #[path = "../../../../mods/steel/weld_api/src/gear_model.rs"]
+    pub(crate) mod words;
+    pub use words::{Gear, GearSet, GearSpec};
+
+    pub(crate) fn parts(s: GearSpec) -> host::GearParts {
+        let kind = |g| match g {
+            Gear::Pickaxe => host::GearKind::Pickaxe,
+            Gear::Axe => host::GearKind::Axe,
+            Gear::Shovel => host::GearKind::Shovel,
+            Gear::Hoe => host::GearKind::Hoe,
+            Gear::Sword => host::GearKind::Sword,
+            Gear::Helmet => host::GearKind::Helmet,
+            Gear::Chestplate => host::GearKind::Chestplate,
+            Gear::Leggings => host::GearKind::Leggings,
+            Gear::Boots => host::GearKind::Boots,
+        };
+        let tier = |t| match t {
+            Tier::Wood => wire::Tier::Wood,
+            Tier::Stone => wire::Tier::Stone,
+            Tier::Iron => wire::Tier::Iron,
+            Tier::Diamond => wire::Tier::Diamond,
+            Tier::Netherite => wire::Tier::Netherite,
+        };
+        let tool = |t| match t {
+            Tool::Pickaxe => wire::Tool::Pickaxe,
+            Tool::Axe => wire::Tool::Axe,
+            Tool::Shovel => wire::Tool::Shovel,
+            Tool::Hoe => wire::Tool::Hoe,
+        };
+        host::GearParts {
+            like: s.like.map(|(g, t)| (kind(g), tier(t))),
+            also: s.also.into_iter().map(tool).collect(),
+            made_of: s.made_of,
+            repaired_with: s.repaired_with,
+            speed: s.speed,
+            attack: s.attack,
+            enchantable: s.enchantable,
+            protection: s.protection,
+            toughness: s.toughness,
+            knockback_resistance: s.steady,
+            worn_texture: s.worn_texture,
+            always_edible: s.always_edible,
+            eaten_in: s.eaten_in,
+            drunk: s.drunk,
+            effects: s.effects,
+            leaves: s.leaves,
+        }
     }
 }
 
@@ -6059,7 +6135,24 @@ impl Registrar {
 
     /// Starts a new item, `<mod id>:<name>`. Needs `copy_of`; finish with `register()`.
     pub fn item(&mut self, name: &str) -> ItemBuilder {
-        ItemBuilder { inner: host::ItemBuilder::new(name) }
+        ItemBuilder { inner: host::ItemBuilder::new(name), gear: gear::GearSpec::default() }
+    }
+
+    /// Tools, armour or both of one material, `<name>_pickaxe` to `<name>_boots`, each as vanilla's of that tier, crafted from and repaired with
+    /// the material (an item, or `"#a_mod:a_tag"`). `tune` has the last word on each:
+    /// `reg.gear_set("ruby", Tier::Diamond, "example_gems:ruby", &Gear::ALL, |gear, item| if gear == Gear::Sword { item.attack(8.0, 1.6) } else { item })`.
+    /// The mod ships a picture for each, `textures/item/ruby_pickaxe.png`, and for armour `textures/entity/equipment/humanoid/ruby.png` and
+    /// `humanoid_leggings/ruby.png`.
+    pub fn gear_set(&mut self, name: &str, tier: loot::Tier, material: &str, pieces: &[gear::Gear], tune: impl Fn(gear::Gear, ItemBuilder) -> ItemBuilder) -> gear::GearSet<ModItem> {
+        let mut items = Vec::new();
+        for &gear in pieces {
+            let mut item = self.item(&format!("{name}_{}", gear.name())).gear(gear, tier).made_of(material);
+            if gear.is_armor() {
+                item = item.worn_texture(name);
+            }
+            items.push((gear, tune(gear, item).register()));
+        }
+        gear::GearSet { items }
     }
 
     /// Starts a mod screen, `<mod id>:<name>`.
@@ -6241,6 +6334,14 @@ impl Registrar {
     pub fn on_item_dropped(&mut self, handler: impl Fn(&happenings::DroppedEvent<'_>) + Send + Sync + 'static) {
         happenings::add(host_hooks::Happens::Dropped, false, move |h| {
             handler(&happenings::DroppedEvent(h));
+            events::Verdict::Allow
+        });
+    }
+
+    /// Told when a player has eaten or drunk something up (`ev.player()`, `ev.item()`): `if ev.item().is("example_gems:ruby_pie") { .. }`.
+    pub fn on_eaten(&mut self, handler: impl Fn(&happenings::EatenEvent<'_>) + Send + Sync + 'static) {
+        happenings::add(host_hooks::Happens::Eaten, false, move |h| {
+            handler(&happenings::EatenEvent(h));
             events::Verdict::Allow
         });
     }
@@ -6767,9 +6868,16 @@ pub fn __call_each(n: u32, block: host::OtherBlock) {
 #[must_use = "finish the item with .register()"]
 pub struct ItemBuilder {
     inner: host::ItemBuilder,
+    gear: gear::GearSpec,
 }
 
 impl ItemBuilder {
+    gear::words::gear_words!(gear_spec);
+
+    fn gear_spec(&mut self) -> &mut gear::GearSpec {
+        &mut self.gear
+    }
+
     /// The vanilla item to start from (stack size, food, tool, ...). Required.
     pub fn copy_of(self, key: &str) -> Self {
         self.inner.copy_of(key);
@@ -6850,6 +6958,9 @@ impl ItemBuilder {
     }
     /// Adds the item.
     pub fn register(self) -> ModItem {
+        if self.gear != gear::GearSpec::default() {
+            self.inner.gear(&gear::parts(self.gear));
+        }
         ModItem(self.inner.register())
     }
 }

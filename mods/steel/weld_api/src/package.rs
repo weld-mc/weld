@@ -1014,6 +1014,42 @@ impl weld::api::registrar::HostItemBuilder for State {
             s.places = Some(block);
         }
     }
+    fn gear(&mut self, r: Resource<ItemSpec>, p: weld::api::registrar::GearParts) {
+        use super::gear::{Gear, GearSpec};
+        use weld::api::registrar::GearKind as G;
+        let kind = |g| match g {
+            G::Pickaxe => Gear::Pickaxe,
+            G::Axe => Gear::Axe,
+            G::Shovel => Gear::Shovel,
+            G::Hoe => Gear::Hoe,
+            G::Sword => Gear::Sword,
+            G::Helmet => Gear::Helmet,
+            G::Chestplate => Gear::Chestplate,
+            G::Leggings => Gear::Leggings,
+            G::Boots => Gear::Boots,
+        };
+        let gear = GearSpec {
+            like: p.like.map(|(g, t)| (kind(g), wire::tier(t))),
+            also: p.also.into_iter().map(wire::tool).collect(),
+            made_of: p.made_of,
+            repaired_with: p.repaired_with,
+            speed: p.speed,
+            attack: p.attack,
+            enchantable: p.enchantable,
+            protection: p.protection,
+            toughness: p.toughness,
+            steady: p.knockback_resistance,
+            worn_texture: p.worn_texture,
+            always_edible: p.always_edible,
+            eaten_in: p.eaten_in,
+            drunk: p.drunk,
+            effects: p.effects,
+            leaves: p.leaves,
+        };
+        if let Some(s) = self.item_spec(&r) {
+            s.settings.gear = gear;
+        }
+    }
     fn extra_slot(&mut self, r: Resource<ItemSpec>, slot: String, p: weld::api::registrar::WornParts) {
         let modifiers = p.modifiers.into_iter().map(|(attribute, how, amount)| (attribute, hook_wire::change_how(how), amount)).collect();
         let spec = super::worn_code::WornSpec { keeps: p.keeps_on_death, only_one: p.only_one, modifiers, effects: p.effects };
@@ -1896,6 +1932,7 @@ impl weld::api::registrar::Host for State {
             H::Woke => K::Woke,
             H::Piston => K::Piston,
             H::Flow => K::Flow,
+            H::Eaten => K::Eaten,
         };
         self.ops.push(Op::Happening(kind, across, hook));
     }
@@ -5574,7 +5611,7 @@ pub(crate) mod tests {
         load_packages(&mut reg, vec![package], &[]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         let keys: Vec<_> = reg.out.client.iter().map(|c| c.id.to_string()).collect();
-        assert_eq!(keys, ["hello_wasm:glow_bug_spawn_egg", "hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal", "hello_wasm:tin_isles_portal", "hello_wasm:band", "hello_wasm:dial", "hello_wasm:wire", "hello_wasm:bench", "hello_wasm:tin_bricks", "hello_wasm:tin_bricks", "hello_wasm:tin_brick_stairs", "hello_wasm:tin_brick_stairs", "hello_wasm:tin_brick_wall", "hello_wasm:tin_brick_wall", "hello_wasm:tin_log", "hello_wasm:tin_log", "hello_wasm:tin_wood", "hello_wasm:tin_wood", "hello_wasm:stripped_tin_log", "hello_wasm:stripped_tin_log", "hello_wasm:stripped_tin_wood", "hello_wasm:stripped_tin_wood", "hello_wasm:tin_planks", "hello_wasm:tin_planks", "hello_wasm:tin_stairs", "hello_wasm:tin_stairs", "hello_wasm:tin_slab", "hello_wasm:tin_slab", "hello_wasm:tin_fence", "hello_wasm:tin_fence", "hello_wasm:tin_fence_gate", "hello_wasm:tin_fence_gate", "hello_wasm:tin_door", "hello_wasm:tin_door", "hello_wasm:tin_trapdoor", "hello_wasm:tin_trapdoor", "hello_wasm:tin_pressure_plate", "hello_wasm:tin_pressure_plate", "hello_wasm:tin_leaves", "hello_wasm:tin_leaves", "hello_wasm:tin_sapling", "hello_wasm:tin_sapling", "hello_wasm:tin_beam", "hello_wasm:tin_post", "hello_wasm:tin_sprout", "hello_wasm:tin_seeds"]);
+        assert_eq!(keys, ["hello_wasm:glow_bug_spawn_egg", "hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal", "hello_wasm:tin_isles_portal", "hello_wasm:band", "hello_wasm:dial", "hello_wasm:wire", "hello_wasm:bench", "hello_wasm:tin_bricks", "hello_wasm:tin_bricks", "hello_wasm:tin_brick_stairs", "hello_wasm:tin_brick_stairs", "hello_wasm:tin_brick_wall", "hello_wasm:tin_brick_wall", "hello_wasm:tin_log", "hello_wasm:tin_log", "hello_wasm:tin_wood", "hello_wasm:tin_wood", "hello_wasm:stripped_tin_log", "hello_wasm:stripped_tin_log", "hello_wasm:stripped_tin_wood", "hello_wasm:stripped_tin_wood", "hello_wasm:tin_planks", "hello_wasm:tin_planks", "hello_wasm:tin_stairs", "hello_wasm:tin_stairs", "hello_wasm:tin_slab", "hello_wasm:tin_slab", "hello_wasm:tin_fence", "hello_wasm:tin_fence", "hello_wasm:tin_fence_gate", "hello_wasm:tin_fence_gate", "hello_wasm:tin_door", "hello_wasm:tin_door", "hello_wasm:tin_trapdoor", "hello_wasm:tin_trapdoor", "hello_wasm:tin_pressure_plate", "hello_wasm:tin_pressure_plate", "hello_wasm:tin_leaves", "hello_wasm:tin_leaves", "hello_wasm:tin_sapling", "hello_wasm:tin_sapling", "hello_wasm:tin_beam", "hello_wasm:tin_post", "hello_wasm:tin_pickaxe", "hello_wasm:tin_boots", "hello_wasm:tin_tea", "hello_wasm:tin_sprout", "hello_wasm:tin_seeds"]);
         assert_eq!(reg.out.client.last().unwrap().places.as_ref().map(ToString::to_string).as_deref(), Some("hello_wasm:tin_sprout"));
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         // its sound and particle, and the block that uses the sound (0.1.19)

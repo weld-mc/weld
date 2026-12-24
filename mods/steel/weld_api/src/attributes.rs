@@ -81,7 +81,7 @@ impl Change {
 }
 
 impl WornIn {
-    const fn group(self) -> EquipmentSlotGroup {
+    pub(crate) const fn group(self) -> EquipmentSlotGroup {
         match self {
             Self::Any => EquipmentSlotGroup::Any,
             Self::MainHand => EquipmentSlotGroup::MainHand,

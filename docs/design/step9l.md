@@ -209,6 +209,16 @@ reg.item("ruby_pie").food(6, 0.8).always_edible().eaten_in(40).effect("minecraft
 All components in 26.3, and SteelMC reads them (`equippable`, `attribute_modifiers`, `use_remainder`, `repairable`, `block_transformer`): stripping, tilling and paths go by the item's component, so a copied axe works. Weld may send ten components today (`settings.rs`, `Settings.java`): both lists grow, format 20.
 `worn_texture("ruby")`: `assets/<mod>/equipment/ruby.json`, made by Weld when only the pictures are there. `reg.armor_set("ruby", ..)`, `reg.tool_set("ruby", ..)` once single ones work.
 
+**Built in 9l-8** (`gear.rs`, `gear_model.rs`). Different from above, all *(Claude's)*:
+
+- One word, `.gear(Gear::Pickaxe, Tier::Diamond)`, for tools, swords and armour, in place of `.tool`, `.sword` and `.armor`: it says which of vanilla's items it
+  starts from, so everything else (sounds, enchanting, what it can't mine) is right by itself. Armour of `Tier::Wood` is leather's, of `Tier::Stone` chainmail's.
+- `.made_of(material)`: recipe and repair in one; `gear_set` makes several at once, with `worn_texture` by the set's name, in place of `armor_set` and `tool_set`.
+- `.attack(8.0, 1.6)` is what the tooltip says, not what's added to a player's own.
+- `.also_tool(Tool::Shovel)` wasn't in the design: many mods have a tool that does the work of two.
+- `reg.on_eaten(..)` is for all items (vanilla's too), an event of 9l-6; there's no `.on_eaten` on an item.
+- Not made: how a trimmed piece looks as an item (the mod writes its item file for that), spears, animal armour.
+
 ## 9. P, T: gliding, things thrown
 
 - `.glides()` on a worn slot: SteelMC and the game both ask `equippable` per vanilla slot (`living_entity.rs:2376`): a hook on both sides.

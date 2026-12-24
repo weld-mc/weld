@@ -651,6 +651,14 @@ pub fn register(reg: &mut Registrar) {
     let _ = reg.block("tin_beam").copy_of("minecraft:oak_log").vanilla_behavior().drops(Loot::nothing()).strips_to("tin_post").grows_tree("minecraft:oak").register();
     let _ = reg.block("tin_post").copy_of("minecraft:oak_log").vanilla_behavior().drops(Loot::nothing()).register();
     more_events(reg);
+    // Tools, armour and food (9l-8).
+    let set = reg.gear_set("tin", Tier::Iron, "#minecraft:iron_tool_materials", &[Gear::Pickaxe, Gear::Boots], |gear, item| match gear {
+        Gear::Pickaxe => item.tool_speed(7.0).attack(3.0, 1.5).also_tool(Tool::Shovel).enchantable(20),
+        _ => item.protection(2.5).toughness(1.0).knockback_resistance(0.25),
+    });
+    assert!(set.item(Gear::Boots).is_some() && set.item(Gear::Axe).is_none());
+    reg.item("tin_tea").copy_of("minecraft:stick").drunk().food(1, 0.5).always_edible().eaten_in(10).effect("minecraft:speed", 200, 2, 0.5).leaves("minecraft:glass_bottle").repaired_with("minecraft:stick").durability(3).register();
+    reg.on_eaten(|ev| ev.player().tell(&format!("eaten {}", ev.item().is("minecraft:bread"))));
     // A crop with seeds of another name (9l-7).
     let sprout = reg.block("tin_sprout").copy_of("minecraft:wheat").crop(1).drops(Loot::nothing()).register();
     reg.item("tin_seeds").copy_of("minecraft:wheat_seeds").places(sprout).register();

@@ -55,6 +55,11 @@ Design: `docs/design/step9l.md`.
   `.accepts_recipe(polishing)` takes only what some recipe uses.
 - **Crops**: `reg.block("ruby_sprout").copy_of("minecraft:wheat").crop(3)` grows as wheat does, bone meal and all; `.grows("age")` for a block with states of
   its own. `reg.item("ruby_seeds").places(sprout)`: an item that places a block with another name.
+- **Tools and armour**: `reg.item("ruby_pickaxe").gear(Gear::Pickaxe, Tier::Diamond).made_of("example_gems:ruby")` is vanilla's of that tier with a recipe,
+  tags, repair and model made; `.tool_speed(9.0)`, `.attack(8.0, 1.6)`, `.also_tool(Tool::Shovel)`, `.protection(4.0)`, `.toughness(3.0)`,
+  `.knockback_resistance(0.1)`, `.enchantable(18)`, `.worn_texture("ruby")`. `reg.gear_set("ruby", Tier::Diamond, "example_gems:ruby", &Gear::ALL, ..)` is
+  all nine at once.
+- **Food**: `.always_edible()`, `.eaten_in(20)`, `.drunk()`, `.effect("minecraft:regeneration", 100, 2, 1.0)`, `.leaves("minecraft:bowl")`; `reg.on_eaten(..)`.
 - **Weld Client** 0.1.15 (bundle format 20) is needed where a mod has such blocks.
 - Example Gems: a **ruby door**, a **ruby bloom**, a **ruby chair** (a click with wool lays a cushion on it), a **ruby lamp post**, a **ruby rail** and a **ruby bedroll**; **ruby bricks** with stairs, slab and wall, and
   **gemwood**, a kind of wood; a **ruby staff**, **ruby gloves** that carry chests and creatures, and a **ruby compass** that finds a village; ruby blocks

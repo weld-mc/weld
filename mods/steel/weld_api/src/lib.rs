@@ -51,6 +51,9 @@ use text_components::TextComponent;
 mod block_kinds;
 pub mod asking;
 mod asking_model;
+pub mod gear;
+use gear::Gear;
+use loot::{Tier, Tool};
 pub mod recipe_kinds;
 mod recipe_model;
 mod crops;
@@ -320,6 +323,8 @@ pub struct Registered {
     pub migrations: migrate::Migrations,
     /// The sets of blocks and kinds of wood (`Registrar::block_set`, `::wood`).
     pub sets: Vec<block_set::Made>,
+    /// Tools, armour and food, for their recipes and looks.
+    pub gear: Vec<gear::Made>,
     /// What an axe makes of a block, by its number (`BlockBuilder::strips_to`).
     pub(crate) strips: std::collections::HashMap<usize, BlockRef>,
     /// The WebAssembly mods loaded from `mods/` (after the woven mods), in load order.
@@ -463,6 +468,7 @@ impl Registered {
             (17, !self.mobs.is_empty()),
             (18, !self.slots.defs.is_empty()),
             (20, self.client.iter().any(|e| e.own.is_some() || e.places.is_some())),
+            (20, items(|e| e.components.iter().any(|c| ["tool", "enchantable", "repairable", "equippable", "use_remainder"].contains(&&*c.path)))),
             (19, self.client.iter().any(|e| e.kind == Kind::Block && !block_kinds::plain(&e.copy_of))),
         ])
     }
@@ -1309,6 +1315,14 @@ impl<'a> Registrar<'a> {
             events::Verdict::Allow
         });
     }
+
+    /// Told when a player has eaten or drunk something up (`ev.player()`, `ev.item()`): `if ev.item().is("example_gems:ruby_pie") { .. }`.
+    pub fn on_eaten(&mut self, handler: impl Fn(&happenings::EatenEvent<'_>) + Send + Sync + 'static) {
+        self.happens(happenings::Kind::Eaten, move |h| {
+            handler(&happenings::EatenEvent(h));
+            events::Verdict::Allow
+        });
+    }
     /// After a player took what a grid, a furnace or the like made, when the tick ends.
     pub fn on_crafted(&mut self, handler: impl Fn(&happenings::CraftedEvent<'_>) + Send + Sync + 'static) {
         self.happens(happenings::Kind::Crafted, move |h| {
@@ -1913,6 +1927,12 @@ pub struct ItemBuilder<'r, 'a> {
 }
 
 impl ItemBuilder<'_, '_> {
+    gear::words::gear_words!(gear_spec);
+
+    fn gear_spec(&mut self) -> &mut gear::GearSpec {
+        &mut self.settings.gear
+    }
+
     /// It places this block, though it has a name of its own, as seeds do: `reg.item("tomato_seeds").copy_of("minecraft:wheat_seeds")
     /// .places(tomatoes)`. The block needs no `block_item` then.
     pub fn places(mut self, block: ModBlock) -> Self {
@@ -2009,10 +2029,15 @@ impl ItemBuilder<'_, '_> {
     }
 
     /// Adds the item.
-    pub fn register(self) -> ModItem {
+    pub fn register(mut self) -> ModItem {
         let reg = self.reg;
         let Some(key) = reg.own_key(&self.name) else { return ModItem(None) };
-        let Some(copy_key) = self.copy_of else {
+        let of_its_kind = self.settings.gear.like.map(|(gear, tier)| gear.vanilla(tier));
+        if of_its_kind.is_some() && self.copy_of.is_some() {
+            reg.error(format_args!("item \"{key}\" has both `copy_of` and `gear`: each says what it starts from"));
+            return ModItem(None);
+        }
+        let Some(copy_key) = self.copy_of.or(of_its_kind) else {
             reg.error(format_args!("item \"{key}\" needs `copy_of` (the vanilla item it starts from)"));
             return ModItem(None);
         };
@@ -2051,6 +2076,8 @@ impl ItemBuilder<'_, '_> {
             provides?.put(&mut item.components, &mut changed);
             Ok(changed)
         });
+        let spec = std::mem::take(&mut self.settings.gear);
+        let changed = changed.and_then(|mut c| gear::apply(reg, &key, &spec, &mut item, &mut c).map(|()| c));
         let components = match changed {
             Ok(c) => c,
             Err(why) => {
@@ -2076,6 +2103,7 @@ impl ItemBuilder<'_, '_> {
             reg.item_behaviors.push((reg.owner, item, Box::new(move |_: ItemRef| -> Box<dyn ItemBehavior> { Box::new(BlockItem::new(block)) })));
         }
         reg.out.items.push(item);
+        gear::tag(reg, &spec, ModItem(Some(item)));
         reg.wears(item, self.worn);
         reg.out.look_alikes.push(LookAlike { kind: Kind::Item, modded: key.clone(), vanilla: shown.key.clone() });
         reg.out.client.push(ClientEntry {
@@ -2260,6 +2288,7 @@ fn register_all(registry: &mut Registry) {
 pub(crate) fn data_and_late_pass(reg: &mut Registrar<'_>, woven: &[&str]) {
     let mut files = data::files(reg, woven);
     block_set::recipes(&reg.out, &mut files);
+    gear::recipes(&reg.out, &mut files);
     // Entries first: the tags name them.
     data::entries::apply(reg, &files);
     features::apply(reg, &files);
@@ -2392,7 +2421,7 @@ pub fn start_check(
     });
     if let (Ok(()), Some(r)) = (&outcome, registered()) {
         let assets = bundle::assets(r);
-        for why in sounds::warnings(r, &assets).into_iter().chain(particles::warnings(r, &assets)).chain(effects::warnings(r, &assets)).chain(block_set::warnings(r, &assets)).chain(data::entries::warnings(&r.data, &steel_registry::REGISTRY, &assets)) {
+        for why in sounds::warnings(r, &assets).into_iter().chain(particles::warnings(r, &assets)).chain(effects::warnings(r, &assets)).chain(block_set::warnings(r, &assets)).chain(gear::warnings(r, &assets)).chain(data::entries::warnings(&r.data, &steel_registry::REGISTRY, &assets)) {
             log::warn!("[Weld API] {why}");
         }
     }

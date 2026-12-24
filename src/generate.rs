@@ -377,6 +377,11 @@ pub mod weld_mod {
         pub use super::super::weld_api::sounds::{BlockSounds, Sound, SoundBuilder, SoundKind, WorldSound};
     }
 
+    /// Tools, armour and food: which, and a set of them (`ItemBuilder::gear`, `Registrar::gear_set`).
+    pub mod gear {
+        pub use super::super::weld_api::gear::{Gear, GearSet};
+    }
+
     /// Attributes: their builders and handle, how a change works and where an item is worn (`Registrar::attribute`).
     pub mod attributes {
         pub use super::super::weld_api::attributes::{AttributeBuilder, AttributeChange, Change, ModAttribute, WornIn};
@@ -482,7 +487,7 @@ pub mod weld_mod {
     /// More events: placing, explosions, creatures that come and go, picking up, dropping, crafting, sleeping, pistons, fluids.
     pub mod happenings {
         pub use super::super::weld_api::happenings::{
-            Across, CraftedEvent, DespawnEvent, DroppedEvent, ExplosionEvent, FlowEvent, PickupEvent,
+            Across, CraftedEvent, DespawnEvent, DroppedEvent, EatenEvent, ExplosionEvent, FlowEvent, PickupEvent,
             PistonEvent, PlaceEvent, ProjectileHitEvent, SleepEvent, SpawnEvent, WokeEvent,
         };
     }
@@ -515,6 +520,7 @@ pub mod weld_mod {
         pub use super::dimensions::{Land, ModDimension, Portal};
         pub use super::asking::{FoundEvent, GameMode, LookedAt, ModCarried, ModSearch, Vec3};
         pub use super::block_set::{ModBlockSet, Piece};
+        pub use super::gear::{Gear, GearSet};
         pub use super::recipe_kinds::{KindRecipe, ModRecipeKind};
         pub use super::features::Step;
         pub use super::events_ii::{EntityView, UseVerdict};

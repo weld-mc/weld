@@ -96,6 +96,9 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.15.jar` (branch `holiday` t
 | 89 | 9l-7 | Put quartz blocks and rubies in the Ruby Polisher, then dirt; also with a hopper on top | Rubies and quartz blocks go in and come out polished (quartz as smooth quartz); dirt stays out, by hand, shift-click and hopper |
 | 90 | 9l-7 | Craft Ruby Seeds (ruby + wheat seeds), plant them on farmland and on grass, use bone meal | They only go on farmland; the sprouts grow in four pictures; ripe ones give a ruby and one or two seeds, younger ones one seed |
 | 91 | 9l-7 | Middle-click a sprout; take the farmland away under it | You get Ruby Seeds; the sprout breaks |
+| 92 | 9l-8 | Craft ruby tools and armour as you would diamond ones; look at the tooltips | The sword says 8 attack damage; armour has toughness 3; the shovel also digs hay and leaves fast |
+| 93 | 9l-8 | Put the ruby armour on, look at yourself (F5); enchant a piece; repair one with a ruby in an anvil | It is seen on you, red; the enchantments are those vanilla's would get; rubies repair it, diamonds don't |
+| 94 | 9l-8 | Craft a Ruby Pie (pumpkin pie, ruby, bowl) and eat it with a full stomach | It goes down in a second, heals for five seconds and leaves a bowl |
 
 ## Decided by Claude meanwhile (easy to change)
 

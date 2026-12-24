@@ -560,6 +560,23 @@ pub fn register(reg: &mut Registrar) {
         .vanilla_behavior()
         .register();
     reg.block_item(door);
+    // Step 9l-8: tools and armour as diamond's but for a few numbers, crafted from rubies and repaired with them; recipes, tags and models are
+    // made. (The pickaxe above came first, with files of its own.) The shovel digs what a hoe does too.
+    let pieces = [Gear::Axe, Gear::Shovel, Gear::Hoe, Gear::Sword, Gear::Helmet, Gear::Chestplate, Gear::Leggings, Gear::Boots];
+    reg.gear_set("ruby", Tier::Diamond, "example_gems:ruby", &pieces, |gear, item| match gear {
+        Gear::Sword => item.attack(8.0, 1.6),
+        Gear::Shovel => item.tool_speed(9.0).also_tool(Tool::Hoe),
+        gear if gear.is_armor() => item.toughness(3.0).enchantable(18),
+        _ => item,
+    });
+    // A pie that anybody can eat, quickly; it heals, and leaves its bowl.
+    reg.item("ruby_pie").copy_of("minecraft:pumpkin_pie").stack_size(16).always_edible().eaten_in(20).effect("minecraft:regeneration", 100, 2, 1.0).leaves("minecraft:bowl").register();
+    reg.on_eaten(|ev| {
+        if ev.item().is("example_gems:ruby_pie") {
+            ev.player().show_above_hotbar("That was a good pie.");
+        }
+    });
+
     // Step 9l-7: a crop. Ruby seeds grow on farmland as wheat does, in three steps, and give a ruby when ripe (its loot table asks for the age).
     let sprout = reg.block("ruby_sprout").copy_of("minecraft:wheat").crop(3).register();
     reg.item("ruby_seeds").copy_of("minecraft:wheat_seeds").places(sprout).register();

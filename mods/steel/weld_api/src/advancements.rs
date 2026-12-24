@@ -511,6 +511,9 @@ pub(crate) fn died(victim: &dyn LivingEntity, source: &DamageSource) {
 
 /// `before` the `emit_consume_particles_and_sounds` call in `finish_consuming_stack`: eaten or drunk up.
 pub(crate) fn item_consumed<R>(stack: &&ItemStack, _world: &&Arc<SteelWorld>, user: &&dyn LivingEntity) -> Option<R> {
+    if let Some(player) = user.as_player() {
+        super::happenings::eaten(stack, player);
+    }
     if let Some(player) = user.as_player()
         && waits(player.gameprofile.id(), 6)
     {

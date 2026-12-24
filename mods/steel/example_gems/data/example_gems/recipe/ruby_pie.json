@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "minecraft:pumpkin_pie",
+    "example_gems:ruby",
+    "minecraft:bowl"
+  ],
+  "result": {
+    "id": "example_gems:ruby_pie"
+  }
+}

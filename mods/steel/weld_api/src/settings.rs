@@ -30,6 +30,11 @@ pub const ALLOWED_COMPONENTS: &[&str] = &[
     "minecraft:provides_trim_material",
     "minecraft:jukebox_playable",
     "minecraft:provides_banner_patterns",
+    "minecraft:tool",
+    "minecraft:enchantable",
+    "minecraft:repairable",
+    "minecraft:equippable",
+    "minecraft:use_remainder",
 ];
 
 /// The largest stack vanilla allows.
@@ -48,6 +53,8 @@ pub struct ItemSettings {
     pub banner_patterns: Option<String>,
     /// Attribute, how, amount, where (`ItemBuilder::modifier`).
     pub modifiers: Vec<(String, super::attributes::Change, f64, super::attributes::WornIn)>,
+    /// What makes it a tool, armour or a meal (`gear`).
+    pub gear: super::gear::GearSpec,
 }
 
 impl ItemSettings {

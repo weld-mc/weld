@@ -757,8 +757,8 @@ interface hooks {
         tell: func(player-id: string, message: string);
     }
 
-    /// More events (0.1.19). Told after it happened: `dropped`, `crafted`, `woke`; the others are asked before.
-    enum happens { place, explosion, spawn, despawn, pickup, dropped, crafted, hit, sleep, woke, piston, flow }
+    /// More events (0.1.19). Told after it happened: `dropped`, `crafted`, `woke`, `eaten`; the others are asked before.
+    enum happens { place, explosion, spawn, despawn, pickup, dropped, crafted, hit, sleep, woke, piston, flow, eaten }
 
     /// What `on-happening` gets (0.1.19): what each kind fills in is said with it.
     resource happening {
@@ -1329,6 +1329,33 @@ interface registrar {
     }
 
     /// An item being built; finish with `register`.
+    enum gear-kind { pickaxe, axe, shovel, hoe, sword, helmet, chestplate, leggings, boots }
+    /// What makes an item a tool, armour or a meal (0.1.19); what isn't there stays as the item it starts from has it.
+    record gear-parts {
+        /// Starts from vanilla's of that tier, in place of `copy-of`.
+        like: option<tuple<gear-kind, tier>>,
+        /// It mines what these do too.
+        also: list<tool>,
+        /// An item, or `#` and a tag: what it's crafted from, and what repairs it.
+        made-of: option<string>,
+        repaired-with: option<string>,
+        speed: option<f32>,
+        /// Damage and hits a second, as the tooltip tells them.
+        attack: option<tuple<f64, f64>>,
+        enchantable: option<u32>,
+        protection: option<f64>,
+        toughness: option<f64>,
+        knockback-resistance: option<f64>,
+        worn-texture: option<string>,
+        always-edible: bool,
+        /// Ticks.
+        eaten-in: option<u32>,
+        drunk: bool,
+        /// Effect, ticks, level (1 and up), chance.
+        effects: list<tuple<string, u32, u32, f32>>,
+        leaves: option<string>,
+    }
+
     resource item-builder {
         constructor(name: string);
         copy-of: func(key: string);
@@ -1348,6 +1375,8 @@ interface registrar {
         trim-material: func(name: string);
         plays: func(song: string);
         banner-patterns: func(patterns: string);
+        /// A tool, armour or a meal (0.1.19).
+        gear: func(parts: gear-parts);
         /// It's worn in an extra slot (0.1.19): an agreed name, the mod's own, or another mod's "gems:socket".
         extra-slot: func(slot: string, parts: worn-parts);
         /// The block it places, as seeds do (0.1.19).

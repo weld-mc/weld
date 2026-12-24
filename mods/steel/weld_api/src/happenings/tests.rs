@@ -281,3 +281,19 @@ fn a_package_hears_and_stops_the_same() {
     assert!(sleeps(&player, BlockPos::new(8, 65, 2)));
     assert_eq!(said(), ["sleep 65"]);
 }
+
+#[test]
+fn what_is_eaten_is_told() {
+    let (_t, player) = field("weld_happens_eaten");
+    let heard = Heard::default();
+    let note = heard.clone();
+    let _events = on(&[(Kind::Eaten, false)], move |h| {
+        let ev = EatenEvent(h);
+        note.note(format!("{} {} {}", ev.player().is_player(), ev.item().is("minecraft:bread"), ev.item().count()));
+        Verdict::Allow
+    });
+    eaten(&ItemStack::with_count(&vanilla_items::BREAD, 7), &player);
+    assert!(heard.take().is_empty(), "when the tick ends");
+    settle();
+    assert_eq!(heard.take(), ["true true 1"]);
+}
