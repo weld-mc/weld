@@ -1435,6 +1435,7 @@ pub(crate) fn work_as(world: &Arc<World>, pos: BlockPos, package: Option<(ModRef
 /// order of their first block (as `hooks::flush_random_ticks`).
 pub fn flush_block_ticks(world: &Arc<World>, _ticked: &mut ()) {
     run_block_ticks(world);
+    super::spawning::tick(world);
 }
 
 /// `flush_block_ticks`' work (also for tests, which run the tickers alone).

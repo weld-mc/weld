@@ -1,0 +1,84 @@
+{
+	"format_version": "1.8.0",
+	"animations": {
+		"animation.ruby_beetle.idle": {
+			"loop": true,
+			"animation_length": 3,
+			"bones": {
+				"head": {
+					"rotation": {
+						"0.0": [0, 0, 0],
+						"0.75": [0, 0, 4],
+						"2.25": [0, 0, -4],
+						"3.0": [0, 0, 0]
+					}
+				}
+			}
+		},
+		"animation.ruby_beetle.walk": {
+			"loop": true,
+			"animation_length": 1,
+			"bones": {
+				"right_front_leg": {
+					"rotation": {
+						"0.0": [0, 18, 0],
+						"0.5": [0, -18, 0],
+						"1.0": [0, 18, 0]
+					}
+				},
+				"right_middle_leg": {
+					"rotation": {
+						"0.0": [0, -18, 0],
+						"0.5": [0, 18, 0],
+						"1.0": [0, -18, 0]
+					}
+				},
+				"right_back_leg": {
+					"rotation": {
+						"0.0": [0, 18, 0],
+						"0.5": [0, -18, 0],
+						"1.0": [0, 18, 0]
+					}
+				},
+				"left_front_leg": {
+					"rotation": {
+						"0.0": [0, -18, 0],
+						"0.5": [0, 18, 0],
+						"1.0": [0, -18, 0]
+					}
+				},
+				"left_middle_leg": {
+					"rotation": {
+						"0.0": [0, 18, 0],
+						"0.5": [0, -18, 0],
+						"1.0": [0, 18, 0]
+					}
+				},
+				"left_back_leg": {
+					"rotation": {
+						"0.0": [0, -18, 0],
+						"0.5": [0, 18, 0],
+						"1.0": [0, -18, 0]
+					}
+				}
+			}
+		},
+		"animation.ruby_beetle.death": {
+			"loop": "hold_on_last_frame",
+			"animation_length": 0.8,
+			"bones": {
+				"root": {
+					"rotation": {
+						"0.0": [0, 0, 0],
+						"0.5": [0, 0, 180]
+					},
+					"position": {
+						"0.0": [0, 0, 0],
+						"0.25": [0, 6, 0],
+						"0.5": [0, 7, 0]
+					}
+				}
+			}
+		}
+	}
+}

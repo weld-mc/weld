@@ -29,6 +29,7 @@ pub(crate) enum Do {
     Effect { effect: MobEffectRef, ticks: i32, level: u32 },
     EndEffect(MobEffectRef),
     Heal(f32),
+    Young(bool),
     Hurt { kind: DamageTypeRef, amount: f32, by: Option<Uuid> },
     Attribute { attribute: AttributeRef, name: String, to: Option<(Change, f64)>, lasting: bool },
     /// An advancement, or one condition of it, given or taken (`advancements`).
@@ -45,6 +46,7 @@ pub(crate) enum Ask {
     Effect { effect: String, ticks: i32, level: u32 },
     EndEffect(String),
     Heal(f32),
+    Young(bool),
     Hurt { kind: String, amount: f32, by: Option<String> },
     Attribute { attribute: String, name: String, to: Option<(Change, f64)>, lasting: bool },
     Advancement { name: String, part: Option<String>, give: bool },
@@ -78,6 +80,7 @@ impl Ask {
             Self::Effect { effect, ticks, level } => Do::Effect { effect: find!(mob_effects, &effect, "an effect")?, ticks, level },
             Self::EndEffect(effect) => Do::EndEffect(find!(mob_effects, &effect, "an effect")?),
             Self::Heal(amount) => Do::Heal(number(amount)?),
+            Self::Young(young) => Do::Young(young),
             Self::Hurt { kind, amount, by } => {
                 let by = by.map(|id| uuid(&id)).transpose()?;
                 Do::Hurt { kind: find!(damage_types, &kind, "a kind of damage")?, amount: number(amount)?, by }
@@ -171,6 +174,11 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
             living.remove_mob_effect(effect);
         }
         Do::Heal(amount) => living.heal(amount),
+        Do::Young(young) => {
+            if let Some(ageable) = entity.as_ageable_mob().filter(|a| crate::entity::AgeableMob::is_baby(*a) != young) {
+                ageable.set_age(if young { ageable.get_baby_start_age() } else { 0 });
+            }
+        }
         Do::Hurt { kind, amount, by } => {
             let source = match by.and_then(|id| find_in(world, &id)) {
                 Some(by) => DamageSource::direct(kind, by),
@@ -260,6 +268,15 @@ impl EntityView<'_> {
     /// Heals it, when the hook returns: 2.0 is one heart. The dead stay dead.
     pub fn heal(&self, amount: f32) {
         self.ask(Ask::Heal(amount));
+    }
+    /// Whether it's a young one.
+    #[must_use]
+    pub fn is_baby(&self) -> bool {
+        self.entity().as_living_entity().is_some_and(crate::entity::LivingEntity::is_baby)
+    }
+    /// Makes an animal a young one, which grows up in 20 minutes, or a grown one, when the hook returns. Nothing for what has no young.
+    pub fn set_baby(&self, baby: bool) {
+        self.ask(Ask::Young(baby));
     }
     /// Plays one of a mod's mob's own animations, by its name in the mob's file, for who sees it; again starts it over. One that
     /// loops plays until `stop_playing`. "idle", "walk" and "death" play by themselves.

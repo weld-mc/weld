@@ -442,6 +442,8 @@ pub fn register(reg: &mut Registrar) {
         .targets(|t| t.who_hurt_me().nearest("minecraft:blaze"))
         .drops(Loot::new().item("example_gems:ruby").count(1..=3))
         .spawn_egg()
+        // A few live in the mountains, and a new one comes now and then where there's none left.
+        .spawn(Spawn::in_biomes("#minecraft:is_mountain").in_new_chunks(2.0).up_to(1).every(300))
         .on_tick(100, move |ctx| {
             let (me, at) = (ctx.me(), ctx.pos());
             me.heal(1.0);
@@ -463,6 +465,18 @@ pub fn register(reg: &mut Registrar) {
         })
         // Its walk, its blow and its end play by themselves; this one when it's hit.
         .on_hurt(|ev| ev.entity().play("shiver"))
+        .register();
+
+    // And a ruby beetle, an animal: it follows whoever holds a ruby, an apple or sweet berries, and two that were fed have a young one.
+    reg.animal("ruby_beetle")
+        .size(0.8, 0.5)
+        .health(6.0)
+        .sounds(MobSounds::of("minecraft:silverfish"))
+        .food("#example_gems:beetle_food")
+        .goals(|g| g.like_a_cow())
+        .drops(Loot::new().chance(0.25, |l| l.item("example_gems:ruby")))
+        .spawn_egg()
+        .spawn(Spawn::in_biomes("#minecraft:is_forest").in_new_chunks(4.0).group(2..=4))
         .register();
 }
 

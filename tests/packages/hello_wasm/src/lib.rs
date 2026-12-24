@@ -106,6 +106,7 @@ pub fn register(reg: &mut Registrar) {
         .targets(|t| t.who_hurt_me().nearest("minecraft:player"))
         .drops(Loot::new().item("minecraft:glowstone_dust").count(1..=2))
         .spawn_egg()
+        .spawn(Spawn::in_biomes("#minecraft:is_forest").and_in("minecraft:plains").up_to(3).every(30).group(1..=2))
         .on_use(move |ctx| {
             let n = if ctx.held().is("minecraft:glowstone_dust") { ctx.take_held(2) } else { 0 };
             if n > 0 {
@@ -123,6 +124,7 @@ pub fn register(reg: &mut Registrar) {
         })
         .register();
     reg.migrate_rename("old_bug", bug);
+    let _ = reg.animal("glow_moth").food("minecraft:sugar").food("#minecraft:cow_food").goals(|g| g.like_a_cow()).register();
     let _ = reg.particle("glint").glows().rises().tint(0x123456).register();
     let block = reg
         .block("glow_block")

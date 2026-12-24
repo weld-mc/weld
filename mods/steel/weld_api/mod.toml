@@ -151,6 +151,16 @@ call = "tick"
 count = 1
 hook = "flush_block_ticks"
 
+# Mods' mobs of new land (`Spawn::in_new_chunks`), after vanilla's animals.
+[[inject]]
+file = "steel-core/src/worldgen/stages/spawn.rs"
+target = "generate"
+at = "after"
+call = "spawn_original_mobs"
+count = 1
+call_args = true
+hook = "new_chunk"
+
 # Mobs' animations a mod asked for (`play`) go out after the tick's own packets about entities, so the game knows the mob.
 [[inject]]
 file = "steel-core/src/world/mod.rs"

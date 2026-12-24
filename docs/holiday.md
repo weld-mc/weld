@@ -51,6 +51,9 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.14.jar` (branch `holiday` t
 | 44 | 9i-3 | Hit the golem, then kill it | It shivers at each hit, a moment only; it falls over on its face and is gone after a second |
 | 45 | 9i-4 | Hit a golem (in survival), then right-click it holding rubies | One ruby gone, a repair sound, it looks at you, and it takes more hits again. A whole golem takes no ruby |
 | 46 | 9i-4 | Hit a golem and run about 20 blocks, out of its sight, until it gives up | It walks back to where it was made |
+| 47 | 9i-6 | Fly over mountains nobody has been to | A ruby golem stands about here and there (about two in 100 chunks) |
+| 48 | 9i-7 | Two ruby beetles from the egg, hold a ruby near them, then feed both | They follow you; hearts, then a small beetle beside them |
+| 49 | 9i-7 | Feed the small one with apples, and use an apple on a grown one twice | It grows sooner; the second apple isn't eaten by the beetle |
 
 ## Decided by Claude meanwhile (easy to change)
 
@@ -88,3 +91,6 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.14.jar` (branch `holiday` t
   `walk_to` half a minute at most.
 - When a removed mod's mob was what a player rode, and somebody else rode it too, the player sits on that one afterwards (it had
   nowhere else to be saved).
+- A mob with `.in_new_chunks(..)` alone comes with new land only; without both numbers, up to 4 near a player. Two mods' mobs don't share a
+  limit: each has its own.
+- A young animal is the grown one's model at half its size; a model of its own for the young can come later.

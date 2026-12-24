@@ -4,10 +4,12 @@
 //!   description (`MobDef`). `mob_factories` puts it in SteelMC's table for each.
 //! - **Monster or not** is the description's to say, so `as_monster` and `as_enemy` are answered here, and what SteelMC
 //!   leaves to each monster's own code (sounds, loot, light) asks the kind.
+//! - **Animal or not** in the same way: `as_animal` and `as_ageable_mob`. The synced data is a squid's, which is a mob's with the two
+//!   values of an ageable one; those are only sent when set.
 //! - **Attributes** are vanilla's whole list for a mob with the described ones over it: SteelMC panics on a missing one.
 //! - **Drops** are a loot table of their own, `<mod>:entities/<name>`; SteelMC would look in vanilla's namespace.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, OnceLock, Weak};
 
 use glam::DVec3;
@@ -18,9 +20,10 @@ use steel_registry::data_components::components::{CustomData, EntityData};
 use steel_registry::data_components::vanilla_components::ENTITY_DATA;
 use steel_registry::entity_data::EntityPose;
 use steel_registry::entity_type::{EntityDimensions, EntityType, EntityTypeRef, MobCategory};
+use steel_registry::item_stack::ItemStack;
 use steel_registry::items::{Item, ItemRef};
 use steel_registry::sound_event::SoundEventRef;
-use steel_registry::vanilla_entity_data::EndermiteEntityData;
+use steel_registry::vanilla_entity_data::SquidEntityData;
 use steel_registry::{REGISTRY, RegistryExt as _, TaggedRegistryExt as _, vanilla_attributes, vanilla_entities};
 use steel_utils::codec::VarInt;
 use steel_utils::locks::SyncMutex;
@@ -32,20 +35,20 @@ use steel_utils::{BlockPos, BlockStateId, Downcast as _, DowncastType, DowncastT
 use crate::behavior::InteractionResult;
 use crate::behavior::items::SpawnEggItem;
 use crate::entity::ai::goal::{
-    FloatGoal, Goal as SteelGoal, HurtByTargetGoal, LookAtPlayerGoal, MeleeAttackGoal, NearestAttackableTargetGoal, PanicGoal,
-    RandomLookAroundGoal, WaterAvoidingRandomStrollGoal,
+    BreedGoal, FloatGoal, FollowParentGoal, Goal as SteelGoal, HurtByTargetGoal, LookAtPlayerGoal, MeleeAttackGoal, NearestAttackableTargetGoal, PanicGoal,
+    RandomLookAroundGoal, TemptGoal, WaterAvoidingRandomStrollGoal,
 };
 use crate::entity::ai::goal::leap_at_target::LeapAtTargetGoal;
 use crate::entity::ai::goal::selector::GoalControls;
 use crate::entity::damage::DamageSource;
 use crate::entity::{
-    DefaultEntityPush, Enemy, Entity, EntityBase, EntityBaseLoad, EntityRegistry, EntitySyncedData, LivingEntity, LivingEntityBase, Mob, MobBase, Monster,
-    PathfinderMob, SharedEntity, sync_dirty_mob_effects,
+    AgeableMob, AgeableMobBase, Animal, AnimalBase, DefaultEntityPush, Enemy, Entity, EntityBase, EntityBaseLoad, EntityRegistry, EntitySpawnReason, EntitySyncedData, LivingEntity, LivingEntityBase, Mob, MobBase, Monster,
+    PathfinderMob, SharedEntity, SpawnGroupData, sync_dirty_mob_effects,
 };
 use crate::loot::{LOOT_TABLES, LootTableRef};
 use crate::physics::MoveResult;
 use crate::player::Player;
-use crate::world::World;
+use crate::world::{DifficultyInstance, World};
 
 use super::loot::Loot;
 use super::hooks::{Hook, ModRef};
@@ -61,7 +64,7 @@ use super::{ClientEntry, Kind, LookAlike, Registered, Registrar};
 mod words;
 pub(crate) use words::{Goal, Target};
 pub use super::mob_code::{MobContext, MobUseContext};
-pub use words::{Goals, MobKind, MobSounds, MobSpec, ModMob, Order, Targets};
+pub use words::{Goals, MobKind, MobSounds, MobSpec, ModMob, Order, Spawn, Targets};
 
 /// What a mob has when its mod doesn't say.
 const BASE: [(&str, f64); 3] = [("max_health", 20.0), ("movement_speed", 0.25), ("attack_damage", 2.0)];
@@ -103,6 +106,12 @@ pub struct MobDef {
     of_mods: Vec<(Identifier, f64)>,
     pub(crate) goals: Vec<Goal>,
     targets: Vec<Hunts>,
+    pub(super) spawns: Vec<Spawn>,
+    /// The same, looked up once the biomes' tags are there.
+    pub(super) appears: OnceLock<Vec<super::spawning::Appears>>,
+    pub(super) food: Vec<String>,
+    /// The items of `food`, once the tags are there.
+    eats: OnceLock<HashSet<Identifier>>,
 }
 
 /// Whom it goes for, looked up.
@@ -115,8 +124,16 @@ enum Hunts {
 }
 
 impl MobDef {
-    fn monster(&self) -> bool {
+    pub(super) fn monster(&self) -> bool {
         self.kind == MobKind::Monster
+    }
+
+    fn animal(&self) -> bool {
+        self.kind == MobKind::Animal
+    }
+
+    fn eats(&self, stack: &ItemStack) -> bool {
+        !stack.is_empty() && self.eats.get().is_some_and(|all| all.contains(&stack.item().key))
     }
 
     /// The description of one of the mods' types.
@@ -218,14 +235,23 @@ impl<'r, 'a> MobBuilder<'r, 'a> {
             errors.push("`melee` in its goals needs `.attack(..)`, how hard it hits".to_owned());
         }
         for goal in &spec.goals {
-            if let Goal::Melee(speed) | Goal::Panic(speed) | Goal::Stroll(speed) = goal
+            if let Goal::Melee(speed) | Goal::Panic(speed) | Goal::Stroll(speed) | Goal::Breed(speed) | Goal::FollowFood(speed) | Goal::FollowParent(speed) = goal
                 && !(speed.is_finite() && *speed > 0.0)
             {
                 errors.push(format!("goals: the speed {speed} isn't more than 0"));
             }
         }
+        let family = spec.goals.iter().any(|g| matches!(g, Goal::Breed(_) | Goal::FollowFood(_) | Goal::FollowParent(_)));
+        if spec.kind != MobKind::Animal && (family || !spec.food.is_empty()) {
+            errors.push("`food`, `breed`, `follow_food` and `follow_parent` are for animals: `reg.animal(..)`".to_owned());
+        } else if spec.food.is_empty() && spec.goals.iter().any(|g| matches!(g, Goal::Breed(_) | Goal::FollowFood(_))) {
+            errors.push("`breed` and `follow_food` in its goals need `.food(..)`, what it eats".to_owned());
+        }
         if code.tick.as_ref().is_some_and(|(every, _)| *every == 0) {
             errors.push("on_tick: every 0 ticks; at least 1".to_owned());
+        }
+        for spawn in &spec.spawns {
+            errors.extend(super::spawning::check(spawn, spec.despawns.unwrap_or(spec.kind == MobKind::Monster)));
         }
         let targets = targets(reg, &id, &spec, &mut errors);
         let [hurt, death, step, ambient] = sounds(reg, &spec.sounds, &mut errors);
@@ -268,9 +294,35 @@ impl<'r, 'a> MobBuilder<'r, 'a> {
             of_mods,
             goals: spec.goals,
             targets,
+            spawns: spec.spawns,
+            appears: OnceLock::new(),
+            food: spec.food,
+            eats: OnceLock::new(),
             id,
         }));
         handle
+    }
+}
+
+/// What animals eat, once the mods' items and tags are there.
+pub(super) fn look_up_food(reg: &mut Registrar<'_>) {
+    for m in &reg.out.mobs {
+        let mut eats = HashSet::new();
+        for name in &m.food {
+            let items = &reg.registry.items;
+            let (tag, key) = name.strip_prefix('#').map_or((false, name.as_str()), |t| (true, t));
+            let key = key.parse::<Identifier>().ok();
+            if tag && let Some(all) = key.as_ref().and_then(|k| items.get_tag(k)) {
+                eats.extend(all.iter().map(|i| i.key.clone()));
+            } else if !tag && let Some(item) = key.as_ref().and_then(|k| items.by_key(k)) {
+                eats.insert(item.key.clone());
+            } else {
+                let near = if tag { String::new() } else { did_you_mean(name, items.iter().map(|(_, i)| &i.key)) };
+                let what = if tag { "item tag" } else { "item" };
+                reg.errors.push(format!("mod `{}`: mob \"{}\": food: there's no {what} \"{name}\"{near}", m.id.namespace, m.id));
+            }
+        }
+        let _ = m.eats.set(eats);
     }
 }
 
@@ -433,7 +485,11 @@ pub(crate) fn json(registered: &Registered) -> String {
         let of_mods = m.of_mods.iter().map(|(id, value)| json!({ "id": id.to_string(), "value": value }));
         let mut mob = json!({
             "id": m.id.to_string(),
-            "kind": if m.monster() { "monster" } else { "creature" },
+            "kind": match m.kind {
+                MobKind::Creature => "creature",
+                MobKind::Animal => "animal",
+                MobKind::Monster => "monster",
+            },
             "width": size.width,
             "height": size.height,
             "eyes": size.eye_height,
@@ -443,6 +499,11 @@ pub(crate) fn json(registered: &Registered) -> String {
         // As a used block: the player's game leaves the click to the server.
         if m.code.used.is_some() {
             mob["used"] = json!(true);
+        }
+        if m.animal() {
+            let mut food: Vec<String> = m.eats.get().into_iter().flatten().map(ToString::to_string).collect();
+            food.sort_unstable();
+            mob["food"] = json!(food);
         }
         if let Some(look) = m.look.get() {
             mob["model"] = look.json();
@@ -465,6 +526,10 @@ fn attributes(reg: &Registrar<'_>, spec: &MobSpec, errors: &mut Vec<String>) -> 
     };
     for (name, value) in BASE {
         set(name, value);
+    }
+    if spec.kind == MobKind::Animal {
+        // How near food must be for it to come (vanilla's).
+        set("tempt_range", 10.0);
     }
     let mut of_mods = Vec::new();
     let known = &reg.registry.attributes;
@@ -589,7 +654,7 @@ pub fn spawner_rule(entity_type: &mut EntityTypeRef, world: &mut &World, pos: &m
 }
 
 /// Vanilla's rule for monsters.
-fn dark_enough(world: &World, pos: BlockPos) -> bool {
+pub(super) fn dark_enough(world: &World, pos: BlockPos) -> bool {
     ModMobEntity::is_dark_enough_to_spawn(world, pos, &mut LegacyRandom::from_seed(rand::random()))
 }
 
@@ -601,7 +666,10 @@ pub struct ModMobEntity {
     base: EntityBase,
     living_base: LivingEntityBase,
     mob_base: MobBase,
-    entity_data: SyncMutex<EndermiteEntityData>,
+    /// An animal's; the others' are never asked for.
+    ageable_base: AgeableMobBase,
+    animal_base: AnimalBase,
+    entity_data: SyncMutex<SquidEntityData>,
     orders: SyncMutex<Orders>,
     /// What mods keep with it (`Registrar::mob_data`).
     values: SyncMutex<Entries>,
@@ -628,7 +696,10 @@ impl ModMobEntity {
         let living_base = LivingEntityBase::new(entity_type);
         let mob_base = MobBase::new();
         mob_base.set_xp_reward(def.xp);
-        let mut entity_data = EndermiteEntityData::new();
+        if def.animal() {
+            AnimalBase::initialize_pathfinding_malus(&mob_base);
+        }
+        let mut entity_data = SquidEntityData::new();
         living_base.initialize_synced_data(&mut entity_data);
         {
             let mut goals = mob_base.goal_selector().lock();
@@ -641,6 +712,9 @@ impl ModMobEntity {
                     Goal::Stroll(speed) => goals.add_goal(priority, WaterAvoidingRandomStrollGoal::new(speed)),
                     Goal::LookAtPlayers(distance) => goals.add_goal(priority, LookAtPlayerGoal::new(f64::from(distance))),
                     Goal::LookAround => goals.add_goal(priority, RandomLookAroundGoal::new()),
+                    Goal::Breed(speed) => goals.add_goal(priority, BreedGoal::new(speed)),
+                    Goal::FollowFood(speed) => goals.add_goal(priority, TemptGoal::new(speed, |stack| def.eats(stack), false)),
+                    Goal::FollowParent(speed) => goals.add_goal(priority, FollowParentGoal::new(speed)),
                     Goal::Orders => {
                         goals.add_goal(priority, mob_code::WalkGoal::default());
                         goals.add_goal(priority, mob_code::LookGoal)
@@ -667,7 +741,8 @@ impl ModMobEntity {
                 };
             }
         }
-        Self { def, base, living_base, mob_base, entity_data: SyncMutex::new(entity_data), orders: SyncMutex::default(), values: SyncMutex::default() }
+        let (ageable_base, animal_base) = (AgeableMobBase::new(), AnimalBase::new());
+        Self { def, base, living_base, mob_base, ageable_base, animal_base, entity_data: SyncMutex::new(entity_data), orders: SyncMutex::default(), values: SyncMutex::default() }
     }
 
     /// What its mod said about it.
@@ -735,6 +810,14 @@ impl Entity for ModMobEntity {
         self.def.monster().then_some(self)
     }
 
+    fn as_animal(&self) -> Option<&dyn Animal> {
+        self.def.animal().then_some(self)
+    }
+
+    fn as_ageable_mob(&self) -> Option<&dyn AgeableMob> {
+        self.def.animal().then_some(self)
+    }
+
     fn as_enemy(&self) -> Option<&dyn Enemy> {
         self.def.monster().then_some(self)
     }
@@ -752,7 +835,7 @@ impl Entity for ModMobEntity {
     }
 
     fn dimensions_for_pose(&self, _pose: EntityPose) -> EntityDimensions {
-        self.def.entity_type.dimensions.scale(LivingEntity::get_scale(self))
+        self.def.entity_type.dimensions.scale(LivingEntity::get_scale(self) * LivingEntity::get_age_scale(self))
     }
 
     fn synced_data(&self) -> Option<&dyn EntitySyncedData> {
@@ -798,6 +881,10 @@ impl Entity for ModMobEntity {
 
     fn save_additional(&self, nbt: &mut NbtCompound) {
         self.save_mob(nbt);
+        if self.def.animal() {
+            self.save_ageable_mob(nbt);
+            self.save_animal(nbt);
+        }
         let values = self.values.lock();
         if !values.is_empty() {
             match encode_file(&values) {
@@ -809,6 +896,10 @@ impl Entity for ModMobEntity {
 
     fn load_additional(&self, nbt: BorrowedNbtCompoundView<'_, '_>) {
         self.load_mob(nbt);
+        if self.def.animal() {
+            self.load_ageable_mob(nbt);
+            self.load_animal(nbt);
+        }
         if let Some(bytes) = nbt.byte_array(VALUES) {
             match decode_file(bytes) {
                 Ok(values) => *self.values.lock() = values,
@@ -858,7 +949,15 @@ impl LivingEntity for ModMobEntity {
     }
 
     fn ai_step(&self, entity: &SharedEntity) -> Option<MoveResult> {
-        if self.def.monster() { self.monster_ai_step(entity) } else { Mob::mob_ai_step(self, entity) }
+        if self.def.monster() {
+            return self.monster_ai_step(entity);
+        }
+        let moved = Mob::mob_ai_step(self, entity);
+        if self.def.animal() {
+            AgeableMob::tick_ageable_mob(self);
+            Animal::tick_animal_love(self);
+        }
+        moved
     }
 }
 
@@ -872,12 +971,29 @@ impl Mob for ModMobEntity {
     }
 
     fn custom_server_ai_step(&self) {
+        if self.def.animal() {
+            Animal::custom_server_ai_step_animal(self);
+        }
         mob_code::ticked(self, self.def.by, &self.def.code);
     }
 
     fn mob_interact(&self, player: &Player, hand: InteractionHand) -> InteractionResult {
         // `SuccessServer`, as for a used block: the server sends the arm's swing.
-        if mob_code::used(self, self.def.by, &self.def.code, player, hand) { InteractionResult::SuccessServer } else { InteractionResult::Pass }
+        if mob_code::used(self, self.def.by, &self.def.code, player, hand) {
+            InteractionResult::SuccessServer
+        } else if self.def.animal() {
+            Animal::mob_interact_animal(self, player, hand)
+        } else {
+            InteractionResult::Pass
+        }
+    }
+
+    fn finalize_spawn(&self, world: &Arc<World>, difficulty: DifficultyInstance, reason: EntitySpawnReason, group: Option<SpawnGroupData>) -> Option<SpawnGroupData> {
+        if self.def.animal() {
+            self.finalize_spawn_ageable_mob(world, difficulty, reason, group)
+        } else {
+            self.finalize_spawn_mob_base(world, difficulty, reason, group)
+        }
     }
 
     fn tick_goal_selectors(&self, entity: &SharedEntity) {
@@ -902,6 +1018,40 @@ impl Mob for ModMobEntity {
 }
 
 impl Monster for ModMobEntity {}
+
+// Only asked through `as_ageable_mob` and `as_animal`, which answer for animals.
+impl AgeableMob for ModMobEntity {
+    fn ageable_base(&self) -> &AgeableMobBase {
+        &self.ageable_base
+    }
+
+    fn is_age_locked(&self) -> bool {
+        *self.entity_data.lock().ageable_mob().age_locked.get()
+    }
+
+    fn set_age_locked(&self, age_locked: bool) {
+        self.entity_data.lock().ageable_mob_mut().age_locked.set(age_locked);
+    }
+
+    fn set_synced_baby(&self, baby: bool) {
+        self.entity_data.lock().ageable_mob_mut().baby.set(baby);
+    }
+}
+
+impl Animal for ModMobEntity {
+    fn animal_base(&self) -> &AnimalBase {
+        &self.animal_base
+    }
+
+    fn is_food(&self, stack: &ItemStack) -> bool {
+        self.def.eats(stack)
+    }
+
+    /// What its mod said, or vanilla's 1 to 3.
+    fn base_experience_reward_animal(&self) -> i32 {
+        if self.def.xp > 0 { self.def.xp } else { rand::random_range(1..=3) }
+    }
+}
 
 impl PathfinderMob for ModMobEntity {}
 
@@ -951,6 +1101,8 @@ pub(crate) mod tests {
             .spawn_egg()
             .register();
         reg.migrate_rename("old_golem", golem);
+        reg.animal("test_beetle").food("minecraft:apple").food("#minecraft:cow_food").goals(|g| g.like_a_cow()).register();
+        reg.animal("test_moth").food("minecraft:apple").goals(|g| g.like_a_cow()).register();
         reg.mob("test_ghoul").kind(MobKind::Monster).targets(|t| t.nearest("minecraft:player")).register();
         reg.mob("test_servant")
             .attack(2.0)
@@ -1324,5 +1476,121 @@ pub(crate) mod tests {
             assert!(told.contains(part), "{part} in:\n{told}");
         }
         assert!(reg.out.mobs.is_empty());
+    }
+
+    fn feed(world: &Arc<World>, animal: &SharedEntity, item: ItemRef) -> InteractionResult {
+        let player = crate::test_support::TestPlayerBuilder::new(Arc::clone(world), "Feeder", 4401).build();
+        player.inventory.lock().set_item_in_hand(InteractionHand::MainHand, ItemStack::with_count(item, 2));
+        let result = animal.as_mob().unwrap().mob_interact(&player, InteractionHand::MainHand);
+        let left = player.inventory.lock().get_item_in_hand(InteractionHand::MainHand).count();
+        assert_eq!(left == 1, result != InteractionResult::Pass, "it's eaten when it did something");
+        result
+    }
+
+    /// Only the animals are animals; two fed ones of a kind mate, not two mods' kinds; the young one is small, grows, and is saved so.
+    #[test]
+    fn animals_eat_and_have_young() {
+        init_globals();
+        let fixture = fresh_test_world("mods_animals");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let (one, two, moth) = (mob(world, "test_beetle", 4.0), mob(world, "test_beetle", 6.0), mob(world, "test_moth", 8.0));
+        let golem = mob(world, "test_golem", 12.0);
+        assert!(golem.as_animal().is_none() && golem.as_ageable_mob().is_none() && !golem.as_living_entity().unwrap().is_baby());
+        assert_eq!(feed(world, &golem, &vanilla_items::APPLE), InteractionResult::Pass);
+        assert_eq!(feed(world, &one, &vanilla_items::STONE), InteractionResult::Pass);
+        assert_eq!(feed(world, &moth, &vanilla_items::WHEAT), InteractionResult::Pass, "not its food");
+        assert_eq!(feed(world, &one, &vanilla_items::APPLE), InteractionResult::SuccessServer);
+        assert_eq!(feed(world, &two, &vanilla_items::WHEAT), InteractionResult::SuccessServer, "by the tag");
+        assert_eq!(feed(world, &moth, &vanilla_items::APPLE), InteractionResult::SuccessServer);
+        let (a, b, m) = (one.as_animal().unwrap(), two.as_animal().unwrap(), moth.as_animal().unwrap());
+        assert!(a.can_mate(b) && !a.can_mate(m) && !a.can_mate(a));
+
+        a.spawn_child_from_breeding(world, b);
+        assert!(!a.is_in_love() && !b.is_in_love() && a.get_age() > 0);
+        let everywhere = WorldAabb::new(0.0, 60.0, 0.0, 16.0, 70.0, 16.0);
+        let children = world.get_entities_in_aabb_matching(&everywhere, |e| e.as_living_entity().is_some_and(LivingEntity::is_baby));
+        assert_eq!(children.len(), 1);
+        let child = &children[0];
+        assert!(std::ptr::eq(child.entity_type(), one.entity_type()));
+        let width = |e: &SharedEntity| e.bounding_box().max_x() - e.bounding_box().min_x();
+        assert!((width(child) * 2.0 - width(&one)).abs() < 1e-5, "{} and {}", width(child), width(&one));
+
+        let before = child.as_animal().unwrap().get_age();
+        assert_eq!(feed(world, child, &vanilla_items::APPLE), InteractionResult::Success);
+        assert!(child.as_animal().unwrap().get_age() > before, "food makes it grow");
+        let mut nbt = NbtCompound::new();
+        child.save_additional(&mut nbt);
+        assert_eq!(nbt.int("Age"), Some(child.as_animal().unwrap().get_age()));
+        child.as_animal().unwrap().set_age(0);
+        assert!((width(child) - width(&one)).abs() < 1e-5, "grown up");
+    }
+
+    /// Every goal of an animal's runs, on the attributes every animal has: it goes to who holds its food (bug: without `tempt_range` that
+    /// stopped the server), a fed pair has a young one by itself, and that follows them.
+    #[test]
+    fn animals_goals_run() {
+        init_globals();
+        let fixture = fresh_test_world("mods_animal_goals");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        for x in 0..16 {
+            for z in 0..16 {
+                world.set_block(BlockPos::new(x, 64, z), steel_registry::vanilla_blocks::STONE.default_state(), steel_utils::types::UpdateFlags::UPDATE_NONE);
+            }
+        }
+        let (one, two) = (mob(world, "test_beetle", 8.0), mob(world, "test_beetle", 9.0));
+        // In the air there's no path.
+        one.set_on_ground(true);
+        two.set_on_ground(true);
+        let player = crate::test_support::TestPlayerBuilder::new(Arc::clone(world), "Holder", 4402).build();
+        player.try_set_position(DVec3::new(2.0, 65.0, 8.0)).unwrap();
+        assert!(world.add_player(Arc::clone(&player), crate::player::ResetReason::InitialJoin));
+        player.inventory.lock().set_item_in_hand(InteractionHand::MainHand, ItemStack::new(&vanilla_items::APPLE));
+        let round = |all: &[&SharedEntity]| {
+            for e in all {
+                e.as_living_entity().unwrap().server_ai_step(e);
+                e.advance_tick_count();
+            }
+        };
+        (0..20).for_each(|_| round(&[&one, &two]));
+        assert!(!one.as_mob().unwrap().mob_base().navigation().lock().is_done(), "it goes to who has its food");
+        player.inventory.lock().set_item_in_hand(InteractionHand::MainHand, ItemStack::empty());
+        one.as_animal().unwrap().set_in_love(None);
+        two.as_animal().unwrap().set_in_love(None);
+        (0..200).for_each(|_| round(&[&one, &two]));
+        let everywhere = WorldAabb::new(0.0, 60.0, 0.0, 16.0, 70.0, 16.0);
+        let young = world.get_entities_in_aabb_matching(&everywhere, |e| e.as_living_entity().is_some_and(LivingEntity::is_baby));
+        assert_eq!(young.len(), 1);
+        (0..40).for_each(|_| round(&[&young[0], &one]));
+    }
+
+    /// A game that knows a golem as a mob without an age must not be told of one.
+    #[test]
+    fn only_animals_send_an_age() {
+        init_globals();
+        let fixture = fresh_test_world("mods_animals_data");
+        insert_ready_full_chunk(&fixture.world, ChunkPos::new(0, 0));
+        let sent = |e: &SharedEntity| e.synced_data().unwrap().pack_all().iter().map(|d| d.index).max().unwrap_or(0);
+        let (golem, beetle) = (mob(&fixture.world, "test_golem", 4.0), mob(&fixture.world, "test_beetle", 8.0));
+        let grown = sent(&beetle);
+        beetle.as_animal().unwrap().set_baby(true);
+        assert!(sent(&beetle) > 15 && grown <= 15 && sent(&golem) <= 15, "{} {grown} {}", sent(&beetle), sent(&golem));
+    }
+
+    #[test]
+    fn what_animals_eat_is_checked() {
+        let mut registry = steel_registry::Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        reg.owner = OWNER;
+        reg.mob("golem").food("minecraft:apple").register();
+        reg.mob("other").goals(|g| g.follow_parent(1.0)).register();
+        reg.animal("hungry").goals(|g| g.like_a_cow()).register();
+        assert_eq!(reg.errors.len(), 3, "{:?}", reg.errors);
+        reg.errors.clear();
+        reg.animal("moth").food("minecraft:aple").food("#minecraft:nothing_such").food("minecraft:apple").register();
+        look_up_food(&mut reg);
+        assert_eq!(reg.errors.len(), 2, "{:?}", reg.errors);
+        assert!(reg.errors[0].contains("minecraft:apple") && reg.errors[1].contains("item tag"), "{:?}", reg.errors);
     }
 }

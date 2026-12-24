@@ -1505,7 +1505,11 @@ impl weld::api::registrar::Host for State {
         let drops = m.drops.and_then(|nodes| self.changed_loot("mob", &name, nodes, &[]));
         let s = m.sounds;
         let spec = MobSpec {
-            kind: if m.monster { MobKind::Monster } else { MobKind::Creature },
+            kind: match (m.monster, m.animal) {
+                (true, _) => MobKind::Monster,
+                (false, true) => MobKind::Animal,
+                (false, false) => MobKind::Creature,
+            },
             size: m.size,
             eyes: m.eyes,
             attributes: m.attributes,
@@ -1517,6 +1521,8 @@ impl weld::api::registrar::Host for State {
             targets,
             egg: m.egg,
             name: m.text,
+            spawns: m.spawns.into_iter().map(|s| super::mobs::Spawn { biomes: s.biomes, up_to: s.up_to, every: s.every, group: s.group, new_chunks: s.new_chunks }).collect(),
+            food: m.food,
         };
         let code = super::mob_code::Code {
             tick: m.on_tick.map(|(every, n)| (every, super::hooks::Hook::Wasm(n))),
@@ -2373,6 +2379,9 @@ impl weld::api::hooks::Host for State {
     fn has_advancement(&mut self, player_id: String, advancement: String) -> bool {
         super::entities::find(&player_id).is_some_and(|e| super::events_ii::EntityView::shared(e).has_advancement(&advancement))
     }
+    fn entity_is_baby(&mut self, id: String) -> bool {
+        super::entities::find(&id).is_some_and(|e| super::events_ii::EntityView::shared(e).is_baby())
+    }
     fn entity_order(&mut self, id: String) -> Option<weld::api::hooks::MobOrder> {
         use super::mobs::Order;
         use weld::api::hooks::MobOrder as W;
@@ -2401,6 +2410,7 @@ impl weld::api::hooks::Host for State {
             W::GiveEffect((effect, ticks, level)) => Ask::Effect { effect, ticks, level },
             W::EndEffect(effect) => Ask::EndEffect(effect),
             W::Heal(amount) => Ask::Heal(amount),
+            W::Young(young) => Ask::Young(young),
             W::Play((animation, start)) => Ask::Play { animation, start },
             W::WalkTo((to, speed)) => Ask::WalkTo { to: hook_wire::from_pos(to), speed },
             W::LookAt(id) => Ask::LookAt(id),
@@ -4729,6 +4739,11 @@ mod tests {
         assert_eq!((bug.name.as_str(), bug.kind, bug.goals.len()), ("Glow Bug", crate::mods::weld_api::mobs::MobKind::Monster, 4));
         let health = bug.entity_type.default_attributes.iter().find(|(a, _)| *a == "max_health").map(|(_, v)| *v);
         assert_eq!((health, bug.entity_type.dimensions.width), (Some(6.0), 0.5));
+        let everywhere = crate::mods::weld_api::mobs::Spawn { biomes: vec!["#minecraft:is_forest".to_owned(), "minecraft:plains".to_owned()], up_to: Some(3), every: Some(30), group: (1, 2), new_chunks: None };
+        assert_eq!(bug.spawns, [everywhere]);
+        // and its animal
+        let moth = reg.out.mobs.iter().find(|m| m.id == name("glow_moth")).unwrap();
+        assert_eq!((moth.kind, moth.goals.len(), &moth.food[..]), (crate::mods::weld_api::mobs::MobKind::Animal, 8, &["minecraft:sugar".to_owned(), "#minecraft:cow_food".to_owned()][..]));
         assert!(reg.mob_drops.iter().any(|(owner, table, _)| (*owner, table) == ("hello_wasm", &name("entities/glow_bug"))));
         assert!(reg.out.client.iter().any(|e| e.id == name("glow_bug_spawn_egg") && e.egg_of == Some(name("glow_bug"))));
         let (glow_block, sounds) = &reg.out.block_sounds[0];

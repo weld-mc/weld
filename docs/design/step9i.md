@@ -52,7 +52,8 @@ are in `mods/steel/weld_api/src`. "The game" is Minecraft 26.3's own classes, re
 | M2 | **One Rust type of Weld's, filled in by a description** (`reg.mob("ruby_golem").size(..).goals(..)`), with hooks for code | short, the same in both forms, saved and synced by Weld | only what the description and hooks offer |
 | M3 | Data files, as Bedrock's behaviour packs | no code | a format of our own, or Bedrock's with half of it missing |
 
-**Chosen: M2.** M1 stays possible in woven mods. Two Rust types, as the traits demand: `ModMob` and `ModAnimal`
+**Chosen: M2.** M1 stays possible in woven mods. **Built as one Rust type**, not two as planned here: `as_animal` can be answered per mob
+just as `as_monster` is *(Claude's)*. The plan was `ModMob` and `ModAnimal`
 (ages, breeds). `ModMob` has the `Monster` and `Enemy` traits too, and answers `as_monster` and `as_enemy` from its
 description: SteelMC asks those (`entity/entity/mod.rs:1739`), for where it likes to walk, leads and beds.
 
@@ -261,8 +262,8 @@ everything that reads names finds it; the egg's item is renamed along |
 4. 🧪 **9i-4 Code**: `on_tick`, `on_use`, orders, kept values, `spawn`. The golem mends itself, takes a ruby, guards a place.
 5. 🧪 **9i-5 Removal and renames**, in all the places. In a player's file the riders of a removed mount have nowhere else to be: the first
    becomes what the player rides *(Claude's)*. Items can be renamed too now, and a renamed block's item is.
-6. ⬜ **9i-6 Spawning**: new chunks first, then while playing.
-7. ⬜ **9i-7 Animals**: `reg.animal`. Example Gems: a ruby beetle.
+6. 🧪 **9i-6 Spawning**: new chunks first, then while playing.
+7. 🧪 **9i-7 Animals**: `reg.animal`. Example Gems: a ruby beetle.
 
 Each: both forms, tests, Example Gems, docs, commit. **Things thrown** (`reg.projectile`) get a design of their own afterwards: another Rust
 type, another client class.

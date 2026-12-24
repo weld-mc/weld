@@ -22,8 +22,15 @@ Design: `docs/design/step9i.md`. Needs Weld Client 0.1.15 on servers with mods' 
 - **Orders**: `me.walk_to(pos, 1.0)` and `me.look_at(id)` with `.orders()` in its goals, `me.attack(id)`, `me.stop()`; `me.order()` says how
   the walk goes (`Walking`, `Arrived`, `NoWay`, ..), `me.target()` whom it fights.
 - **Values kept with a mob**: `let home = reg.mob_data::<(i32, i32, i32)>("home")`, `home.set(&ctx.me(), ..)`, saved with it.
+- **Mobs that appear by themselves**: `.spawn(Spawn::in_biomes("#minecraft:is_mountain").up_to(2).every(120).group(1..=3))` while playing, near
+  players; `.in_new_chunks(2.0)` with new land, about so many groups in 100 chunks. Creatures under the open sky, monsters in the dark. For
+  mods' mobs only; vanilla's animals stay where they were for a seed.
+- **Animals**: `reg.animal("ruby_beetle").food("#example_gems:beetle_food").goals(|g| g.like_a_cow())` has young, is bred with its food and
+  follows it. The young are the same model at half its size. In code: `ctx.me().is_baby()`, `set_baby(true)`. Example Gems has a ruby
+  beetle, in forests.
 - `ctx.world().spawn(golem, pos)` in any hook: a new mob, a mod's or vanilla's.
-- Example Gems: a **ruby golem**, which guards the place where it was made, mends itself slowly, and at once with a ruby.
+- Example Gems: a **ruby golem**, which guards the place where it was made, mends itself slowly, and at once with a ruby. A few live in the
+  mountains.
 - **Every player needs Weld Client** on a server with mods' mobs: `require_companion = false` stops the start, naming the mob.
 - **A removed mod's mobs** are taken out of a save as its blocks are: in chunks, spawners, hives, spawn eggs, under players, and in the
   counts of kills. Who rode one stays, where it was.

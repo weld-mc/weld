@@ -81,6 +81,7 @@ pub mod menus;
 pub mod migrate;
 pub(crate) mod mob_animation;
 pub(crate) mod mob_code;
+pub(crate) mod spawning;
 pub(crate) mod mob_model;
 pub mod mobs;
 #[cfg(test)]
@@ -116,6 +117,7 @@ pub use loot::{destroy_block_ended, drop_block_loot, requires_correct_tool, tool
 pub use hooks::{flush_random_ticks, no_container_inside_a_mod, no_inventory_inside_a_mod};
 pub use mobs::{mob_factories, spawner_rule};
 pub use mobs::flush_plays;
+pub(crate) use spawning::new_chunk;
 pub use kept::{block_entity_factory, dont_empty, hide_from_clients, flush_block_ticks, make_missing_entities};
 pub use changes::{changed_defaults, wrap_changed_behavior};
 pub(crate) use data::loot::{emitted, more_tables};
@@ -1080,6 +1082,12 @@ impl<'a> Registrar<'a> {
         mobs::MobBuilder::new(self, name)
     }
 
+    /// Adds an animal, `<mod id>:<name>`: a mob that has young and is bred with its food:
+    /// `reg.animal("ruby_beetle").food("#example_gems:beetle_food").goals(|g| g.like_a_cow()).register()`.
+    pub fn animal(&mut self, name: &str) -> mobs::MobBuilder<'_, 'a> {
+        mobs::MobBuilder::new(self, name).kind(mobs::MobKind::Animal)
+    }
+
     /// Starts a potion, `<mod id>:<name>`: `reg.potion("ruby_sight").effect(sight, 3600, 1).register()`. The bottle, the
     /// splash and the lingering one and the arrow come by themselves; `ctx.give(&it.bottle(), 1)` gives one.
     pub fn potion(&mut self, name: &str) -> effects::PotionBuilder<'_, 'a> {
@@ -1899,6 +1907,7 @@ pub(crate) fn data_and_late_pass(reg: &mut Registrar<'_>, woven: &[&str]) {
     changes::run_late(reg);
     reg.resolve_tags(true);
     features::biomes(reg);
+    spawning::look_up(reg);
     // Recipes last: they may name any item, and their tag ingredients and conditions need the resolved tags.
     data::recipes::apply(reg, &files);
     data::advancements::apply(reg, &files);

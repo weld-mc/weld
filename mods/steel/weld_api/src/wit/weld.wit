@@ -103,6 +103,8 @@ interface hooks {
         give-effect(tuple<string, s32, u32>),
         end-effect(string),
         heal(f32),
+        /// An animal's age: young (true) or grown.
+        young(bool),
         /// The kind of damage, how much, and in whose name (an entity's id).
         hurt(tuple<string, f32, option<string>>),
         /// The attribute, the mod's name for the change, how, how much, and whether it lasts when loaded again.
@@ -133,6 +135,8 @@ interface hooks {
     entity-enchantment: func(id: string, enchantment: string) -> u32;
     entity-effect: func(id: string, effect: string) -> option<tuple<u32, s32>>;
     change-entity: func(id: string, what: entity-change);
+    /// Whether it's a young one.
+    entity-is-baby: func(id: string) -> bool;
     entity-order: func(id: string) -> option<mob-order>;
     /// Whom it fights, by id.
     entity-target: func(id: string) -> option<entity-info>;
@@ -821,6 +825,15 @@ interface registrar {
         ambient: option<string>,
     }
     /// A mob (0.1.19). Goals and targets go by name, the first in the list first.
+    /// Where a mob appears by itself: biomes or `#tags`, how many near a player at most, seconds between tries, group size from and to, and
+    /// groups in 100 new chunks.
+    record mob-spawn {
+        biomes: list<string>,
+        up-to: option<u32>,
+        every: option<u32>,
+        group: tuple<u32, u32>,
+        new-chunks: option<f64>,
+    }
     record mob-parts {
         monster: bool,
         /// Width, height, and how high its eyes are, in blocks.
@@ -831,7 +844,7 @@ interface registrar {
         fire-immune: bool,
         despawns: option<bool>,
         sounds: mob-sounds,
-        /// "float", "melee", "leap", "panic", "stroll", "look_at_players", "look_around", "orders", and a speed, height or distance.
+        /// "float", "melee", "leap", "panic", "stroll", "look_at_players", "look_around", "orders", "breed", "follow_food", "follow_parent", and a speed, height or distance.
         goals: list<tuple<string, f64>>,
         /// "who_hurt_me", "who_hurt_me_or_mine", "nearest", and whom.
         targets: list<tuple<string, string>>,
@@ -843,6 +856,10 @@ interface registrar {
         /// Every this many ticks, and the hook.
         on-tick: option<tuple<u32, u32>>,
         on-use: option<u32>,
+        spawns: list<mob-spawn>,
+        /// An animal: it has young, and eats these items and `#tags`.
+        animal: bool,
+        food: list<string>,
     }
     /// Adds a mob, `<mod id>:<name>` (0.1.19). Returns its full name.
     mob: func(name: string, parts: mob-parts) -> string;

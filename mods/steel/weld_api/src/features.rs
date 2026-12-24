@@ -474,10 +474,16 @@ fn address<T>(it: &T) -> usize {
     std::ptr::from_ref(it).addr()
 }
 
-fn features() -> Option<&'static Features> {
-    // SteelMC's own tests of vanilla's world compare every block.
+/// SteelMC's own tests of vanilla's world compare every block.
+pub(crate) fn only_vanilla() -> bool {
     #[cfg(test)]
-    if tests::ONLY_VANILLA.load(std::sync::atomic::Ordering::Relaxed) {
+    return tests::ONLY_VANILLA.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    false
+}
+
+fn features() -> Option<&'static Features> {
+    if only_vanilla() {
         return None;
     }
     super::registered().map(|r| &r.features)

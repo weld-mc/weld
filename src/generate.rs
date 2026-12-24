@@ -404,7 +404,7 @@ pub mod weld_mod {
 
     /// Mobs: their builder and handle, and what one is, does and sounds like (`Registrar::mob`).
     pub mod mobs {
-        pub use super::super::weld_api::mobs::{Goals, MobBuilder, MobContext, MobKind, MobSounds, MobUseContext, ModMob, Order, Targets};
+        pub use super::super::weld_api::mobs::{Goals, MobBuilder, MobContext, MobKind, MobSounds, MobUseContext, ModMob, Order, Spawn, Targets};
     }
 
     /// Particles: their builder and handle, vanilla's, and some about to be shown (`Registrar::particle`).
@@ -469,7 +469,7 @@ pub mod weld_mod {
         pub use super::events::Verdict;
         pub use super::attributes::{Change, ModAttribute, WornIn};
         pub use super::effects::{EffectContext, ModEffect, ModPotion};
-        pub use super::mobs::{MobKind, MobSounds, ModMob};
+        pub use super::mobs::{MobKind, MobSounds, ModMob, Spawn};
         pub use super::features::Step;
         pub use super::events_ii::{EntityView, UseVerdict};
         pub use super::hooks::{Drops, Pos, State, Used};

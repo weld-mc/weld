@@ -560,6 +560,15 @@ pub mod events_ii {
         pub fn heal(&self, amount: f32) {
             self.ask(&host::EntityChange::Heal(amount));
         }
+        /// Whether it's a young one.
+        #[must_use]
+        pub fn is_baby(&self) -> bool {
+            host::entity_is_baby(&self.0.uuid)
+        }
+        /// Makes an animal a young one, which grows up in 20 minutes, or a grown one, when the hook returns. Nothing for what has no young.
+        pub fn set_baby(&self, baby: bool) {
+            self.ask(&host::EntityChange::Young(baby));
+        }
         /// Plays one of a mod's mob's own animations, by its name in the mob's file, for who sees it; again starts it over. One that
         /// loops plays until `stop_playing`. "idle", "walk" and "death" play by themselves.
         pub fn play(&self, animation: &str) {
@@ -2506,7 +2515,7 @@ pub mod commands {
 pub mod prelude {
     pub use super::attributes::{Change, ModAttribute, WornIn};
     pub use super::effects::{EffectContext, ModEffect, ModPotion};
-    pub use super::mobs::{MobKind, MobSounds, ModMob};
+    pub use super::mobs::{MobKind, MobSounds, ModMob, Spawn};
     pub use super::features::Step;
     pub use super::commands::{Arg, CommandError, CommandEvent, SuggestContext, argument, literal};
     pub use super::events::Verdict;
@@ -2763,7 +2772,7 @@ pub mod mobs {
     /// The same file as woven mods'.
     #[path = "../../../../mods/steel/weld_api/src/mob.rs"]
     mod words;
-    pub use words::{Goals, MobKind, MobSounds, MobSpec, ModMob, Order, Targets};
+    pub use words::{Goals, MobKind, MobSounds, MobSpec, ModMob, Order, Spawn, Targets};
 
     type TickHook = Box<dyn Fn(&MobContext<'_>) + Send + Sync>;
     type UseHook = Box<dyn Fn(&MobUseContext<'_>) -> bool + Send + Sync>;
@@ -2829,6 +2838,8 @@ pub mod mobs {
             let s = self.spec;
             let parts = host::MobParts {
                 monster: s.kind == MobKind::Monster,
+                animal: s.kind == MobKind::Animal,
+                food: s.food,
                 size: s.size,
                 eyes: s.eyes,
                 attributes: s.attributes,
@@ -2843,6 +2854,11 @@ pub mod mobs {
                 text: s.name,
                 on_tick: self.on_tick,
                 on_use: self.on_use,
+                spawns: s
+                    .spawns
+                    .into_iter()
+                    .map(|s| host::MobSpawn { biomes: s.biomes, up_to: s.up_to, every: s.every, group: s.group, new_chunks: s.new_chunks })
+                    .collect(),
             };
             let kind: &'static str = Box::leak(host::mob(&self.name, &parts).into_boxed_str());
             for hook in self.on_hurt {
@@ -4449,6 +4465,12 @@ impl Registrar {
     /// `/summon` makes one.
     pub fn mob(&mut self, name: &str) -> mobs::MobBuilder {
         mobs::MobBuilder::new(name)
+    }
+
+    /// Adds an animal, `<mod id>:<name>`: a mob that has young and is bred with its food:
+    /// `reg.animal("ruby_beetle").food("#example_gems:beetle_food").goals(|g| g.like_a_cow()).register()`.
+    pub fn animal(&mut self, name: &str) -> mobs::MobBuilder {
+        mobs::MobBuilder::new(name).kind(mobs::MobKind::Animal)
     }
 
     /// Starts a potion, `<mod id>:<name>`: `reg.potion("ruby_sight").effect(sight, 3600, 1).register()`. The bottle, the

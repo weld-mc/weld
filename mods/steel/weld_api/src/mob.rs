@@ -25,6 +25,8 @@ pub enum MobKind {
     /// As cows and golems: it stays when players go away, and is there in Peaceful.
     #[default]
     Creature,
+    /// As cows: a creature that has young, follows its `.food(..)` and is bred with it. `reg.animal(..)` starts with this.
+    Animal,
     /// As zombies: it's gone in Peaceful and far from players, likes the dark, can't be led, and is under "Hostile
     /// Creatures" in the sound settings.
     Monster,
@@ -40,6 +42,9 @@ pub(crate) enum Goal {
     Stroll(f64),
     LookAtPlayers(f32),
     LookAround,
+    Breed(f64),
+    FollowFood(f64),
+    FollowParent(f64),
     /// What the mod's code says (`walk_to`, `look_at`).
     Orders,
 }
@@ -56,6 +61,9 @@ impl Goal {
             Self::Stroll(n) => ("stroll", n),
             Self::LookAtPlayers(n) => ("look_at_players", f64::from(n)),
             Self::LookAround => ("look_around", 0.0),
+            Self::Breed(n) => ("breed", n),
+            Self::FollowFood(n) => ("follow_food", n),
+            Self::FollowParent(n) => ("follow_parent", n),
             Self::Orders => ("orders", 0.0),
         }
     }
@@ -69,6 +77,9 @@ impl Goal {
             "stroll" => Self::Stroll(n),
             "look_at_players" => Self::LookAtPlayers(n as f32),
             "look_around" => Self::LookAround,
+            "breed" => Self::Breed(n),
+            "follow_food" => Self::FollowFood(n),
+            "follow_parent" => Self::FollowParent(n),
             "orders" => Self::Orders,
             _ => return None,
         })
@@ -120,11 +131,82 @@ impl Goals {
     pub fn look_around(self) -> Self {
         self.with(Goal::LookAround)
     }
+    /// Goes to another of its kind when both were fed, and they have a young one. For animals.
+    #[must_use]
+    pub fn breed(self, speed: f64) -> Self {
+        self.with(Goal::Breed(speed))
+    }
+    /// Follows a player who holds its `.food(..)`. For animals.
+    #[must_use]
+    pub fn follow_food(self, speed: f64) -> Self {
+        self.with(Goal::FollowFood(speed))
+    }
+    /// Stays near a grown-up while it's young. For animals.
+    #[must_use]
+    pub fn follow_parent(self, speed: f64) -> Self {
+        self.with(Goal::FollowParent(speed))
+    }
+    /// All that a cow does, in a cow's order: float, panic, breed, follow food and its parent, stroll, look at players and around.
+    #[must_use]
+    pub fn like_a_cow(self) -> Self {
+        self.float().panic(2.0).breed(1.0).follow_food(1.25).follow_parent(1.25).stroll(1.0).look_at_players(6.0).look_around()
+    }
     /// Goes and looks where the mod's code says (`ctx.me().walk_to(pos, 1.0)`, `look_at`). What's before it in the list goes first,
     /// what's after it waits: after `melee`, it fights before it obeys.
     #[must_use]
     pub fn orders(self) -> Self {
         self.with(Goal::Orders)
+    }
+}
+
+/// Where and how many of a mob appear by themselves: `.spawn(Spawn::in_biomes("#minecraft:is_forest").up_to(2))`. Not with the
+/// game rule `spawn_mobs` off.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spawn {
+    pub(crate) biomes: Vec<String>,
+    pub(crate) up_to: Option<u32>,
+    pub(crate) every: Option<u32>,
+    pub(crate) group: (u32, u32),
+    pub(crate) new_chunks: Option<f64>,
+}
+
+impl Spawn {
+    /// In a biome or a `#tag` of them: "minecraft:desert", "#minecraft:is_overworld".
+    #[must_use]
+    pub fn in_biomes(biomes: &str) -> Self {
+        Self { biomes: vec![biomes.to_owned()], up_to: None, every: None, group: (1, 1), new_chunks: None }
+    }
+    /// In these too.
+    #[must_use]
+    pub fn and_in(mut self, biomes: &str) -> Self {
+        self.biomes.push(biomes.to_owned());
+        self
+    }
+    /// No more appear while there are this many of them within 128 blocks of a player (4 until set).
+    #[must_use]
+    pub const fn up_to(mut self, mobs: u32) -> Self {
+        self.up_to = Some(mobs);
+        self
+    }
+    /// About how many seconds pass between two tries for a player (120 for a creature, 10 for a monster until set). A try can find no
+    /// place. A monster far from players is gone after about a minute, so a long time here means few of them.
+    #[must_use]
+    pub const fn every(mut self, seconds: u32) -> Self {
+        self.every = Some(seconds);
+        self
+    }
+    /// How many come at once: `.group(2..=4)` (1 until set).
+    #[must_use]
+    pub const fn group(mut self, mobs: std::ops::RangeInclusive<u32>) -> Self {
+        self.group = (*mobs.start(), *mobs.end());
+        self
+    }
+    /// They're there when land is first made, about this many groups in 100 chunks: 1.0 is few, 10.0 as many as vanilla's animals. Then
+    /// none appear later, unless `.up_to(..)` is set too. For mobs that stay when players leave.
+    #[must_use]
+    pub const fn in_new_chunks(mut self, groups_in_100: f64) -> Self {
+        self.new_chunks = Some(groups_in_100);
+        self
     }
 }
 
@@ -259,6 +341,8 @@ pub struct MobSpec {
     pub(crate) targets: Vec<Target>,
     pub(crate) egg: bool,
     pub(crate) name: Option<String>,
+    pub(crate) spawns: Vec<Spawn>,
+    pub(crate) food: Vec<String>,
 }
 
 impl Default for MobSpec {
@@ -276,6 +360,8 @@ impl Default for MobSpec {
             targets: Vec::new(),
             egg: false,
             name: None,
+            spawns: Vec::new(),
+            food: Vec::new(),
         }
     }
 }
@@ -360,6 +446,18 @@ macro_rules! mob_words {
         /// `textures/item/<name>_spawn_egg.png`; without one it looks like the egg of the mob whose sounds it has, or a pig's.
         pub const fn spawn_egg(mut self) -> Self {
             self.spec.egg = true;
+            self
+        }
+        /// What an animal eats: an item, or a `#tag` of them. Fed, two grown ones have a young one; fed, a young one grows faster. More
+        /// than one is fine.
+        pub fn food(mut self, item: impl AsRef<str>) -> Self {
+            self.spec.food.push(item.as_ref().to_owned());
+            self
+        }
+        /// Has it appear by itself: `.spawn(Spawn::in_biomes("#minecraft:is_forest").up_to(2))`. A creature under the open sky, a monster in
+        /// the dark, also in caves. More than one is fine, each for its own biomes.
+        pub fn spawn(mut self, spawn: Spawn) -> Self {
+            self.spec.spawns.push(spawn);
             self
         }
         /// What players read. Without it: its name in title case. An `entity.<mod>.<name>` in the mod's language files wins.
