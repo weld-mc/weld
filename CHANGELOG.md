@@ -20,9 +20,13 @@ Design: `docs/design/step9l.md`.
 - **Where it goes**: `.stands_on("#minecraft:dirt")`, `.stands_on_any()`, `.hangs_on_walls()`, or `.placed_as(|ctx| ..)` for a rule of the mod's own.
 - A block that ships only models gets its blockstate file made: turned the way it faces, `<name>_lower` and `<name>_upper`, `<name>_side` where joined.
 - **Saves**: a state or a word that's gone or new in an update loads as the usual one; `reg.migrate_state(chair, "cushion", "pink", "red")` for a new word.
+- **Sitting**: `ctx.player().sit(ctx.pos(), 0.5)` in a chair's `on_used`. They look out of the chair's front; sneaking gets off, beside it, and so does
+  taking the chair away. `.sitting_on()` says where they sit.
+- **Sleeping** on any block of a mod: `ctx.player().sleep(ctx.pos())`, by the rules of a bed, but it's no home; `.set_respawn(pos)` makes one.
+  `.is_sleeping()`, `.stand_up()`.
 - What can't be copied is refused at the start: blocks with a block entity, pots, candle cakes, stems, amethyst buds and infested blocks.
 - **Weld Client** 0.1.15 (bundle format 20) is needed where a mod has such blocks.
-- Example Gems: a **ruby door**, a **ruby bloom**, a **ruby chair** (a click with wool lays a cushion on it), a **ruby lamp post** and a **ruby rail**.
+- Example Gems: a **ruby door**, a **ruby bloom**, a **ruby chair** (a click with wool lays a cushion on it), a **ruby lamp post**, a **ruby rail** and a **ruby bedroll**.
 
 ## Next (branch `holiday`): Phase 2 step 9k, values on things and extra slots
 

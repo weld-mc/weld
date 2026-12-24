@@ -2560,6 +2560,12 @@ impl weld::api::hooks::Host for State {
             Order::TookTooLong => W::TookTooLong,
         })
     }
+    fn entity_sits_on(&mut self, id: String) -> Option<weld::api::hooks::Pos> {
+        super::seats::sitting_on(super::entities::find(&id)?.as_ref()).map(|p| hook_wire::pos(p.into()))
+    }
+    fn entity_sleeps(&mut self, id: String) -> bool {
+        super::entities::find(&id).is_some_and(|e| e.as_living_entity().is_some_and(crate::entity::LivingEntity::is_sleeping))
+    }
     fn entity_target(&mut self, id: String) -> Option<weld::api::hooks::EntityInfo> {
         super::mob_code::target(super::entities::find(&id)?.as_ref()).map(|e| entity_info(super::events_ii::EntityView::shared(e)))
     }
@@ -2592,6 +2598,10 @@ impl weld::api::hooks::Host for State {
             W::WearHeld((hand, slot)) => Ask::WearHeld { hand: hook_wire::from_hand(hand), slot },
             W::WearNew((slot, item)) => Ask::WearNew { slot, item: super::values::wasm_item(self.owner, item.name, item.count, item.values) },
             W::TakeOff((slot, n, destroy)) => Ask::TakeOff { slot, n, destroy },
+            W::Sit((pos, height)) => Ask::Sit(hook_wire::from_pos(pos), height),
+            W::Sleep(pos) => Ask::Sleep(hook_wire::from_pos(pos)),
+            W::StandUp => Ask::StandUp,
+            W::Respawn(pos) => Ask::Respawn(hook_wire::from_pos(pos)),
             W::Hurt((kind, amount, by)) => Ask::Hurt { kind, amount, by },
             W::Change((attribute, name, how, amount, lasting)) => {
                 Ask::Attribute { attribute, name, to: Some((hook_wire::change_how(how), amount)), lasting }

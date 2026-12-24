@@ -145,6 +145,12 @@ interface hooks {
         wear-held(tuple<hand, string>),
         wear-new(tuple<string, new-item>),
         take-off(tuple<string, u32, bool>),
+        /// A player sits down on a block, the seat so high above its floor, or lies down on it by the rules of a bed.
+        sit(tuple<pos, f64>),
+        sleep(pos),
+        stand-up,
+        /// Where a player comes back after death.
+        respawn(pos),
     }
 
     /// How a mob's `walk-to` goes (0.1.19).
@@ -167,6 +173,9 @@ interface hooks {
     /// Whether it's a young one.
     entity-is-baby: func(id: string) -> bool;
     entity-order: func(id: string) -> option<mob-order>;
+    /// The block a player sits on, and whether it sleeps.
+    entity-sits-on: func(id: string) -> option<pos>;
+    entity-sleeps: func(id: string) -> bool;
     /// Whom it fights, by id.
     entity-target: func(id: string) -> option<entity-info>;
     /// An entity's saved value for a declared key (0.1.19); none when unset or gone.

@@ -166,7 +166,7 @@ file = "steel-core/src/behavior/block/mod.rs"
 trait = "BlockBehavior"
 for = "adapter::ModBlockBehavior"
 field = "base"
-own = ["get_drops", "spawn_after_break", "use_item_on", "use_without_item", "new_block_entity", "get_block_entity_ticker", "has_analog_output_signal", "get_analog_output_signal", "fits_inside_container_items", "affect_neighbors_after_removal", "on_place", "handle_neighbor_changed", "tick", "random_tick", "type_name"]
+own = ["get_drops", "spawn_after_break", "use_item_on", "use_without_item", "new_block_entity", "get_block_entity_ticker", "has_analog_output_signal", "get_analog_output_signal", "fits_inside_container_items", "affect_neighbors_after_removal", "on_place", "handle_neighbor_changed", "tick", "random_tick", "get_sleep_height", "type_name"]
 
 # Blocks that keep something, placed before their mod gave them that: their missing block entities are made when the
 # chunk is loaded, so they work without being touched first (step9f.md, "Data lifecycle").
@@ -813,6 +813,56 @@ call = "award_custom_stat"
 count = 1
 fn_args = true
 hook = "died"
+
+# Sitting and sleeping on mods' blocks (step9l.md §4): who gets off a seat stands beside it, a seat without a rider or a block goes,
+# and SteelMC's "is the bed still there" lets a mod's block be one.
+[[inject]]
+file = "steel-core/src/player/mod.rs"
+target = "Player::stop_riding"
+at = "head"
+hook = "player_stops_riding"
+
+[[inject]]
+file = "steel-core/src/entity/entities/objects/technical/display/mod.rs"
+target = "Display::tick_display"
+at = "head"
+hook = "seat_tick"
+
+[[inject]]
+file = "steel-core/src/player/mod.rs"
+target = "Player::tick_living_entity"
+at = "before"
+call = "can_interact_with_level"
+count = 1
+hook = "sleeper_checked"
+
+[[inject]]
+file = "steel-core/src/player/mod.rs"
+target = "Player::tick_living_entity"
+at = "wrap"
+call = "is_none_or"
+count = 1
+hook = "bed_is_gone"
+
+[[widen]]
+file = "steel-core/src/player/sleep.rs"
+visibility = "crate"
+target = "Player::monster_prevents_rest"
+
+[[widen]]
+file = "steel-core/src/player/sleep.rs"
+visibility = "crate"
+target = "Player::bed_rule_value_allows"
+
+[[widen]]
+file = "steel-core/src/player/sleep.rs"
+visibility = "crate"
+target = "Player::set_sleep_counter"
+
+[[widen]]
+file = "steel-core/src/player/mod.rs"
+visibility = "crate"
+target = "Player::sync_entity_data"
 
 # ...and forgotten once the player has left (their saves are done by then).
 [[inject]]

@@ -54,6 +54,12 @@ pub(crate) enum Do {
     Worn { slot: String, what: Move },
     /// Items for a player.
     Give(ItemStack),
+    /// Sits a player down on a block, or lays them down (`seats`), or gets them up.
+    Sit(steel_utils::BlockPos, f64),
+    Sleep(steel_utils::BlockPos),
+    StandUp,
+    /// Where a player comes back after death.
+    Respawn(steel_utils::BlockPos),
 }
 
 /// The same with names, as the interface has it.
@@ -78,6 +84,10 @@ pub(crate) enum Ask {
     WearHeld { hand: Hand, slot: String },
     WearNew { slot: String, item: super::values::Item },
     TakeOff { slot: String, n: u32, destroy: bool },
+    Sit(super::hooks::Pos, f64),
+    Sleep(super::hooks::Pos),
+    StandUp,
+    Respawn(super::hooks::Pos),
 }
 
 macro_rules! find {
@@ -133,6 +143,10 @@ impl Ask {
             Self::WearNew { slot, item } => Do::Worn { slot, what: Move::New(item.stack()?) },
             Self::TakeOff { slot, n, destroy } => Do::Worn { slot, what: if destroy { Move::Remove(n) } else { Move::TakeOff(n) } },
             Self::Give(item) => Do::Give(item.stack()?),
+            Self::Sit(pos, height) => Do::Sit(pos.into(), if height.is_finite() { height } else { return Err("a seat's height is a number".to_owned()) }),
+            Self::Sleep(pos) => Do::Sleep(pos.into()),
+            Self::StandUp => Do::StandUp,
+            Self::Respawn(pos) => Do::Respawn(pos.into()),
         })
     }
 }
@@ -211,6 +225,20 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
         }
         return;
     }
+    if let Do::Sit(..) | Do::Sleep(_) | Do::StandUp | Do::Respawn(_) = what {
+        let Some(player) = entity.as_player() else { return };
+        match what {
+            Do::Sit(pos, height) => super::seats::sit(player, pos, height),
+            Do::Sleep(pos) => {
+                if let Err(why) = super::seats::sleep(player, pos) {
+                    super::saved::warn_once(&format!("{owner}: {why}"), || format!("[Weld API] `{owner}`: nobody sleeps: {why}"));
+                }
+            }
+            Do::Respawn(pos) => super::seats::set_respawn(player, pos),
+            _ => super::seats::stand_up(player),
+        }
+        return;
+    }
     if let Do::Worn { slot, what } = what {
         if let Some(player) = entity.as_player() {
             super::worn_code::apply(player, &slot, what);
@@ -269,7 +297,7 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
             entity.hurt(world, &source, amount);
         }
         Do::Attribute { attribute, name, to, lasting } => super::attributes::change(living, owner, attribute, &name, to, lasting),
-        Do::Value { .. } | Do::Worn { .. } | Do::WearOut { .. } | Do::Advancement { .. } | Do::Play { .. } | Do::Tell(_) | Do::Send { .. } | Do::Give(_) => {}
+        Do::Value { .. } | Do::Worn { .. } | Do::WearOut { .. } | Do::Advancement { .. } | Do::Play { .. } | Do::Tell(_) | Do::Send { .. } | Do::Give(_) | Do::Sit(..) | Do::Sleep(_) | Do::StandUp | Do::Respawn(_) => {}
     }
 }
 
@@ -375,6 +403,36 @@ impl EntityView<'_> {
     /// The same, but it's gone.
     pub fn remove_worn(&self, slot: &str, n: u32) {
         self.ask(Ask::TakeOff { slot: slot.to_owned(), n, destroy: true });
+    }
+    /// Sits a player down on a block, when the hook returns: `ctx.player().sit(ctx.pos(), 0.5)` in a chair's `on_used`, with how high the
+    /// seat is above the block's floor. On a block with `.faces_player()` they look out of its front. Sneaking gets off, beside it, and so
+    /// does taking the block away. One player to a block; nothing happens for who sneaks, or is more than 16 blocks away.
+    pub fn sit(&self, pos: super::hooks::Pos, height: f64) {
+        self.ask(Ask::Sit(pos, height));
+    }
+    /// Lays a player down on one of the mods' blocks, when the hook returns, by the rules of a bed: only when it's dark, not with monsters
+    /// near, not in the Nether; why not is said above their hotbar. The night passes as with beds. It doesn't change where they come back
+    /// after death: `set_respawn` does.
+    pub fn sleep(&self, pos: super::hooks::Pos) {
+        self.ask(Ask::Sleep(pos));
+    }
+    /// Gets a player up from where they sit or sleep, when the hook returns.
+    pub fn stand_up(&self) {
+        self.ask(Ask::StandUp);
+    }
+    /// Has a player come back here after death, when the hook returns, whatever is there then, and tells them so.
+    pub fn set_respawn(&self, pos: super::hooks::Pos) {
+        self.ask(Ask::Respawn(pos));
+    }
+    /// The block a player sits on, by `sit`.
+    #[must_use]
+    pub fn sitting_on(&self) -> Option<super::hooks::Pos> {
+        super::seats::sitting_on(self.entity()).map(super::hooks::Pos::from)
+    }
+    /// Whether it sleeps.
+    #[must_use]
+    pub fn is_sleeping(&self) -> bool {
+        self.entity().as_living_entity().is_some_and(crate::entity::LivingEntity::is_sleeping)
     }
     /// Heals it, when the hook returns: 2.0 is one heart. The dead stay dead.
     pub fn heal(&self, amount: f32) {

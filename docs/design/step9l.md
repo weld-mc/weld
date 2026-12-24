@@ -108,6 +108,10 @@ limit: 1,024 is refused by name, with the number.
 
 - `ctx.player().sit(pos, 0.5)`: on a seat nobody sees (`block_display`, which any client knows), one per block; sneaking gets off, and Weld puts the player beside it (SteelMC doesn't, `dismount_helper.rs:26`). It goes when they leave, die, or the block goes; one found without a rider goes at once. `on_used` of a
   chair is one line. `ctx.player().sleep(pos)` for a sleeping bag, by the rules of a bed.
+
+**Built in 9l-3** *(Claude's)*: `sit`, `sleep`, `stand_up`, `set_respawn`, and `sitting_on`, `is_sleeping` to ask (`seats.rs`). The seat's block is in its tag, so a seat is known again after a restart. A player who leaves sitting comes back sitting: SteelMC keeps what they ride with
+them, as vanilla does a minecart. Who sits on a block with `.faces_player()` is turned to its front once. `sleep` needs a mod's block, never sets the spawn point, and lies on top of the block's shape; the bed's reach and "obstructed" aren't asked. Weld Client turns a sleeper's head to the block's front.
+
 - A mob: `.rideable()`, `.steered(speed)`, `.seats(2)`, `.flies()`: SteelMC takes the rider's moves (`player/movement/mod.rs:490`, the pig is the example); `ModMob` and `WeldMob` need the same speeds. Vehicles without a mind afterwards.
 
 ## 5. W: asking the world, and changing more of it

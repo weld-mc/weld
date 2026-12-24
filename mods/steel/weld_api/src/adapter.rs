@@ -38,8 +38,7 @@ pub struct ModBlockBehavior {
     pub(crate) base: Box<dyn BlockBehavior>,
     hooks: BlockHooks,
     /// Around a vanilla block whose drops a mod changed: it reports its base's type name, so Flint's list of
-    /// the blocks SteelMC implements stays as it is. Only read with SteelMC's `test-framework` feature.
-    #[cfg_attr(not(feature = "test-framework"), expect(dead_code, reason = "read by `type_name`, a test-framework method"))]
+    /// the blocks SteelMC implements stays as it is.
     changed_vanilla: bool,
 }
 
@@ -123,6 +122,11 @@ impl ModBlockBehavior {
             }
             None => self.base.use_item_on(state, world, pos, player, hand, hit_result, inv),
         }
+    }
+
+    /// A mod's block can be slept on (`EntityView::sleep`), at the top of its shape.
+    pub fn get_sleep_height(&self, state: BlockStateId, world: &dyn crate::world::LevelReader, pos: BlockPos) -> Option<f64> {
+        self.base.get_sleep_height(state, world, pos).or_else(|| (!self.changed_vanilla).then(|| super::seats::sleep_height(state.get_static_outline_shape())))
     }
 
     /// The screen the block keeps, unless `on_used` or the base took the click; else the base's.

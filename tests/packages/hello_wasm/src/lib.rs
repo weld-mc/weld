@@ -598,7 +598,18 @@ pub fn register(reg: &mut Registrar) {
             let free = ctx.block_at(ctx.pos()).is("minecraft:air") && !ctx.sneaking() && ctx.player_id().is_some();
             if ctx.face() == Face::Up && free { ctx.state().with("side", if ctx.spot()[0] < 0.5 { "west" } else { "east" }) } else { None }
         })
-        .on_used(|ctx| if ctx.clicked_upper() { Used::Handled } else { Used::Pass })
+        .on_used(|ctx| {
+            let (player, held) = (ctx.player(), ctx.held());
+            if held.is("minecraft:apple") {
+                player.sit(ctx.pos(), 0.5);
+            } else if player.sitting_on() == Some(ctx.pos()) {
+                player.stand_up();
+                player.set_respawn(ctx.pos());
+            } else if held.is("minecraft:dirt") {
+                if player.is_sleeping() { player.stand_up() } else { player.sleep(ctx.pos()) }
+            }
+            if ctx.clicked_upper() { Used::Handled } else { Used::Pass }
+        })
         .register();
     reg.migrate_state(dial, "side", "left", "west");
     reg.block("wire")

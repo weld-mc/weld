@@ -648,6 +648,36 @@ pub mod events_ii {
         pub fn walk_to(&self, pos: Pos, speed: f64) {
             self.ask(&host::EntityChange::WalkTo((super::hooks::host_pos(pos), speed)));
         }
+        /// Sits a player down on a block, when the hook returns: `ctx.player().sit(ctx.pos(), 0.5)` in a chair's `on_used`, with how high
+        /// the seat is above the block's floor. On a block with `.faces_player()` they look out of its front. Sneaking gets off, beside it,
+        /// and so does taking the block away. One player to a block; nothing happens for who sneaks, or is more than 16 blocks away.
+        pub fn sit(&self, pos: Pos, height: f64) {
+            self.ask(&host::EntityChange::Sit((super::hooks::host_pos(pos), height)));
+        }
+        /// Lays a player down on one of the mods' blocks, when the hook returns, by the rules of a bed: only when it's dark, not with
+        /// monsters near, not in the Nether; why not is said above their hotbar. The night passes as with beds. It doesn't change where
+        /// they come back after death: `set_respawn` does.
+        pub fn sleep(&self, pos: Pos) {
+            self.ask(&host::EntityChange::Sleep(super::hooks::host_pos(pos)));
+        }
+        /// Gets a player up from where they sit or sleep, when the hook returns.
+        pub fn stand_up(&self) {
+            self.ask(&host::EntityChange::StandUp);
+        }
+        /// Has a player come back here after death, when the hook returns, whatever is there then, and tells them so.
+        pub fn set_respawn(&self, pos: Pos) {
+            self.ask(&host::EntityChange::Respawn(super::hooks::host_pos(pos)));
+        }
+        /// The block a player sits on, by `sit`.
+        #[must_use]
+        pub fn sitting_on(&self) -> Option<Pos> {
+            host::entity_sits_on(&self.0.uuid).map(super::hooks::pos)
+        }
+        /// Whether it sleeps.
+        #[must_use]
+        pub fn is_sleeping(&self) -> bool {
+            host::entity_sleeps(&self.0.uuid)
+        }
         /// Sends it to a place in a dimension, a mod's (`Registrar::dimension`) or `"minecraft:the_nether"`, when the hook returns and the land
         /// there is made: a player sees "loading" for a moment, any other entity goes with what it carries. It stands on the block's floor, in
         /// whatever is there. Not between domains.

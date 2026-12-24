@@ -571,7 +571,10 @@ pub fn register(reg: &mut Registrar) {
         .shape(&[[2, 0, 2, 14, 8, 14], [2, 8, 12, 14, 18, 14]])
         .drops(Loot::itself())
         .on_used(|ctx| {
-            let Some(cushion) = ["white", "red", "blue"].into_iter().find(|c| ctx.held().is(&format!("minecraft:{c}_wool"))) else { return Used::Pass };
+            let Some(cushion) = ["white", "red", "blue"].into_iter().find(|c| ctx.held().is(&format!("minecraft:{c}_wool"))) else {
+                ctx.player().sit(ctx.pos(), 0.5);
+                return Used::Handled;
+            };
             if let Some(state) = ctx.state().with("cushion", cushion) {
                 ctx.world().set_block(ctx.pos(), state);
             }
@@ -579,6 +582,20 @@ pub fn register(reg: &mut Registrar) {
         })
         .register();
     reg.block_item(chair);
+    // Slept on as a bed, but it's no home: one still comes back where the last bed was.
+    let bedroll = reg
+        .block("ruby_bedroll")
+        .copy_of("minecraft:red_wool")
+        .faces_player()
+        .shape(&[[1, 0, 0, 15, 2, 16]])
+        .stands_on_any()
+        .drops(Loot::itself())
+        .on_used(|ctx| {
+            ctx.player().sleep(ctx.pos());
+            Used::Handled
+        })
+        .register();
+    reg.block_item(bedroll);
     // Two blocks high, light in its upper half; its two models are all the art it needs.
     let post = reg
         .block("ruby_post")

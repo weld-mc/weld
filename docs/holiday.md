@@ -80,6 +80,8 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.15.jar` (branch `holiday` t
 | 73 | 9l-2 | Put down a ruby chair (planks and a ruby) and click it with white, red and blue wool; put a few beside each other from different sides | It faces you, a cushion of that colour lies on it; you can stand on the seat |
 | 74 | 9l-2 | Put down a ruby lamp post, also under water and under a low ceiling; break its top, then one by the block under it | Two blocks high, lit at the top, nothing where it doesn't fit; it goes as a whole and drops once |
 | 75 | 9l-2 | Put ruby rails in a line and round a corner, beside an oak fence; break one | They join each other and the fence as fences do, and let go again |
+| 76 | 9l-3 | Right-click a ruby chair with an empty hand; look around; sneak. Sit again and have the chair broken, or leave and come back while sitting | You sit facing out of it; sneaking puts you beside it; so does breaking it; back in the game you still sit |
+| 77 | 9l-3 | Right-click a ruby bedroll by day, then at night, then at night with a zombie near | "You can sleep only at night"; you lie on it and the night passes; "monsters nearby". Your spawn point stays where it was |
 
 ## Decided by Claude meanwhile (easy to change)
 

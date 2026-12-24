@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "key": {
+    "w": "minecraft:red_wool",
+    "r": "example_gems:ruby"
+  },
+  "pattern": [
+    " r ",
+    "www"
+  ],
+  "result": {
+    "count": 1,
+    "id": "example_gems:ruby_bedroll"
+  }
+}
