@@ -769,6 +769,11 @@ fn to_nbt(key: &Identifier, json: &Value) -> NbtTag {
     nbt(&Value::Object(file), As::Is)
 }
 
+/// Any JSON as NBT, a number with a point as a float.
+pub(crate) fn plain_nbt(v: &Value) -> NbtTag {
+    nbt(v, As::Is)
+}
+
 fn nbt(v: &Value, how: As) -> NbtTag {
     match v {
         Value::Null => NbtTag::String("".into()), // refused by the reader before this

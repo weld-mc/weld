@@ -54,8 +54,16 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.14.jar` (branch `holiday` t
 | 47 | 9i-6 | Fly over mountains nobody has been to | A ruby golem stands about here and there (about two in 100 chunks) |
 | 48 | 9i-7 | Two ruby beetles from the egg, hold a ruby near them, then feed both | They follow you; hearts, then a small beetle beside them |
 | 49 | 9i-7 | Feed the small one with apples, and use an apple on a grown one twice | It grows sooner; the second apple isn't eaten by the beetle |
+| 50 | 9j-1 | `/weld locate biome example_gems:ruby_grove`, `/tp` there (land nobody has been to) | A forest with dark pink grass and leaves, a pink sky and pink fog; F3 says `example_gems:ruby_grove`; many cows |
+| 51 | 9j-1 | Walk out of the grove on all sides | The colours change softly; an uneven border, no straight lines or cliffs |
+| 52 | 9j-3 | Dig in the grove; look at the bottom of a pond there | Packed mud under the grass, red sand under water |
+| 53 | 9j-2 | `/weld locate biome example_gems:ruby_caves`, go there in spectator | Dripstone caves with red water and dark red fog, tuff where stone was, and ruby ore everywhere |
 
 ## Decided by Claude meanwhile (easy to change)
+
+- A mod's biome has all of the copied biome's tags. Two mods wanting the same place: the biome first in the alphabet has it. In caves,
+  `in_caves` goes before `instead_of`.
+- A biome has no caves of its own (it would make every chunk of the world slower to make).
 
 - Example Gems' polisher polishes one ruby per press, as the design has it.
 - A crate whose mod dropped some of its slots lets the items of those slots fall out loose when it's broken; it doesn't

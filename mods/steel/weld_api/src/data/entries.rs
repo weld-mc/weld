@@ -32,6 +32,18 @@ pub struct FromFiles {
     pub(super) trims: Vec<Identifier>,
 }
 
+impl FromFiles {
+    /// What players get for an entry of a registry, in place of what SteelMC would send.
+    pub(crate) fn send(&mut self, folder: &'static str, key: Identifier, data: NbtTag) {
+        self.nbt.push((folder, key, data));
+    }
+
+    /// A name for something the mod may have named itself, in its language file.
+    pub(crate) fn add_text(&mut self, owner: &'static str, key: String, text: String) {
+        self.texts.push((owner, key, text));
+    }
+}
+
 /// The folders read here, in reading order: enchantments name damage types.
 const FOLDERS: &[(&str, Of)] = &[
     ("damage_type", Of::DamageType),
@@ -201,7 +213,7 @@ pub fn packets(packets: &mut Vec<CRegistryData>) {
     }
 }
 
-fn put(from: &FromFiles, packets: &mut [CRegistryData]) {
+pub(crate) fn put(from: &FromFiles, packets: &mut [CRegistryData]) {
     for (folder, key, data) in &from.nbt {
         let packet = packets.iter_mut().find(|p| p.registry.namespace == "minecraft" && p.registry.path == *folder);
         if let Some(entry) = packet.and_then(|p| p.entries.iter_mut().find(|e| e.id == *key)) {

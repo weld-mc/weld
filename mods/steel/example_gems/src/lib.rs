@@ -46,6 +46,35 @@ pub fn register(reg: &mut Registrar) {
     // in 24 by 24 chunks, its chest filled from `chests/ruby_shrine`; and a stall that plains villages may build as a house.
     reg.building("ruby_shrine").in_biomes("#minecraft:is_forest").every(24).register();
     reg.add_to_pool("minecraft:village/plains/houses", "gem_stall", 10);
+    // Step 9j: two biomes. A grove in place of a tenth of the forests, and caves under a part of the overworld, with more rubies.
+    reg.biome("ruby_grove")
+        .copy_of("minecraft:forest")
+        .instead_of("#minecraft:is_forest", 0.1)
+        .grass(0xb0_40_60)
+        .leaves(0xd0_50_70)
+        .sky(0xe0_a0_b8)
+        .fog(0xf0_c8_d8)
+        .creature("minecraft:cow", 20, 2..=4)
+        .ground("minecraft:grass_block", "minecraft:packed_mud", 3)
+        .sea_floor("minecraft:red_sand", "minecraft:red_sandstone", 3)
+        .register();
+    reg.biome("ruby_caves")
+        .copy_of("minecraft:dripstone_caves")
+        .in_caves(0.15)
+        .fog(0x3a_0a_18)
+        .water(0xc0_30_4a)
+        .generate("ruby_ore_rich", Step::UndergroundOres)
+        .replaces("minecraft:stone", "minecraft:tuff")
+        .register();
+    reg.ore("ruby_ore_rich")
+        .replaces("#minecraft:stone_ore_replaceables", "ruby_ore")
+        .replaces("#minecraft:deepslate_ore_replaceables", "ruby_ore")
+        .vein(8)
+        .per_chunk(20)
+        .between(-56, 56)
+        .even()
+        .in_biomes("example_gems:ruby_caves")
+        .register();
     // Settings beyond the copy's (players with Weld Client get them too): rubies stack to 16 and survive lava.
     reg.item("ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").stack_size(16).fire_resistant().trim_material("example_gems:ruby").register();
 

@@ -27,13 +27,17 @@ const SHORT: usize = 80;
 type Builder = CommandNodeBuilder<CommandSource, SteelCommandRuntime>;
 type Context = SteelCommandContext<CommandSource>;
 
-/// `/weld config <mod> <setting> set <value>`, if any mod has settings.
+/// `/weld config <mod> <setting> set <value>`, if any mod has settings, and `/weld locate biome <name>`.
 pub(crate) fn registration() -> Option<CommandRegistration<CommandSource>> {
-    let live = live()?;
-    if lock(&live.mods).is_empty() {
-        return None;
-    }
-    Some(CommandRegistration::new(Identifier::new("weld_api", NAME), move |_| literal(NAME).then(config(live))))
+    super::registered()?;
+    let live = live().filter(|live| !lock(&live.mods).is_empty());
+    Some(CommandRegistration::new(Identifier::new("weld_api", NAME), move |_| {
+        let root = literal(NAME).then(super::biome_command::locate());
+        match live {
+            Some(live) => root.then(config(live)),
+            None => root,
+        }
+    }))
 }
 
 fn config(live: &'static Live) -> Builder {
@@ -61,7 +65,7 @@ fn config(live: &'static Live) -> Builder {
     root
 }
 
-fn say(source: &CommandSource, line: &str) {
+pub(super) fn say(source: &CommandSource, line: &str) {
     #[cfg(test)]
     super::commands::tests::note(line);
     source.send_success(&TextComponent::plain(line.to_owned()), false);

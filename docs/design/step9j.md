@@ -267,13 +267,25 @@ deletes a dimension, whatever the settings say.
 
 Each part in both forms, woven and package, as in 9h and 9i.
 
-1. ⬜ **9j-1 A biome in the world**: the description, file, tags, `instead_of` with its cells, to the client, renaming, the removal tool, `/weld locate
+1. 🧪 **9j-1 A biome in the world**: the description, file, tags, `instead_of` with its cells, to the client, renaming, the removal tool, `/weld locate
    biome`. Example Gems: `ruby_grove`.
-2. ⬜ **9j-2 What grows and lives there**: `in_caves`, features, creatures, structures, caves. Example Gems: `ruby_caves`.
-3. ⬜ **9j-3 The ground**: `surface_of`, `ground`, `sea_floor`, `replaces`.
+2. 🧪 **9j-2 What grows and lives there**: `in_caves`, features, creatures, structures, caves. Example Gems: `ruby_caves`.
+3. 🧪 **9j-3 The ground**: `surface_of`, `ground`, `sea_floor`, `replaces`.
 4. ⬜ **9j-4 Dimensions**: type, world, generator, `send`, `/weld go`, `worlds.toml`.
 5. ⬜ **9j-5 Dimensions taken out**: missing generators, renaming, `world delete` and `reset`.
 6. ⬜ **9j-6 Portals**, and `on_dimension_changed`.
+
+**As built, 9j-1 and 9j-2** (together, as they share the reader and the table):
+- One `head` hook on `ChunkBiomeSampler::sample` for all three lands, in place of one on each. It asks Nether's and End's own samplers.
+- `.cave_sound(..)` went out: a file says it. A steady sound (`.hum`) keeps the overworld's cave sounds.
+- Animals of new land come from SteelMC's own table by vanilla biome, so only those SteelMC has; one it can't make is a warning. A mod's
+  mob is refused in `.creature(..)`: its `Spawn::in_biomes(..)` says it.
+- A biome that is nowhere is a warning, as a dimension may have it.
+- A file without a call is an error, and so is one with a vanilla biome's name.
+- The content list keeps each biome's vanilla one in `biomes`.
+
+**As built, 9j-3**: a block of `top` and `deep` of `under` below it (up to 32). The borders are SteelMC's own, one block at a time, also into the
+next chunk. What can't be stood on (air, water, plants) is refused, and bedrock stays. `surface_of` takes a biome of the same land only.
 
 ### Open questions
 

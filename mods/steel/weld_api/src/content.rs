@@ -50,6 +50,9 @@ pub struct ModContent {
     /// What else items can name: enchantments, attributes, sounds and the like (step9g.md).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub entries: Entries,
+    /// Its biomes' vanilla ones: what land of them becomes when they're taken out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub biomes: BTreeMap<String, String>,
     /// Folders still holding this mod's removed content that couldn't be converted (a damaged region; removal.md
     /// §1). Its names stay listed until a removal converts them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -88,6 +91,8 @@ pub struct RemovedMod {
     pub blocks: BTreeSet<String>,
     pub items: BTreeSet<String>,
     pub entries: Entries,
+    /// The content list's vanilla biome for each of its own.
+    pub biomes: BTreeMap<String, String>,
     /// Blocks that are still there but keep nothing any more: what was in them goes.
     pub unkept: BTreeSet<String>,
     /// The content list's pending folders for this mod (removal.md §1).
@@ -113,6 +118,12 @@ impl Removed {
     /// Every other removed name, with its kind.
     pub fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
         self.mods.values().flat_map(|m| each(&m.entries))
+    }
+
+    /// Every removed biome, and the vanilla one it was a copy of.
+    pub fn biomes(&self) -> impl Iterator<Item = (&str, &str)> {
+        let word = Of::Biome.word();
+        self.mods.values().flat_map(move |m| m.entries.get(word).into_iter().flatten().map(|b| (b.as_str(), m.biomes.get(b).map_or("minecraft:plains", String::as_str))))
     }
 
     /// Every block that stopped keeping things.
@@ -183,6 +194,9 @@ impl ContentList {
         for (of, key) in &registered.entries {
             mod_entry(&mut list, &key.namespace, versions).entries.entry(of.word().to_owned()).or_default().insert(key.to_string());
         }
+        for biome in &registered.biomes.made {
+            mod_entry(&mut list, biome.owner, versions).biomes.insert(biome.key.to_string(), biome.base.to_string());
+        }
         list
     }
 
@@ -204,6 +218,7 @@ impl ContentList {
             for (kind, names) in &m.entries {
                 o.entries.entry(kind.clone()).or_default().extend(names.iter().cloned());
             }
+            o.biomes.extend(m.biomes.iter().map(|(k, v)| (k.clone(), v.clone())));
             // a pending removal whose names are all registered again is over (removal.md §1)
             if o.blocks.iter().all(|(k, b)| m.blocks.get(k).is_some_and(|now| now.keeps || !b.keeps)) && o.items.keys().all(|k| m.items.contains_key(k)) && o.entries.iter().all(|(kind, names)| m.entries.get(kind).is_some_and(|now| names.is_subset(now))) {
                 o.pending.clear();
@@ -241,6 +256,8 @@ impl ContentList {
                 }
             }
             entry.entries.retain(|_, names| !names.is_empty());
+            let left = entry.entries.get(Of::Biome.word()).cloned().unwrap_or_default();
+            entry.biomes.retain(|b, _| left.contains(b));
             for b in &m.unkept {
                 if let Some(block) = entry.blocks.get_mut(b) {
                     block.keeps = false;
@@ -276,13 +293,14 @@ impl ContentList {
                         blocks: saved.blocks.keys().cloned().collect(),
                         items: saved.items.keys().cloned().collect(),
                         entries: saved.entries.clone(),
+                        biomes: saved.biomes.clone(),
                         unkept: BTreeSet::new(),
                         pending: saved.pending.clone(),
                     },
                 );
                 continue;
             };
-            let mut gone = RemovedMod { version: saved.version.clone(), pending: saved.pending.clone(), ..RemovedMod::default() };
+            let mut gone = RemovedMod { version: saved.version.clone(), pending: saved.pending.clone(), biomes: saved.biomes.clone(), ..RemovedMod::default() };
             for (key, block) in &saved.blocks {
                 let now_key = key.parse().map(|k: Identifier| migrations.renamed(&k).to_string()).unwrap_or_else(|_| key.clone());
                 let Some(now_block) = current.blocks.get(&now_key) else {

@@ -454,6 +454,29 @@ pub fn register(reg: &mut Registrar) {
     reg.ore("tin").replaces("minecraft:stone", "minecraft:iron_ore").vein(4).one_in(2).between(0, 40).even().in_biomes("minecraft:plains").register();
     reg.generate("lamp_post", Step::VegetalDecoration, "minecraft:plains");
     reg.dont_generate("minecraft:ore_dirt", "minecraft:plains");
+    // A biome (step 9j): in place of some plains and in caves, with a file that says more, and its old name.
+    let meadow = reg
+        .biome("tin_meadow")
+        .copy_of("minecraft:plains")
+        .instead_of("minecraft:plains", 0.25)
+        .in_caves(0.1)
+        .size(200)
+        .snow()
+        .grass(0x99aabb)
+        .water(0x112233)
+        .music("minecraft:music.creative")
+        .particles("minecraft:ash", 0.01)
+        .no_creatures()
+        .creature("minecraft:sheep", 5, 1..=2)
+        .generate("lamp_post", Step::VegetalDecoration)
+        .dont_generate("minecraft:ore_coal_upper")
+        .in_tag("minecraft:is_savanna")
+        .surface_of("minecraft:desert")
+        .ground("minecraft:snow_block", "minecraft:dirt", 2)
+        .sea_floor("minecraft:gravel", "minecraft:clay", 1)
+        .replaces("#minecraft:base_stone_overworld", "minecraft:calcite")
+        .register();
+    reg.migrate_rename("old_meadow", meadow);
     // A building of its own, which villages may have too, and which stands where a witch's hut would.
     reg.building("hut").in_biomes("minecraft:plains").every(40).sunk(1).register();
     reg.add_to_pool("minecraft:village/plains/houses", "hut", 1);

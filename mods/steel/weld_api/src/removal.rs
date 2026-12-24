@@ -44,6 +44,8 @@ pub struct Names {
     pub items: HashSet<String>,
     /// Everything else an item can name (step9g.md).
     pub entries: HashSet<(Of, String)>,
+    /// Removed biomes, and the vanilla one land of each becomes.
+    pub biomes: BTreeMap<String, String>,
     /// Blocks that stay but stopped keeping things: their block entities go.
     pub unkept: HashSet<String>,
 }
@@ -54,7 +56,7 @@ pub(crate) const ITEMS_IN: &str = " (items in it)";
 impl Names {
     #[must_use]
     pub fn of(removed: &Removed) -> Self {
-        Self { blocks: removed.blocks().map(str::to_owned).collect(), items: removed.items().map(str::to_owned).collect(), unkept: removed.unkept().map(str::to_owned).collect(), entries: removed.entries().filter_map(|(kind, n)| Some((Of::by_word(kind)?, n.to_owned()))).collect() }
+        Self { blocks: removed.blocks().map(str::to_owned).collect(), items: removed.items().map(str::to_owned).collect(), unkept: removed.unkept().map(str::to_owned).collect(), biomes: removed.biomes().map(|(b, base)| (b.to_owned(), base.to_owned())).collect(), entries: removed.entries().filter_map(|(kind, n)| Some((Of::by_word(kind)?, n.to_owned()))).collect() }
     }
 
     /// Whether a name is a removed block or item.
@@ -225,6 +227,11 @@ pub fn scan_chunk(chunk: &PersistentChunk<'_>, names: &Names, found: &mut BTreeM
         let name = state.name.to_string();
         if names.blocks.contains(&name) {
             *found.entry(name).or_default() += 1;
+        }
+    }
+    if !names.biomes.is_empty() {
+        for biome in chunk.biomes.iter().map(ToString::to_string).filter(|b| names.biomes.contains_key(b)) {
+            *found.entry(biome).or_default() += 1;
         }
     }
     for tick in &chunk.block_ticks {

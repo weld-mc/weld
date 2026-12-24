@@ -13,6 +13,12 @@ use super::*;
 /// The mods' features stay out of the world: for SteelMC's tests that compare with vanilla's.
 pub(crate) static ONLY_VANILLA: AtomicBool = AtomicBool::new(false);
 
+/// Held by tests that switch it for a moment, and by those that would notice.
+pub(crate) fn one_world_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Every chunk SteelMC's test took the hash of, in its order, while `WATCHED` is some.
 static WATCHED: Mutex<Option<Vec<Vec<BlockStateId>>>> = Mutex::new(None);
 
@@ -76,6 +82,7 @@ fn order(runner: &FeatureDecorationRunner) -> Order {
 /// O2: ours come after vanilla's, whose numbers (their randomness) stay, also when one is taken away.
 #[test]
 fn vanillas_features_keep_their_numbers() {
+    let _alone = one_world_at_a_time();
     let mut registry = Registry::new_vanilla();
     let geode = json!({ "feature": "minecraft:amethyst_geode", "placement": [{ "type": "minecraft:biome" }] });
     let (errors, features) = registered(&mut registry, &[file("data/gems/worldgen/placed_feature/geode.json", &geode)], |reg| {

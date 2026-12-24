@@ -2609,6 +2609,79 @@ pub mod attributes {
     }
 }
 
+/// Biomes (step9j.md): `reg.biome("ruby_grove").copy_of("minecraft:birch_forest").instead_of("#minecraft:is_forest", 0.1).register()`.
+pub mod biomes {
+    use super::features::{self, Step};
+    use super::host;
+
+    /// The same file as woven mods'.
+    #[path = "../../../../mods/steel/weld_api/src/biome.rs"]
+    mod words;
+    pub use words::{BiomeSpec, Colored};
+
+    /// The mod's biome, for `Registrar::migrate_rename`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ModBiome(&'static str);
+    impl ModBiome {
+        /// Its full name, `example_gems:ruby_grove`.
+        #[must_use]
+        pub const fn name(&self) -> &'static str {
+            self.0
+        }
+    }
+
+    /// A biome being added (`Registrar::biome`).
+    #[must_use = "finish the biome with .register()"]
+    pub struct BiomeBuilder {
+        name: String,
+        spec: BiomeSpec,
+    }
+    impl BiomeBuilder {
+        pub(crate) fn new(name: &str) -> Self {
+            Self { name: name.to_owned(), spec: BiomeSpec::default() }
+        }
+
+        words::biome_words!();
+
+        /// Adds the biome, `<mod id>:<name>`.
+        pub fn register(self) -> ModBiome {
+            let s = self.spec;
+            let color = |c| match c {
+                Colored::Sky => host::Colored::Sky,
+                Colored::Fog => host::Colored::Fog,
+                Colored::Water => host::Colored::Water,
+                Colored::WaterFog => host::Colored::WaterFog,
+                Colored::Grass => host::Colored::Grass,
+                Colored::Leaves => host::Colored::Leaves,
+                Colored::DryLeaves => host::Colored::DryLeaves,
+            };
+            let parts = host::BiomeParts {
+                copy_of: s.base,
+                rain: s.rain,
+                temperature: s.temperature,
+                downfall: s.downfall,
+                colors: s.colors.into_iter().map(|(c, rgb)| (color(c), rgb)).collect(),
+                music: s.music,
+                hum: s.hum,
+                particles: s.particles,
+                features: s.features.into_iter().map(|(f, step)| (f, step.map(features::step))).collect(),
+                creatures: s.creatures,
+                no_creatures: s.no_creatures,
+                no_structures: s.no_structures,
+                tags: s.tags,
+                instead_of: s.instead_of,
+                in_caves: s.in_caves,
+                surface_of: s.surface_of,
+                replaces: s.replaces,
+                ground: s.ground,
+                sea_floor: s.sea_floor,
+                size: s.size,
+            };
+            ModBiome(Box::leak(host::biome(&self.name, &parts).into_boxed_str()))
+        }
+    }
+}
+
 /// What the world generates (step9h.md): `reg.ore("ruby_ore").replaces("#minecraft:stone_ore_replaceables", "ruby_ore")
 /// .vein(5).per_chunk(6).between(-48, 32).register()`, and `reg.generate(..)` for a placed feature from a file.
 pub mod features {
@@ -4180,6 +4253,12 @@ impl Renamed for mobs::ModMob {
     }
 }
 
+impl Renamed for biomes::ModBiome {
+    fn rename(self, old_name: &str) {
+        host::migrate_entry("biome", old_name, self.name());
+    }
+}
+
 impl Renamed for attributes::ModAttribute {
     fn rename(self, old_name: &str) {
         host::migrate_entry("attribute", old_name, self.name());
@@ -4419,6 +4498,14 @@ impl Registrar {
     /// The other features stay where they were for the same seed.
     pub fn dont_generate(&mut self, feature: &str, biomes: &str) {
         host::generate(feature, None, biomes);
+    }
+
+    /// Starts a biome (step9j.md): like a vanilla one, and what differs.
+    /// `reg.biome("ruby_grove").copy_of("minecraft:birch_forest").instead_of("#minecraft:is_forest", 0.1).grass(0xb04060).register()`.
+    /// It's in land made from then on. `data/<mod id>/worldgen/biome/<name>.json`, in vanilla's format, says more, field by field.
+    /// Its ground is the copied biome's until `.ground(..)`, `.replaces(..)` or `.surface_of(..)` say otherwise.
+    pub fn biome(&mut self, name: &str) -> biomes::BiomeBuilder {
+        biomes::BiomeBuilder::new(name)
     }
 
     /// Starts a building the world generates (step9h.md), from a structure file, what a structure block saves:

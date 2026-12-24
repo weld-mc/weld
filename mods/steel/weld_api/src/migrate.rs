@@ -62,6 +62,13 @@ impl Renamed for super::mobs::ModMob {
     }
 }
 
+/// Land saved under the old name is this biome; its patches stay where the oldest name put them.
+impl Renamed for super::biomes::ModBiome {
+    fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str) {
+        reg.rename_entry(Of::Biome, old_name, self.name());
+    }
+}
+
 impl Renamed for super::attributes::ModAttribute {
     fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str) {
         reg.rename_entry(Of::Attribute, old_name, self.name());

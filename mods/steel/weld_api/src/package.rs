@@ -430,6 +430,7 @@ enum Op {
     ChangeAttribute(String, super::attributes::AttributeSpec),
     /// An ore (0.1.19).
     Ore(String, super::features::OreSpec),
+    Biome(String, super::biomes::BiomeSpec),
     Building(String, super::structures::BuildingSpec),
     AddToPool(String, String, u32),
     AddToSet(String, String, u32),
@@ -1433,22 +1434,46 @@ impl weld::api::registrar::Host for State {
         };
         self.ops.push(Op::Ore(name, spec));
     }
+    fn biome(&mut self, name: String, p: weld::api::registrar::BiomeParts) -> String {
+        use super::biomes::{BiomeSpec, Colored};
+        use weld::api::registrar::Colored as W;
+        let color = |c: W| match c {
+            W::Sky => Colored::Sky,
+            W::Fog => Colored::Fog,
+            W::Water => Colored::Water,
+            W::WaterFog => Colored::WaterFog,
+            W::Grass => Colored::Grass,
+            W::Leaves => Colored::Leaves,
+            W::DryLeaves => Colored::DryLeaves,
+        };
+        let spec = BiomeSpec {
+            base: p.copy_of,
+            rain: p.rain,
+            temperature: p.temperature,
+            downfall: p.downfall,
+            colors: p.colors.into_iter().map(|(c, rgb)| (color(c), rgb)).collect(),
+            music: p.music,
+            hum: p.hum,
+            particles: p.particles,
+            features: p.features.into_iter().map(|(f, step)| (f, step.map(a_step))).collect(),
+            creatures: p.creatures,
+            no_creatures: p.no_creatures,
+            no_structures: p.no_structures,
+            tags: p.tags,
+            instead_of: p.instead_of,
+            in_caves: p.in_caves,
+            surface_of: p.surface_of,
+            replaces: p.replaces,
+            ground: p.ground,
+            sea_floor: p.sea_floor,
+            size: p.size,
+        };
+        let full = format!("{}:{name}", self.owner);
+        self.ops.push(Op::Biome(name, spec));
+        full
+    }
     fn generate(&mut self, feature: String, step: Option<weld::api::registrar::Step>, biomes: String) {
-        use super::features::Step;
-        use weld::api::registrar::Step as W;
-        let step = step.map(|s| match s {
-            W::RawGeneration => Step::RawGeneration,
-            W::Lakes => Step::Lakes,
-            W::LocalModifications => Step::LocalModifications,
-            W::UndergroundStructures => Step::UndergroundStructures,
-            W::SurfaceStructures => Step::SurfaceStructures,
-            W::Strongholds => Step::Strongholds,
-            W::UndergroundOres => Step::UndergroundOres,
-            W::UndergroundDecoration => Step::UndergroundDecoration,
-            W::FluidSprings => Step::FluidSprings,
-            W::VegetalDecoration => Step::VegetalDecoration,
-            W::TopLayerModification => Step::TopLayerModification,
-        });
+        let step = step.map(a_step);
         self.ops.push(Op::Generate(feature, step, biomes));
     }
     fn building(&mut self, name: String, p: weld::api::registrar::BuildingParts) {
@@ -4337,6 +4362,9 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             }
             Op::ChangeAttribute(name, spec) => reg.change_attribute(&name).spec(spec).register(),
             Op::Ore(name, spec) => reg.ore(&name).spec(spec).register(),
+            Op::Biome(name, spec) => {
+                let _ = reg.biome(&name).spec(spec).register();
+            }
             Op::Building(name, spec) => reg.building(&name).spec(spec).register(),
             Op::AddToPool(pool, building, weight) => reg.add_to_pool(&pool, &building, weight),
             Op::AddToSet(set, structure, weight) => reg.add_to_set(&set, &structure, weight),
@@ -4523,6 +4551,25 @@ fn load_packages(reg: &mut Registrar<'_>, packages: Vec<Package>, woven: &[&str]
     start_ticker();
     for p in ordered {
         load_one(reg, p);
+    }
+}
+
+/// A step of a chunk's making, from a package.
+fn a_step(s: weld::api::registrar::Step) -> super::features::Step {
+    use super::features::Step;
+    use weld::api::registrar::Step as W;
+    match s {
+        W::RawGeneration => Step::RawGeneration,
+        W::Lakes => Step::Lakes,
+        W::LocalModifications => Step::LocalModifications,
+        W::UndergroundStructures => Step::UndergroundStructures,
+        W::SurfaceStructures => Step::SurfaceStructures,
+        W::Strongholds => Step::Strongholds,
+        W::UndergroundOres => Step::UndergroundOres,
+        W::UndergroundDecoration => Step::UndergroundDecoration,
+        W::FluidSprings => Step::FluidSprings,
+        W::VegetalDecoration => Step::VegetalDecoration,
+        W::TopLayerModification => Step::TopLayerModification,
     }
 }
 
@@ -5704,7 +5751,7 @@ mod tests {
         use steel_registry::RegistryExt as _;
         use steel_utils::Identifier;
 
-        use crate::mods::weld_api::{data, features};
+        use crate::mods::weld_api::{biomes, data, features};
 
         let _serial = one_at_a_time();
         let Some(bytes) = test_package("hello_wasm.weld") else { return };
@@ -5714,11 +5761,27 @@ mod tests {
         load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
         let files = data::files(&mut reg, &[]);
         features::apply(&mut reg, &files);
+        biomes::apply(&mut reg, &files);
+        reg.resolve_tags(false);
+        biomes::place(&mut reg, false);
+        reg.resolve_tags(false);
+        biomes::place(&mut reg, true);
         features::biomes(&mut reg);
         assert!(reg.errors.iter().all(|e| !e.contains("generate") && !e.contains("worldgen")), "{:?}", reg.errors);
         let plains = reg.registry.biomes.id_from_key(&Identifier::vanilla_static("plains")).unwrap();
         let allowed = |name: &str| reg.out.features.allowed(plains, &name.parse().unwrap());
         assert_eq!((allowed("hello_wasm:tin"), allowed("hello_wasm:lamp_post"), allowed("minecraft:ore_dirt")), (Some(true), Some(true), Some(false)));
+
+        // Its biome (step 9j), said in calls, a file and a rename.
+        assert!(reg.errors.iter().all(|e| !e.contains("biome")), "{:?}", reg.errors);
+        let meadow = reg.registry.biomes.by_key(&"hello_wasm:tin_meadow".parse().unwrap()).expect("the package's biome");
+        let effects = &meadow.effects;
+        assert_eq!((meadow.temperature, meadow.downfall, effects.fog_color, effects.water_color), (0.0, 0.9, 0x44_55_66, 0x11_22_33));
+        assert!(reg.registry.biomes.by_key(&"hello_wasm:old_meadow".parse().unwrap()).is_some_and(|b| std::ptr::eq(b, meadow)));
+        assert!(meadow.features[features::Step::VegetalDecoration as usize].iter().any(|f| f.path == "lamp_post"));
+        assert!(!meadow.features.iter().flatten().any(|f| f.path == "ore_coal_upper"));
+        assert_eq!(reg.out.places.overworld.biomes().count(), 1);
+        assert!(format!("{:?}", reg.out.biomes.made[0]).contains("ground: Some(Ground"), "its own ground");
 
         reg.errors.clear();
         crate::mods::weld_api::structures::apply(&mut reg, &files);

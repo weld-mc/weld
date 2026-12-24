@@ -223,7 +223,8 @@ everything that reads names finds it; the egg's item is renamed along |
 
 **Measured** (2026-12-24, Claude's own runs): a mod's animal takes 1.02 times a cow's tick (9.2 µs); a try at spawning 13 to 22 µs, so 20 kinds
 of monster and 10 players come to about 22 µs a tick, a little over the 20, and creatures to 2 µs; a package's `on_tick` that reads one saved
-value 5.7 µs (an empty one wasn't measured). A golem walked 60 blocks home in about 36 s. **Not measured:** an hour of monsters coming and going, and
+value 5.7 µs (an empty one wasn't measured). A golem walked 60 blocks home in about 36 s. With a player in Creative
+in the mountains, a killed golem was replaced by a new one after 5½ minutes, and there was one from then on. **Not measured:** an hour of monsters coming and going, and
 100 golems on screen.
 
 ### Bugs we could cause, and the tests

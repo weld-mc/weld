@@ -770,6 +770,36 @@ interface registrar {
     ore: func(name: string, parts: ore-parts);
     /// Lets a biome (or a `#tag` of them) generate a placed feature in a step, or stops it with none (0.1.19).
     generate: func(feature: string, step: option<step>, biomes: string);
+    /// Something in a biome with a colour of its own.
+    enum colored { sky, fog, water, water-fog, grass, leaves, dry-leaves }
+    /// A biome (0.1.19): the vanilla one it's a copy of, and what differs. Colours are 0xRRGGBB, `features` are generated in a step
+    /// or (none) left out, a creature has a weight and a group's least and most, `instead-of` a vanilla biome or `#tag` and the
+    /// share of it, `size` how wide a patch is in blocks.
+    record biome-parts {
+        copy-of: option<string>,
+        rain: option<bool>,
+        temperature: option<f32>,
+        downfall: option<f32>,
+        colors: list<tuple<colored, u32>>,
+        music: option<string>,
+        hum: option<string>,
+        particles: option<tuple<string, f32>>,
+        features: list<tuple<string, option<step>>>,
+        creatures: list<tuple<string, u32, tuple<u32, u32>>>,
+        no-creatures: bool,
+        no-structures: bool,
+        tags: list<string>,
+        instead-of: list<tuple<string, f32>>,
+        in-caves: option<f32>,
+        size: u32,
+        /// The vanilla biome whose ground it has, blocks that are others there, and its own layers: the uppermost, the one under it, how deep.
+        surface-of: option<string>,
+        replaces: list<tuple<string, string>>,
+        ground: option<tuple<string, string, u32>>,
+        sea-floor: option<tuple<string, string, u32>>,
+    }
+    /// Returns its full name.
+    biome: func(name: string, parts: biome-parts) -> string;
     /// A building the world generates (0.1.19), from the package's `structure/<name>.nbt`: its biomes (none: the overworld's),
     /// about how many chunks from one to the next, between which heights it lies underground (none: on the ground), how many
     /// layers are below the ground, and a processor list.

@@ -491,8 +491,58 @@ fn features() -> Option<&'static Features> {
 
 /// Hook (`tail` on `FeatureDecorationRunner::new`): the mods' features, after vanilla's in the same step.
 pub(crate) fn more_features(runner: &mut FeatureDecorationRunner) {
-    if let Some(features) = features().filter(|f| !f.biomes.is_empty()) {
+    let Some(features) = features() else { return };
+    if let Some(biomes) = super::registered().map(|r| &r.biomes) {
+        add_biomes(biomes, runner);
+    }
+    if !features.biomes.is_empty() {
         features.add_to(runner);
+    }
+}
+
+/// The mods' biomes of this runner's land, each with its whole list (step9j.md): one the sorter doesn't know would be passed over.
+fn add_biomes(biomes: &super::biomes::Biomes, runner: &mut FeatureDecorationRunner) {
+    let Some(land) = biomes.land(&runner.source_biome_lookup) else { return };
+    let here: Vec<_> = biomes.made.iter().filter(|m| m.lands.contains(&land)).collect();
+    let Some(last) = here.iter().map(|m| m.id).max() else { return };
+    let mut known = std::mem::take(&mut runner.source_biome_lookup).into_vec();
+    known.resize(known.len().max(last + 1), false);
+    let mut steps = std::mem::take(&mut runner.sorter.steps).into_vec();
+    for m in here {
+        known[m.id] = true;
+        for (at, features) in m.features.iter().enumerate() {
+            for feature in features {
+                put_in(&mut steps, at, m.id, feature);
+            }
+        }
+    }
+    runner.sorter.steps = steps.into_boxed_slice();
+    runner.source_biome_lookup = known.into_boxed_slice();
+}
+
+/// A feature in a biome's list of a step: at its number where the step has it, else after the others.
+fn put_in(steps: &mut Vec<FeatureStepData>, at: usize, biome: usize, feature: PlacedFeatureEntryRef) {
+    let Some(id) = feature.try_id() else { return };
+    while steps.len() <= at {
+        steps.push(FeatureStepData {
+            features: Box::default(),
+            index_by_placed_feature_id: rustc_hash::FxHashMap::default(),
+            feature_indices_by_biome_id: rustc_hash::FxHashMap::default(),
+        });
+    }
+    let step = &mut steps[at];
+    let index = *step.index_by_placed_feature_id.entry(id).or_insert_with(|| {
+        let mut all = std::mem::take(&mut step.features).into_vec();
+        all.push(feature);
+        step.features = all.into_boxed_slice();
+        step.features.len() - 1
+    });
+    let list = step.feature_indices_by_biome_id.entry(biome).or_default();
+    if !list.contains(&index) {
+        let mut all = std::mem::take(list).into_vec();
+        all.push(index);
+        all.sort_unstable();
+        *list = all.into_boxed_slice();
     }
 }
 
@@ -512,28 +562,7 @@ impl Features {
                 }
             }
             for (at, feature) in &changed.more {
-                let Some(id) = feature.try_id() else { continue };
-                while steps.len() <= *at as usize {
-                    steps.push(FeatureStepData {
-                        features: Box::default(),
-                        index_by_placed_feature_id: rustc_hash::FxHashMap::default(),
-                        feature_indices_by_biome_id: rustc_hash::FxHashMap::default(),
-                    });
-                }
-                let step = &mut steps[*at as usize];
-                let index = *step.index_by_placed_feature_id.entry(id).or_insert_with(|| {
-                    let mut all = std::mem::take(&mut step.features).into_vec();
-                    all.push(feature);
-                    step.features = all.into_boxed_slice();
-                    step.features.len() - 1
-                });
-                let list = step.feature_indices_by_biome_id.entry(biome).or_default();
-                if !list.contains(&index) {
-                    let mut all = std::mem::take(list).into_vec();
-                    all.push(index);
-                    all.sort_unstable();
-                    *list = all.into_boxed_slice();
-                }
+                put_in(&mut steps, *at as usize, biome, feature);
             }
         }
         runner.sorter.steps = steps.into_boxed_slice();

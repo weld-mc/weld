@@ -3,6 +3,25 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## Next (branch `holiday`): Phase 2 step 9j, biomes
+
+Design: `docs/design/step9j.md`. Nothing new in Weld Client; players without it see the biomes too.
+- **Biomes**: `reg.biome("ruby_grove").copy_of("minecraft:forest").instead_of("#minecraft:is_forest", 0.1).grass(0xb04060).register()`: like a vanilla
+  biome, and what differs. In land made from then on. Colours of the sky, fog, water, grass and leaves, rain, snow, music, a steady sound,
+  particles in the air.
+- **Where**: `.instead_of(biome or #tag, share)` takes a share of a vanilla biome's places, in patches of about `.size(400)` blocks;
+  `.in_caves(share)` lies in the overworld's caves. All other land stays as it was for a seed, strongholds too.
+- **What's there**: `.generate(feature, step)` and `.dont_generate(..)`, `.creature("minecraft:cow", 20, 2..=4)` and `.no_creatures()`,
+  `.no_structures()`, `.in_tag(..)`. It has the copied biome's tags, features, animals and structures otherwise. Ores, buildings and mobs
+  find it by name: `.in_biomes("example_gems:ruby_caves")`.
+- **What it's made of**: `.ground("ruby_moss", "minecraft:dirt", 3)` (a block of the first, three of the second), `.sea_floor(..)`,
+  `.replaces("minecraft:stone", "ruby_stone")` (or a `#tag`), `.surface_of("minecraft:desert")` for the ground of another vanilla biome.
+- **A file** says more, field by field, in vanilla's format: `data/<mod>/worldgen/biome/<name>.json`.
+- **A removed mod's biomes** become the vanilla ones they were copies of. `reg.migrate_rename("old_grove", grove)` for a renamed one.
+- `/weld locate biome <name or #tag>` finds the nearest, for operators (SteelMC's `/locate` knows structures only).
+- Example Gems: a **ruby grove** in a tenth of the forests, on packed mud, and **ruby caves** of tuff with red water and much more ruby ore.
+- WebAssembly mods: the same calls (`weld:api@0.1.19`).
+
 ## Next (branch `holiday`): Phase 2 step 9i, mobs of a mod's own
 
 Design: `docs/design/step9i.md`. Needs Weld Client 0.1.15 on servers with mods' mobs (bundle format 17).

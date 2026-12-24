@@ -387,6 +387,11 @@ pub mod weld_mod {
         pub use super::super::weld_api::structures::BuildingBuilder;
     }
 
+    /// Biomes: their builder and handle (`Registrar::biome`).
+    pub mod biomes {
+        pub use super::super::weld_api::biomes::{BiomeBuilder, ModBiome};
+    }
+
     /// Enchantments' behaviour (`Registrar::enchantment_code`); the enchantments themselves are data files.
     pub mod enchantments {
         pub use super::super::weld_api::enchantment_code::EnchantmentCode;

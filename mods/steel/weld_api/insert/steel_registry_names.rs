@@ -58,6 +58,7 @@ macro_rules! registries {
 registries! {
     Attribute "attribute" attributes attributes_by_key;
     BannerPattern "banner pattern" banner_patterns banner_patterns_by_key;
+    Biome "biome" biomes biomes_by_key;
     DamageType "damage type" damage_types damage_types_by_key;
     Effect "effect" mob_effects effects_by_key;
     Enchantment "enchantment" enchantments enchantments_by_key;

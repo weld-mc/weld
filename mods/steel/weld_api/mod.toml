@@ -1555,3 +1555,98 @@ target = "selector"
 file = "steel-core/src/entity/ai/goal/mod.rs"
 visibility = "crate"
 target = "leap_at_target"
+
+# Mods' biomes (step9j.md): where they are, their ground, their animals.
+[[inject]]
+file = "steel-worldgen/src/biomes/biome_source.rs"
+target = "ChunkBiomeSampler::sample"
+at = "head"
+hook = "crate::weld::sample"
+
+[[inject]]
+file = "steel-worldgen/src/biomes/biome_source.rs"
+target = "BiomeSourceKind::possible_biomes"
+at = "tail"
+hook = "crate::weld::more_biomes"
+
+[[inject]]
+file = "steel-worldgen/src/biomes/biome_source.rs"
+target = "BiomeSourceKind::find_biome_horizontal"
+at = "head"
+hook = "crate::weld::find_theirs"
+
+[[inject]]
+file = "steel-core/src/worldgen/generator/surface_biomes.rs"
+target = "SurfaceQuartBiomes::biome_at"
+at = "tail"
+hook = "surface_biome"
+
+[[inject]]
+file = "steel-core/src/worldgen/carver/mod.rs"
+target = "CarvingContext::top_material"
+at = "head"
+hook = "surface_under"
+
+# A mod's biome's own ground (step 9j-3): laid over SteelMC's, before caves are cut.
+[[inject]]
+file = "steel-core/src/worldgen/generator/vanilla.rs"
+target = "<VanillaGenerator as ChunkGenerator>::build_surface"
+at = "head"
+hook = "ground_borders"
+
+[[inject]]
+file = "steel-core/src/worldgen/generator/mod.rs"
+target = "ChunkGenerator::build_terrain"
+at = "after"
+call = "build_surface"
+count = 1
+fn_args = true
+hook = "lay_ground"
+
+[[widen]]
+file = "steel-core/src/worldgen/generator/vanilla.rs"
+visibility = "crate"
+target = "VanillaGenerator::biome_zoom_seed"
+
+[[inject]]
+file = "steel-core/src/entity/registry.rs"
+target = "EntityRegistry::worldgen_creature_spawns"
+at = "head"
+hook = "creatures"
+
+[[widen]]
+file = "steel-worldgen/src/biomes/biome_source.rs"
+visibility = "crate"
+target = "OverworldChunkBiomeSampler::source"
+[[widen]]
+file = "steel-worldgen/src/biomes/biome_source.rs"
+visibility = "crate"
+target = "OverworldChunkBiomeSampler::column_cache"
+[[widen]]
+file = "steel-worldgen/src/biomes/biome_source.rs"
+visibility = "crate"
+target = "OverworldChunkBiomeSampler::biome_cache"
+[[widen]]
+file = "steel-worldgen/src/biomes/biome_source.rs"
+visibility = "crate"
+target = "NetherChunkBiomeSampler::source"
+[[widen]]
+file = "steel-worldgen/src/biomes/biome_source.rs"
+visibility = "crate"
+target = "NetherChunkBiomeSampler::sample"
+[[widen]]
+file = "steel-worldgen/src/biomes/biome_source.rs"
+visibility = "crate"
+target = "EndChunkBiomeSampler::source"
+[[widen]]
+file = "steel-worldgen/src/biomes/biome_source.rs"
+visibility = "crate"
+target = "EndChunkBiomeSampler::sample"
+[[widen]]
+file = "steel-core/src/worldgen/spawn/placement.rs"
+visibility = "crate"
+target = "Placement::entity_type"
+[[widen]]
+file = "steel-registry/src/biome.rs"
+visibility = "crate"
+target = "BiomeRegistry::biomes_by_key"

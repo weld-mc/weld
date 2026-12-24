@@ -58,6 +58,7 @@ pub(crate) enum Kind {
 /// The folders under `worldgen/` that are read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum World {
+    Biome,
     Feature,
     PlacedFeature,
     ProcessorList,
@@ -70,6 +71,7 @@ impl World {
     /// What one file is, in messages.
     pub(crate) const fn word(self) -> &'static str {
         match self {
+            Self::Biome => "biome",
             Self::Feature => "feature",
             Self::PlacedFeature => "placed feature",
             Self::ProcessorList => "processor list",
@@ -180,6 +182,7 @@ pub(crate) fn classify(path: &str) -> Result<Kind, String> {
         "worldgen" => {
             let (sub, name) = inner.split_once('/').unwrap_or((inner, ""));
             let folder = match sub {
+                "biome" => World::Biome,
                 "feature" => World::Feature,
                 "placed_feature" => World::PlacedFeature,
                 "processor_list" => World::ProcessorList,

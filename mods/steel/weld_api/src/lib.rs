@@ -56,6 +56,8 @@ pub mod companion;
 pub mod adapter;
 pub mod advancements;
 pub mod attributes;
+pub mod biomes;
+mod biome_command;
 pub mod content;
 pub mod changes;
 pub mod data;
@@ -129,6 +131,7 @@ pub(crate) use advancements::{furnace_taken, item_consumed, result_taken};
 pub(crate) use advancements::{advancement_completed, advancements_flushed, advancements_loaded, advancements_saving};
 pub use effects::{effect_behaviors, effects_changed, effects_loaded, effects_tick, player_effects_restored, respawning};
 pub use features::{biome_allows, replaced_kind, replaced_placed};
+pub(crate) use biomes::{creatures, surface_biome, ground_borders, lay_ground, surface_under};
 pub(crate) use features::more_features;
 pub(crate) use structures::{feature_gone, mods_template, processors_gone};
 #[cfg(test)]
@@ -321,6 +324,9 @@ pub struct Registered {
     pub structures: structures::Structures,
     /// The features mods replaced, and what biomes got and lost (`Registrar::ore`, `::generate`).
     pub features: features::Features,
+    /// The mods' biomes (`Registrar::biome`), and where they are, until the generators' crate has it.
+    pub biomes: biomes::Biomes,
+    pub(crate) places: steel_worldgen::weld::Rows,
     /// The blocks that sound different from the block they copy.
     pub block_sounds: Vec<(Identifier, SoundType)>,
     /// The mod screens, in registration order (`Registrar::menu`).
@@ -482,6 +488,9 @@ pub struct Registrar<'a> {
     pub(crate) settings: settings_file::Settings,
     /// The ores, and which biomes get or lose what (`features`).
     asked: features::Asked,
+    /// The biomes, until the files are read, and whether they have been.
+    asked_biomes: Vec<biomes::Asked>,
+    biomes_read: bool,
     /// The buildings, and what's added to pools and sets (`structures`).
     asked_structures: structures::Asked,
     /// While it exists, a setting's `get` on this thread marks it as read at start.
@@ -532,6 +541,8 @@ impl<'a> Registrar<'a> {
             commands: Vec::new(),
             settings: settings_file::Settings::new(),
             asked: features::Asked::default(),
+            asked_biomes: Vec::new(),
+            biomes_read: false,
             asked_structures: structures::Asked::default(),
             _registering: setting::Registering::start(),
         }
@@ -898,14 +909,15 @@ impl<'a> Registrar<'a> {
     }
 
     /// Old saves call this `<mod id>:<old_name>`: they load it as `now`, a block (with its item), an item, a mob
-    /// (with its spawn egg), an attribute, an effect, a potion or a sound.
+    /// (with its spawn egg), an attribute, an effect, a potion, a sound or a biome.
     pub fn migrate_rename(&mut self, old_name: &str, now: impl migrate::Renamed) {
         now.rename(self, old_name);
     }
 
     /// The same for anything with a name in one of SteelMC's registries. `new` is a full name.
     pub(crate) fn rename_entry(&mut self, of: Of, old_name: &str, new: &str) {
-        if data::entries::folder_of(of).is_some() && !self.files_read {
+        let read = if of == Of::Biome { self.biomes_read } else { self.files_read || data::entries::folder_of(of).is_none() };
+        if !read {
             self.renames.push((self.owner, of, old_name.to_owned(), new.to_owned()));
             return;
         }
@@ -1034,6 +1046,14 @@ impl<'a> Registrar<'a> {
     /// The other features stay where they were for the same seed.
     pub fn dont_generate(&mut self, feature: &str, biomes: &str) {
         self.ask_generate(feature, None, biomes);
+    }
+
+    /// Starts a biome (step9j.md): like a vanilla one, and what differs.
+    /// `reg.biome("ruby_grove").copy_of("minecraft:birch_forest").instead_of("#minecraft:is_forest", 0.1).grass(0xb04060).register()`.
+    /// It's in land made from then on. `data/<mod id>/worldgen/biome/<name>.json`, in vanilla's format, says more, field by field.
+    /// Its ground is the copied biome's.
+    pub fn biome(&mut self, name: &str) -> biomes::BiomeBuilder<'_, 'a> {
+        biomes::BiomeBuilder::new(self, name)
     }
 
     /// Starts a building the world generates (step9h.md), from a structure file, what a structure block saves:
@@ -1886,6 +1906,7 @@ fn register_all(registry: &mut Registry) {
     std::mem::take(&mut reg.settings).publish();
     steel_registry::weld::set_light_overrides(&reg.out.light);
     steel_worldgen::weld::set(std::mem::take(&mut reg.out.structures.generators));
+    steel_worldgen::weld::set_biomes(std::mem::take(&mut reg.out.places));
     steel_registry::weld::set_advancements(reg.out.advancements.all.clone());
     let _ = REGISTERED.set(reg.out);
     data::loot::check_order();
@@ -1898,7 +1919,11 @@ pub(crate) fn data_and_late_pass(reg: &mut Registrar<'_>, woven: &[&str]) {
     // Entries first: the tags name them.
     data::entries::apply(reg, &files);
     features::apply(reg, &files);
+    // The tags name them, and which land they're in is told by tags.
+    biomes::apply(reg, &files);
     data::read_tags(reg, &files);
+    reg.resolve_tags(false);
+    biomes::place(reg, false);
     reg.resolve_tags(false);
     // Loot files before the late pass: an override is the base every `change_drops` builds on.
     data::loot::apply(reg, &files);
@@ -1906,6 +1931,7 @@ pub(crate) fn data_and_late_pass(reg: &mut Registrar<'_>, woven: &[&str]) {
     structures::apply(reg, &files);
     changes::run_late(reg);
     reg.resolve_tags(true);
+    biomes::place(reg, true);
     features::biomes(reg);
     spawning::look_up(reg);
     // Recipes last: they may name any item, and their tag ingredients and conditions need the resolved tags.

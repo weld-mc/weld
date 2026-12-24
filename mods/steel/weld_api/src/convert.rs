@@ -663,6 +663,15 @@ pub fn convert_chunk(chunk: &mut PersistentChunk<'_>, names: &Names, min_y: i32)
         chunk.heightmaps.clear();
     }
 
+    // Biomes: the palette's name becomes the vanilla one it was a copy of; the sections keep pointing at it.
+    for biome in &mut chunk.biomes {
+        let name = biome.to_string();
+        if let Some(base) = names.biomes.get(&name) {
+            *biome = base.parse().unwrap_or(Identifier::vanilla_static("plains"));
+            *cleaner.removed.entry(name).or_default() += 1;
+        }
+    }
+
     // Block entities: those on removed blocks go; the rest are cleaned.
     let mut kept = Vec::with_capacity(chunk.block_entities.len());
     for (i, mut be) in std::mem::take(&mut chunk.block_entities).into_iter().enumerate() {
@@ -829,6 +838,11 @@ fn verify_chunk(
     removal::scan_chunk(new, names, &mut left);
     if !left.is_empty() {
         return Err(format!("still names {left:?}"));
+    }
+    // Land of a removed biome is the vanilla one's, all other land as it was.
+    let as_now = |b: &Identifier| names.biomes.get(&b.to_string()).map_or_else(|| b.to_string(), Clone::clone);
+    if old.biomes.len() != new.biomes.len() || old.biomes.iter().zip(&new.biomes).any(|(o, n)| as_now(o) != n.to_string()) {
+        return Err("another biome changed".into());
     }
     // Rule 2: raw counts.
     let stacks = |c: &PersistentChunk<'_>| -> usize {
@@ -1401,6 +1415,36 @@ mod tests {
 
     fn numbers(entities: &[PersistentEntity]) -> Vec<(u8, Vec<u8>)> {
         entities.iter().map(|e| (e.uuid[0], e.passengers.iter().map(|p| p.uuid[0]).collect())).collect()
+    }
+
+    /// Step 9j-1: land of a removed biome is the vanilla one it was a copy of, beside blocks of the same mod.
+    #[test]
+    fn a_removed_biome_becomes_its_copy() {
+        crate::bootstrap::init_globals();
+        let mut list = super::super::content::ContentList::current(super::super::registered().unwrap(), &[]);
+        let gems = list.mods.get_mut("example_gems").unwrap();
+        assert_eq!(gems.biomes.get("example_gems:ruby_grove").map(String::as_str), Some("minecraft:forest"));
+        gems.biomes.insert("example_gems:gone".into(), "minecraft:birch_forest".into());
+        gems.entries.get_mut("biome").unwrap().insert("example_gems:gone".into());
+        let text = toml::to_string(&list).unwrap();
+        assert_eq!(toml::from_str::<super::super::content::ContentList>(&text).unwrap(), list, "through the file");
+        let now = super::super::content::ContentList::current(super::super::registered().unwrap(), &[]);
+        let (removed, _) = list.split(&now, &Default::default());
+        assert!(removed.messages().iter().any(|m| m.contains("biome `example_gems:gone`")), "{:?}", removed.messages());
+        let mut names = Names::of(&removed);
+        assert_eq!(names.biomes.get("example_gems:gone").map(String::as_str), Some("minecraft:birch_forest"));
+
+        names.blocks = super::super::removal::tests::gems().blocks;
+        let mut p = gems_chunk();
+        let sections = p.biomes.len();
+        p.biomes.push("example_gems:gone".parse().unwrap());
+        p.biomes.push("example_gems:ruby_grove".parse().unwrap());
+        let before = p.biomes.clone();
+        let (_, counts) = convert_chunk(&mut p, &names, -64).expect("it's in there");
+        assert_eq!(counts.get("example_gems:gone"), Some(&1));
+        assert_eq!(p.biomes[sections..].iter().map(ToString::to_string).collect::<Vec<_>>(), ["minecraft:birch_forest", "example_gems:ruby_grove"]);
+        assert_eq!(p.biomes[..sections], before[..sections]);
+        assert!(p.block_states.iter().all(|s| !names.blocks.contains(&s.name.to_string())), "and its blocks");
     }
 
     /// Step 9i-5: a removed mob goes, alone; who rides it stays, and so does what it rode. Spawners, hives and eggs lose it.
