@@ -4,7 +4,8 @@
 review rounds folded in, the last finding nothing critical). How `.weld` packages and `mode = "api"` mods can run on
 [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) as they do on SteelMC, with nothing to change for the mod's maker.
 P-0 comes right after 9g, the rest after 9h or later, when Weld's interface has settled; its place in the outline:
-`cross-cutting.md` §11.
+`cross-cutting.md` §11. **Brought up to date on 2026-12-24** with steps 9g to 10 ("What 9g to 10 added"); that part is read from
+the code at `782b55bc5`, not tried, and hasn't had its review round.
 
 Facts about Pumpkin are from its master of 22 December 2026, commit `f51a0c05e` (0.3.0, Minecraft 26.4.1, Bedrock
 26.70), `crates/` unless said. Weld is pinned four commits later, `782b55bc5` (signs, spawners, digging), so a few line
@@ -262,6 +263,7 @@ Pumpkin yet"*. The same list makes the table on the website and the mod page ("S
 | Block entities (9f) | **needs a patch** | a fixed table of types (`block_entity_from_nbt`, `block/entities/mod.rs:713`); one type `weld:block`, as in 9f |
 | HUD, keys, client messages, client parts | yes | the custom message event (`net/java/mod.rs:1531`) |
 | Sounds, particles | sounds yes, particles **no** new ones for now | a sound can be sent by name; both are closed enums |
+| Mobs, ores, structures, biomes, dimensions, extra slots, shapes, the newer events (9h to 9l) | see "What 9g to 10 added" | |
 | Effects, attributes, potions (9g) | **needs patches** | tables like items, but ids are `u8`: 256 in all; vanilla uses 41 for effects, 48 for potions |
 | Enchantments, damage types (9g) | yes, largely by datapack | also `u8` ids for enchantments |
 | Woven mods (not `mode = "api"`) | **never** | they use the server's insides; that stays per server |
@@ -321,6 +323,47 @@ wasmtime 51.
 unreadable component value; a player holding or using an unknown item, and the text form of a saved stack; converting
 and upgrading worlds; random ticks, light, drops; terrain made with modded blocks; tags made by mods; a release build;
 two worlds with players in one mod at once; the shared crate beyond the four files.
+
+### What 9g to 10 added
+
+Weld on SteelMC has grown since this was written. For each part: what Pumpkin has, and how Weld gets in. The pattern is the same as for
+blocks: a fixed table, a lookup by id and one by name, and Weld's own table beside it.
+
+| Part | What Pumpkin has | How | Harder or easier than on SteelMC |
+|---|---|---|---|
+| **Ores and features** (9h) | `PLACED_FEATURES` and `CONFIGURED_FEATURES` are maps **keyed by a closed enum** (`generation/feature/placed_features.rs:21`); each step runs those its biomes name (`proto_chunk.rs:1904-1950`) | a hook after that loop runs Weld's list for the step, with seeds of its own, so vanilla's land stays the same | about the same |
+| **Structures** (9h) | a closed enum of kinds (`StructureKeys`); pieces are found by name in a cache that takes new ones while running (`structure/template/cache.rs:54`) | pieces go into the cache; the structure itself, its pools and its spacing are Weld's list beside the enum | about the same |
+| **Chest loot** (9h) | tables by name, from data packs; `LootGenerateEvent` | their loader and our reader's checks | easier |
+| **Advancements** (9h) | loaded from data packs (`advancement_loader.rs`) | our pack in memory; a mod's own trigger needs a hook | easier |
+| **Mobs** (9i) | 163 kinds in fixed matches (`EntityType::from_raw`, `from_name`), ids are `u16`; `from_type` makes each kind's own struct; a trait (`Mob`) and about 60 goals | hooks in the two lookups and at the start of `from_type`: one Rust struct of ours, `WeldMob`, whose goals come from the mod's list | **easier**: nearly all of vanilla's mobs and goals exist, where SteelMC has few. A copy of a vanilla mob can be more than its looks |
+| **Spawning** (9i) | from the biome's list by name (`natural_spawner.rs:666`) | extra entries through the biome lookup | same |
+| **Biomes** (9j) | `u8` ids, 68 used; biomes from data packs are saved by name already (`biome/custom.rs`), **but `Biome::from_id` doesn't know them**, so they have no features and no spawns, and `World::get_biome` calls them plains | the lookups get Weld's table; the registry entry goes in through their own list of data pack biomes. At most 188 of a mod's | ids and saving are easier, the rest the same |
+| **Which biome stands where** (9j) | a tree over fixed parameters (`biome/mod.rs:61`) | as on SteelMC: Weld asks after vanilla's answer | same |
+| **Dimensions** (9j) | `Server::create_world_with_generator` (`server/mod.rs:723`) and a trait with a function per stage of a chunk (`CustomChunkGenerator`, `generator/mod.rs:45`), made for plugins | call them; no patch expected | **easier** |
+| **Extra slots, values on creatures** (9k) | `custom_data` on players and creatures, saved | Weld's own code with that as its store | easier |
+| **Values on items** (9k) | components as a closed set, custom data among them | in the custom data, as today | same |
+| **Kinds of blocks** (9l) | `vanilla_behavior` gives the copied block's | side tables and one behaviour, as planned | same |
+| **Shapes of a mod's own** (9l) | a state names its shapes by number in one long list (`block_state.rs:25`, `COLLISION_SHAPES`) | the numbers past vanilla's go to Weld's list: one more lookup for the scan (K2) | a patch more |
+| **Seats, riding** (9l) | passengers, `can_add_passenger`, `max_passengers` in the entity trait | our mob answers them; a seat is an entity of ours | easier |
+| **Gliding from a slot** (9l) | `glider_slots`, `can_glide` (`entity/player.rs:4259`) | one hook each | same |
+| **Recipe kinds** (9l) | the loader returns nothing for a kind it doesn't know (`recipe_loader.rs:48`) | Weld takes its own kinds out first; matching is Weld's code already | same |
+| **Newer events** (9l) | place, piston, fluid, bed, projectile hit, explosion, spawn, mount: each exists and is fired | theirs where moment and contents fit. The explosion one lists the blocks | fewer patches |
+| **Packages start from a cache, costs per call** (10) | wasmtime 51, as in our test code | shared code | none |
+
+**What this changes in the plan**
+
+- **A creature of a missing mod is lost.** `activate_entity_chunk` takes the chunk's list, skips what it can't read and says so in the
+  log (`world/mod.rs:6208`); the next save has no trace of it. The same for riders (`entity/type.rs:425`). So the rule for unknown items
+  holds for creatures too: Weld keeps the saved data of each it can't read beside the chunk, whole with its riders, and writes it back at
+  the save. This belongs to P-3a.
+- **A biome of a missing mod** gets a number of its own and stays by name in the save (`chunk/format/mod.rs:468`); it acts as plains until
+  the mod is back. To be shown by a test.
+- **What a server can't do differs both ways.** Pumpkin has brewing, smithing, the loom, the stonecutter, villagers and most mobs; what
+  Weld refuses on SteelMC for lack of them must come from that server's own list (part 8), not from shared code.
+- **Three things stay out here too**, as on SteelMC: the shape of land from a mod, signs and boats, an item that holds an inventory.
+- **More of the code turned out to be shared.** The review of 24 December names it file by file: the models (loot, recipes, gear, mobs, worn
+  things, items' values), reading packages and data files' fields, settings, the handshake, the bundle, the way into a mod with its limits.
+  P-0's numbers above (21,600 lines) are from 9f; it's 77,600 with tests now, so P-0 counts again, after the review's fixes and file splits.
 
 ### Execution context, failures
 
@@ -396,6 +439,10 @@ Each row is a test, for Pumpkin's format and for Anvil.
 | K16 | A refused chunk stops the server | everyone is thrown out when somebody comes near | walk into one, force-load one, in debug and release | P-3a |
 | K17 | A world is converted or upgraded before mods are loaded | their blocks are gone from the whole world | convert, force an upgrade, and open a world of an older format, with modded blocks | P-3a |
 | K18 | `/reload` loses mods' data files | recipes gone until a restart | reload, craft | P-5 |
+| K22 | A creature of a missing mod is skipped while loading | a tamed or named animal is gone for good | save one, one with a rider and one riding; mod out, chunk saved; mod back: all three as they were | P-3a |
+| K23 | A biome lookup answers "plains" for a mod's biome | no ores, wrong mobs, wrong colours in some places only | every public function that takes a biome's id, with a modded one | P-10 |
+| K24 | Weld's features change vanilla's land | a seed gives another world with Weld | the same seed with and without a mod that adds nothing: chunks the same, byte for byte | P-10 |
+| K25 | Two generator threads use one of Weld's lists | a hang or a wrong ore | the lists are frozen before the first world and never written after | P-10 |
 | K15 | A long `schedule_tick` is cut to 255 | a slow machine runs fast | delays of 255, 256 and 10,000 | P-4 |
 
 ### Build order
@@ -404,18 +451,20 @@ After 9g. Each step ends tested and usable. "Both" means the same test mod gives
 
 | Step | What | Done when |
 |---|---|---|
-| P-0 | On SteelMC: `weld-api-core` with the files that know no server | SteelMC's tests pass unchanged |
+| P-0 | On SteelMC: `weld-api-core` with what knows no server, after the review's fixes and splits | SteelMC's tests pass unchanged |
 | P-1 | The weaver: hooks in `const fn`s (one flag), statics for tags, a pinned commit for Pumpkin | Pumpkin's own tests pass, woven with no mods: **done**, see below |
 | P-2 | The hook at the program's entry, side tables, items, names, the scan for id tables; a package loads and registers | `/setblock`, `/give`, `hello_wasm` on both; the whole-tick measurement |
-| P-3a | Saving: the record, the question ("stop", "keep"), refused chunks (and Pumpkin's debug check), unknown items, every writer of names | the lifecycle table without "remove" |
+| P-3a | Saving: the record, the question ("stop", "keep"), refused chunks (and Pumpkin's debug check), unknown items and creatures, every writer of names | the lifecycle table without "remove" |
 | P-3b | "Remove": Pumpkin's own scan, change and check for its chunk formats, entities and players | the rest of it |
-| P-4 | Block hooks, world functions, tags, drops, random ticks | `hello_wasm` and `ore_pieces` on both |
-| P-5 | Events, commands, permissions, saved data, settings, data files | `example_gems` without its screens on both |
+| P-4 | Block hooks, world functions, tags, drops, random ticks, kinds of blocks, shapes | `hello_wasm` and `ore_pieces` on both |
+| P-5 | Events with 9l's, commands, permissions, saved data, settings, data files, recipe kinds, chest loot, advancements | `example_gems` without its screens on both |
 | P-6 | Weld Client for 26.4.1 and the join | a real player sees and mines a modded block |
-| P-7 | Screens, HUD, keys, client parts | the polisher works |
+| P-7 | Screens, HUD, keys, client parts, extra slots | the polisher and the ring's slot work |
 | P-8 | Block entities (9f) | the polisher keeps its items |
-| P-9 | 9g's registries, as far as ids allow | `example_gems` whole |
-| P-10 | `mode = "api"` woven in; the documentation; the table of what works where | a release |
+| P-9 | 9g's registries, as far as ids allow; armour, tools, food (9l) | a ruby set does what it does on SteelMC |
+| P-10 | The world: ores, features, structures, biomes, dimensions | the gem caves and their dimension on both, vanilla's land unchanged |
+| P-11 | Mobs, spawning, seats, riding | `example_gems` whole |
+| P-12 | `mode = "api"` woven in; the documentation; the table of what works where; a review as SteelMC's | a release |
 
 P-2 to P-5 need no client. P-6 is the first moment a player gets anything, and the one with the most unknowns, so **a
 small trial of the join comes right after P-2**: one modded block, one real client. P-3b can wait until
