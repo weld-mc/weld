@@ -217,6 +217,10 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
         let _ = writeln!(out, "  \"vanilla_menu_types\": {},", registered.vanilla_menu_types);
         let _ = writeln!(out, "  \"menus\": {},", serde_json::Value::Array(menus));
     }
+    // Format 18: the extra slots, whose screen is one of the menus, and what goes in them.
+    if !registered.slots.defs.is_empty() {
+        let _ = writeln!(out, "  \"worn\": {},", worn_json(&registered.slots));
+    }
     // Format 11: the number of `weld:block`, the type of the blocks that show items (bug F17).
     if registered.kept.values().any(|k| !k.layout.shows.is_empty()) {
         let _ = writeln!(out, "  \"vanilla_block_entity_types\": {},", registered.vanilla_block_entity_types);
@@ -401,6 +405,31 @@ pub fn asset_paths(registered: &Registered) -> Vec<&str> {
         paths.extend(p.assets.iter().map(|(path, _)| path.as_str()));
     }
     paths
+}
+
+/// The extra slots as Weld Client reads them (`ContentList.Worn`): for their screen, the tooltip and a right-click.
+fn worn_json(slots: &super::worn::Slots) -> serde_json::Value {
+    let defs: Vec<_> = slots
+        .defs
+        .iter()
+        .map(|d| {
+            let icon = d.icon.as_ref().map(ToString::to_string);
+            serde_json::json!({ "name": d.name, "display": d.display, "icon": icon, "count": d.count, "tag": d.tag.to_string() })
+        })
+        .collect();
+    let items: Vec<_> = slots
+        .wearable()
+        .map(|(def, how)| {
+            let modifiers: Vec<_> = how
+                .modifiers
+                .iter()
+                .map(|(a, how, amount)| serde_json::json!({ "attribute": a.key.to_string(), "how": how.name(), "amount": amount }))
+                .collect();
+            let effects: Vec<_> = how.effects.iter().map(|(e, level)| serde_json::json!({ "effect": e.key.to_string(), "level": level + 1 })).collect();
+            serde_json::json!({ "item": how.item.to_string(), "slot": slots.defs[def].name, "only_one": how.spec.only_one, "modifiers": modifiers, "effects": effects })
+        })
+        .collect();
+    serde_json::json!({ "slots": defs, "items": items })
 }
 
 /// A mod screen's layout as Weld Client reads it (`ContentList.Menu`): positions are where items are drawn.

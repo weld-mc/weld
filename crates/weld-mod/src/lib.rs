@@ -510,6 +510,44 @@ pub mod events_ii {
         pub fn held(&self, hand: Hand) -> Option<super::hooks::Held> {
             host::entity_held(&self.0.uuid, host_hand(hand)).map(super::hooks::Held)
         }
+        /// Whether a player wears this item in an extra slot; false for anyone else.
+        #[must_use]
+        pub fn wears(&self, item: impl AsRef<str>) -> bool {
+            self.worn_all().iter().any(|w| w.item.is(item.as_ref()))
+        }
+        /// What a player wears in the slots of a name: `worn("ring")`, `worn("example_gems:socket")`. Empty ones are left out.
+        #[must_use]
+        pub fn worn(&self, slot: &str) -> Vec<crate::worn::Worn> {
+            self.wearing(Some(slot))
+        }
+        /// All a player wears in extra slots.
+        #[must_use]
+        pub fn worn_all(&self) -> Vec<crate::worn::Worn> {
+            self.wearing(None)
+        }
+        fn wearing(&self, slot: Option<&str>) -> Vec<crate::worn::Worn> {
+            let worn = host::entity_worn(&self.0.uuid, slot).into_iter();
+            worn.map(|(slot, number, item)| crate::worn::Worn { slot, number, item: super::hooks::Held(item) }).collect()
+        }
+        /// Has a player put one of what's in a hand on, in the first free slot of this name it goes in, when the hook returns. Nothing happens
+        /// when there's none, or for anyone else.
+        pub fn wear_held(&self, hand: Hand, slot: &str) {
+            self.ask(&host::EntityChange::WearHeld((host_hand(hand), slot.to_owned())));
+        }
+        /// Has a player wear a new item, when the hook returns: `ev.player().wear_new("ring", Item::new("gems:ruby_ring"))`. Without a free slot
+        /// it goes into their inventory, or drops at their feet.
+        pub fn wear_new(&self, slot: &str, item: crate::Item) {
+            self.ask(&host::EntityChange::WearNew((slot.to_owned(), item.0)));
+        }
+        /// Takes what's in the `n`th slot of this name (from 0) off a player, when the hook returns, cursed or not: into their inventory, or at
+        /// their feet.
+        pub fn take_off(&self, slot: &str, n: u32) {
+            self.ask(&host::EntityChange::TakeOff((slot.to_owned(), n, false)));
+        }
+        /// The same, but it's gone.
+        pub fn remove_worn(&self, slot: &str, n: u32) {
+            self.ask(&host::EntityChange::TakeOff((slot.to_owned(), n, true)));
+        }
         /// Gives a player an item, with its values, when the hook returns: `ev.player().give(Item::new("gems:wand").with(&charge, 100))`.
         /// What doesn't fit drops at their feet. Nothing for anyone else.
         pub fn give(&self, item: crate::Item) {
@@ -1746,6 +1784,11 @@ pub mod keys {
         pub fn world(&self) -> World {
             World(self.0.world())
         }
+        /// Opens one of the mod's screens for the player when the hook returns, in place of one that's open. `false` when it can't open: the
+        /// player has no Weld Client, or the screen didn't register.
+        pub fn open_menu(&self, menu: super::menus::ModMenu, title: &str) -> bool {
+            self.0.open_menu(menu.0, title)
+        }
     }
 
     #[doc(hidden)]
@@ -2597,6 +2640,7 @@ pub mod commands {
 pub mod prelude {
     pub use super::attributes::{Change, ModAttribute, WornIn};
     pub use super::effects::{EffectContext, ModEffect, ModPotion};
+    pub use super::worn::{Worn, WornBuilder, WornContext};
     pub use super::mobs::{MobKind, MobSounds, ModMob, Spawn};
     pub use super::dimensions::{Land, ModDimension, Portal};
     pub use super::features::Step;
@@ -3324,6 +3368,183 @@ pub mod effects {
     pub fn __call_effect(n: u32, ctx: &host_hooks::EffectContext) {
         let ran = HOOKS.with_borrow(|v| v.get(n as usize).map(|h| h(&EffectContext(ctx))));
         ran.unwrap_or_else(|| panic!("the server asked for effect hook {n}, which this mod never registered"));
+    }
+}
+
+/// Extra slots to wear things in (step9k.md): `reg.item("ruby_ring")..extra_slot("ring", |w| w.modifier("minecraft:max_health", Change::Add, 4.0))`.
+pub mod worn {
+    use std::cell::RefCell;
+
+    use super::attributes::Change;
+    use super::events_ii::EntityView;
+    use super::hooks::{Held, Pos, World};
+    use super::{host, host_hooks};
+
+    /// The same file as woven mods'.
+    #[path = "../../../../mods/steel/weld_api/src/worn_model.rs"]
+    mod words;
+    pub use words::WornSpec;
+
+    type WornHook = Box<dyn Fn(&WornContext<'_>) + Send + Sync>;
+    type CanWearHook = Box<dyn Fn(&WornContext<'_>) -> bool + Send + Sync>;
+
+    thread_local! {
+        static HOOKS: RefCell<Vec<WornHook>> = const { RefCell::new(Vec::new()) };
+        static CAN_WEAR: RefCell<Vec<CanWearHook>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn store(hook: impl Fn(&WornContext<'_>) + Send + Sync + 'static) -> u32 {
+        HOOKS.with_borrow_mut(|v| {
+            v.push(Box::new(hook));
+            u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
+        })
+    }
+
+    /// An extra slot being added (`Registrar::extra_slot`).
+    #[must_use = "a slot is added by `.register()`"]
+    pub struct SlotBuilder {
+        name: String,
+        parts: host::ExtraSlotParts,
+    }
+    impl SlotBuilder {
+        pub(crate) fn new(name: &str) -> Self {
+            Self { name: name.to_owned(), parts: host::ExtraSlotParts { count: 1, name: None, icon: None } }
+        }
+        /// How many of them a player has (1 to 8). The largest number any mod asks for counts, and the server's owner can change it.
+        pub const fn count(mut self, n: u32) -> Self {
+            self.parts.count = n;
+            self
+        }
+        /// What it's called on the screen, for a slot of the mod's own. Defaults to its name in title case.
+        pub fn name(mut self, display: &str) -> Self {
+            self.parts.name = Some(display.to_owned());
+            self
+        }
+        /// Its picture while empty, for a slot of the mod's own: `"example_gems:gui/socket"` for `textures/gui/socket.png`.
+        pub fn icon(mut self, picture: &str) -> Self {
+            self.parts.icon = Some(picture.to_owned());
+            self
+        }
+        /// Adds the slot.
+        pub fn register(self) {
+            host::extra_slot(&self.name, &self.parts);
+        }
+    }
+
+    /// How an item is worn: what `.extra_slot("ring", |w| w..)` gets.
+    #[derive(Default)]
+    #[must_use]
+    pub struct WornBuilder {
+        spec: WornSpec,
+        every: Option<(u32, u32)>,
+        put_on: Option<u32>,
+        taken_off: Option<u32>,
+        can_wear: Option<u32>,
+    }
+    impl WornBuilder {
+        words::worn_words!();
+        /// Runs every `ticks` ticks while it's worn (20 are a second), the first time that long after it was put on, or its player joined.
+        pub fn on_tick(mut self, ticks: u32, hook: impl Fn(&WornContext<'_>) + Send + Sync + 'static) -> Self {
+            self.every = Some((ticks, store(hook)));
+            self
+        }
+        /// Runs when someone puts it on, at their next tick. Not when they join or respawn with it on.
+        pub fn on_put_on(mut self, hook: impl Fn(&WornContext<'_>) + Send + Sync + 'static) -> Self {
+            self.put_on = Some(store(hook));
+            self
+        }
+        /// Runs when it comes off, at their next tick, or drops at their death. Not when they leave. The item is only to look at.
+        pub fn on_taken_off(mut self, hook: impl Fn(&WornContext<'_>) + Send + Sync + 'static) -> Self {
+            self.taken_off = Some(store(hook));
+            self
+        }
+        /// Whether someone may put it on, asked each time, on the server. It changes nothing.
+        pub fn can_wear(mut self, hook: impl Fn(&WornContext<'_>) -> bool + Send + Sync + 'static) -> Self {
+            self.can_wear = Some(CAN_WEAR.with_borrow_mut(|v| {
+                v.push(Box::new(hook));
+                u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
+            }));
+            self
+        }
+        pub(crate) fn parts(self) -> host::WornParts {
+            let s = self.spec;
+            host::WornParts {
+                keeps_on_death: s.keeps,
+                only_one: s.only_one,
+                modifiers: s.modifiers.into_iter().map(|(attribute, how, amount)| (attribute, super::attributes::how(how), amount)).collect(),
+                effects: s.effects,
+                on_tick: self.every,
+                on_put_on: self.put_on,
+                on_taken_off: self.taken_off,
+                can_wear: self.can_wear,
+            }
+        }
+    }
+
+    /// What the hooks of something worn get.
+    pub struct WornContext<'a>(&'a host_hooks::WornContext);
+
+    impl WornContext<'_> {
+        /// Who wears it, to read and change: `ctx.player().heal(1.0)`.
+        #[must_use]
+        pub fn player(&self) -> EntityView {
+            EntityView(self.0.player())
+        }
+        /// The slot's name: `"ring"`, or `"example_gems:socket"` for a mod's own.
+        #[must_use]
+        pub fn slot(&self) -> String {
+            self.0.slot()
+        }
+        /// Which of the slots of that name, from 0.
+        #[must_use]
+        pub fn number(&self) -> u32 {
+            self.0.number()
+        }
+        /// The item, whose values (`Registrar::item_data`) can be changed while it's worn.
+        #[must_use]
+        pub fn item(&self) -> Held {
+            Held(self.0.item())
+        }
+        /// Whether it's worn now: false in `.on_taken_off`, and in `on_worn_changed` for what came off.
+        #[must_use]
+        pub fn is_on(&self) -> bool {
+            self.0.is_on()
+        }
+        /// Wears the item by `n` uses, when the hook returns, as using it does: Unbreaking spares some, it breaks at the end, and not in Creative.
+        pub fn wear_out(&self, n: i32) {
+            self.0.wear_out(n);
+        }
+        /// Where the player is (the block their feet are in).
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            self.player().pos()
+        }
+        /// The world they're in, to change it (applied when the hook returns).
+        #[must_use]
+        pub fn world(&self) -> World {
+            World(self.0.world())
+        }
+    }
+
+    /// Something a player wears (`EntityView::worn`).
+    pub struct Worn {
+        /// The slot's name: `"ring"`, or `"example_gems:socket"` for a mod's own.
+        pub slot: String,
+        /// Which of the slots of that name, from 0.
+        pub number: u32,
+        /// The item, whose values can be read, and changed when the hook may.
+        pub item: Held,
+    }
+
+    #[doc(hidden)]
+    pub fn __call_worn(n: u32, ctx: &host_hooks::WornContext) {
+        let ran = HOOKS.with_borrow(|v| v.get(n as usize).map(|h| h(&WornContext(ctx))));
+        ran.unwrap_or_else(|| panic!("the server asked for worn hook {n}, which this mod never registered"));
+    }
+    #[doc(hidden)]
+    pub fn __call_can_wear(n: u32, ctx: &host_hooks::WornContext) -> bool {
+        let ran = CAN_WEAR.with_borrow(|v| v.get(n as usize).map(|h| h(&WornContext(ctx))));
+        ran.unwrap_or_else(|| panic!("the server asked for can_wear hook {n}, which this mod never registered"))
     }
 }
 
@@ -4551,6 +4772,16 @@ impl Registrar {
     pub fn on_player_tick(&mut self, handler: impl Fn(&events_ii::PlayerTickEvent<'_>) + Send + Sync + 'static) {
         host::on_player_tick(events_ii::add_player(false, Box::new(handler)));
     }
+    /// An extra slot players wear things in: `reg.extra_slot("ring").count(2).register()`. Eight names mean the same to every mod: `head`,
+    /// `necklace`, `back`, `belt`, `hands`, `ring`, `feet` and `charm`; an item that goes in one (`ItemBuilder::extra_slot`) adds it by itself, so
+    /// this is for more than one of them, or for a slot of the mod's own (`"socket"`, `example_gems:socket` for others).
+    pub fn extra_slot(&mut self, name: &str) -> worn::SlotBuilder {
+        worn::SlotBuilder::new(name)
+    }
+    /// Something was put on or taken off an extra slot, any mod's: `ctx.is_on()` says which. Not at a join or a respawn.
+    pub fn on_worn_changed(&mut self, handler: impl Fn(&worn::WornContext<'_>) + Send + Sync + 'static) {
+        host::on_worn_changed(worn::store(handler));
+    }
     /// A player is back in the world after dying (`ev.after_death()`) or leaving the End.
     pub fn on_player_respawned(&mut self, handler: impl Fn(&events_ii::RespawnEvent<'_>) + Send + Sync + 'static) {
         host::on_player_respawned(events_ii::add_player(true, Box::new(handler)));
@@ -5281,6 +5512,12 @@ impl ItemBuilder {
         self.inner.banner_patterns(patterns);
         self
     }
+    /// It's worn in an extra slot: `.extra_slot("ring", |w| w.modifier("minecraft:max_health", Change::Add, 4.0))`. A right-click puts it on. One of
+    /// the eight agreed names (see `Registrar::extra_slot`), one of the mod's own, or another mod's as `"gems:socket"`.
+    pub fn extra_slot(self, slot: &str, how: impl FnOnce(worn::WornBuilder) -> worn::WornBuilder) -> Self {
+        self.inner.extra_slot(slot, &how(worn::WornBuilder::default()).parts());
+        self
+    }
     /// Adds the item.
     pub fn register(self) -> ModItem {
         ModItem(self.inner.register())
@@ -5634,6 +5871,12 @@ macro_rules! export {
             }
             fn call_effect(hook: u32, ctx: &$crate::bindings::weld::api::hooks::EffectContext) {
                 $crate::effects::__call_effect(hook, ctx)
+            }
+            fn call_worn(hook: u32, ctx: &$crate::bindings::weld::api::hooks::WornContext) {
+                $crate::worn::__call_worn(hook, ctx)
+            }
+            fn call_can_wear(hook: u32, ctx: &$crate::bindings::weld::api::hooks::WornContext) -> bool {
+                $crate::worn::__call_can_wear(hook, ctx)
             }
             fn call_mob_tick(hook: u32, ctx: &$crate::bindings::weld::api::hooks::MobContext) {
                 $crate::mobs::__call_tick(hook, ctx)

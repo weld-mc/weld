@@ -314,6 +314,19 @@ pub fn register(reg: &mut Registrar) {
     // whole ruby vein. Each block is broken as the player, at their next tick: the pickaxe wears per block and
     // the drops, fortune and protection mods all apply. `by_mod` skips the breaks it queued itself.
     reg.item("ruby_pickaxe").copy_of("minecraft:iron_pickaxe").register();
+    // Step 9k-1: it counts what it mined, in the item itself. A right-click in the air tells.
+    let blocks = reg.item_data::<u32>("blocks");
+    reg.on_block_broken(move |ev| {
+        if ev.tool().is("example_gems:ruby_pickaxe") {
+            blocks.update(&ev.tool(), |n| *n.get_or_insert(0) += 1);
+        }
+    });
+    reg.on_item_use(move |ev| {
+        if ev.held().is("example_gems:ruby_pickaxe") {
+            ev.tell_player(&format!("This pickaxe has mined {} blocks.", blocks.get(&ev.held()).unwrap_or(0)));
+        }
+        UseVerdict::Pass
+    });
     // Step 9d-2: a server can take vein mining away (deny `example_gems.vein_mine`); the block itself still breaks.
     let vein_mine = reg.permission("vein_mine").everyone();
     reg.on_block_broken(move |ev| {
@@ -335,6 +348,15 @@ pub fn register(reg: &mut Registrar) {
         .stack_size(1)
         .modifier(luck, Change::Add, 2.0, WornIn::OffHand)
         .modifier("minecraft:max_health", Change::Add, 4.0, WornIn::OffHand)
+        // Step 9k-4: or worn, which leaves the off hand free.
+        .extra_slot("charm", |w| w.modifier(luck, Change::Add, 2.0).modifier("minecraft:max_health", Change::Add, 4.0).only_one())
+        .register();
+    // Step 9k-4: a ring, worn in an extra slot; two hearts each, on two fingers. A right-click puts it on.
+    reg.extra_slot("ring").count(2).register();
+    reg.item("ruby_ring")
+        .copy_of("minecraft:gold_nugget")
+        .stack_size(1)
+        .extra_slot("ring", |w| w.modifier("minecraft:max_health", Change::Add, 4.0))
         .register();
     reg.on_block_broken(move |ev| {
         let more = ev.player().attribute(luck).unwrap_or(0.0) as i32;

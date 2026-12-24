@@ -34,6 +34,7 @@ use crate::player::Player;
 use crate::world::World as SteelWorld;
 
 use super::hooks::{Held, Hook, Limits, ModRef, Pos, World};
+use super::worn_screen::{Shown, WornSlot};
 use super::kept::{Kept, KeptBlock, KeptLayout, KeptStore, Viewer, slots};
 
 /// Button presses waiting in one menu; more are dropped (bug P1).
@@ -654,11 +655,12 @@ pub(crate) fn open(menu: ModMenu, title: TextComponent, player: &Player, from: O
         }
         _ => None,
     };
+    let worn = (super::registered().is_some_and(|r| r.worn_menu == menu.0)).then(|| Shown::new(player));
     let def = Arc::clone(def);
     let inventory = Arc::clone(&player.inventory);
     let from = from.filter(|_| def.from_block || kept.is_some());
     let player_id = player.gameprofile.id();
-    player.open_menu(title, move |context| build(def, &inventory, context.container_id, from, kept, player_id));
+    player.open_menu(title, move |context| build(def, &inventory, context.container_id, from, kept, worn, player_id));
 }
 
 /// The menu: the screen's slots over a container of its own, or the block's (`kept`), the player's inventory, the
@@ -669,18 +671,26 @@ pub(crate) fn build(
     container_id: u8,
     from: Option<(BlockPos, BlockRef)>,
     kept: Option<Arc<KeptStore>>,
+    worn: Option<Arc<Shown>>,
     player_id: Uuid,
 ) -> Menu {
     let layout = &def.layout;
     // A block's container has the screen's slots first, in the same order (`KeptLayout`).
-    let container = kept.as_ref().map_or_else(|| ContainerRef::from(SimpleContainer::new(layout.slots.len()).into_shared()), |k| k.container.clone());
+    let backing = kept.as_ref().map(|k| k.container.clone()).or_else(|| worn.as_ref().map(|w| w.store.container.clone()));
+    let container = backing.unwrap_or_else(|| ContainerRef::from(SimpleContainer::new(layout.slots.len()).into_shared()));
     let storage = container.container_id();
     let mut b = SteelMenuBuilder::new(def.menu_type, container_id);
     // A grid is one section, so shift-clicks fill it as vanilla fills a chest (bug F14: the client does the same).
     let holds = kept.as_ref().is_some_and(|k| k.layout.holds);
     let parts = layout.parts();
-    let sections: Vec<Section> =
-        parts.iter().map(|(_, at)| b.section_at(&container, at.clone(), section_kind(&layout.slots[at.start].accepts, holds))).collect();
+    let kind = |at: &std::ops::Range<usize>| match &worn {
+        Some(shown) => {
+            let shown = Arc::clone(shown);
+            SectionKind::custom(move |_, place| Box::new(WornSlot::new(Arc::clone(&shown), place)))
+        }
+        None => section_kind(&layout.slots[at.start].accepts, holds),
+    };
+    let sections: Vec<Section> = parts.iter().map(|(_, at)| b.section_at(&container, at.clone(), kind(at))).collect();
     let player = layout.player_inventory.map(|_| b.player_inventory(inventory));
     let numbers = kept.as_ref().map(|k| k.numbers()).unwrap_or_default();
     let bar = |i: usize| numbers.get(i).map_or(0, |&n| i16::try_from(n).unwrap_or(i16::MAX));
@@ -713,12 +723,12 @@ pub(crate) fn build(
             b.route([p.main(), p.hotbar()], targets, fill(f));
         }
     }
-    // Everything in the screen's own slots goes back to the player on close; a block keeps its (bug F2).
-    if kept.is_none() && !sections.is_empty() {
+    // Everything in the screen's own slots goes back to the player on close; a block keeps its (bug F2), and what's worn stays on.
+    if kept.is_none() && worn.is_none() && !sections.is_empty() {
         b.drain(sections.clone());
     }
     let viewer = kept.as_ref().map(|k| Viewer::new(k, player_id));
-    b.build(WeldMenuKind { def, storage, data, pending: Vec::new(), from, kept, _viewer: viewer })
+    b.build(WeldMenuKind { def, storage, data, pending: Vec::new(), from, kept, worn, _viewer: viewer })
 }
 
 /// `holds`: the block's item holds its items, so shulker boxes and the like stay out (bug F13).
@@ -743,6 +753,8 @@ pub struct WeldMenuKind {
     from: Option<(BlockPos, BlockRef)>,
     /// The block that keeps the screen's slots and bars, if one does.
     kept: Option<Arc<KeptStore>>,
+    /// For the screen of the extra slots: what the player wears.
+    worn: Option<Arc<Shown>>,
     /// Counts this screen as one looking at the block, while it's open.
     _viewer: Option<Viewer>,
 }
@@ -827,6 +839,7 @@ impl WeldMenuKind {
     /// that keeps it, that very block entity, not a new block in its place (bug F5).
     fn valid(&self, player: &Player) -> bool {
         !self.def.owner.is_off()
+            && self.worn.as_ref().is_none_or(|w| w.valid(player))
             && match &self.kept {
                 Some(store) => store.container.still_valid(player),
                 None => self.from.is_none_or(|(pos, block)| still_valid_block(&player.get_world(), pos, block, player)),
@@ -854,6 +867,11 @@ impl MenuKind for WeldMenuKind {
         // The block's bars move without this menu: another player's press, the block's own work.
         if let Some(store) = &self.kept {
             self.show(behavior, &store.numbers());
+        }
+        if let Some(shown) = &self.worn
+            && let Some(worn) = guard.get(self.storage)
+        {
+            shown.look_again(worn.items());
         }
     }
 
@@ -883,6 +901,7 @@ pub fn menu_removed(menu: &mut Menu, player: &mut &Player) -> Option<()> {
         pending: std::mem::take(&mut kind.pending),
         from: kind.from,
         kept: kind.kept.clone(),
+        worn: kind.worn.clone(),
         _viewer: None,
     };
     runner.run(menu.behavior_mut(), player, false);

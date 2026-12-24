@@ -26,6 +26,8 @@ use super::hooks::Hand;
 use super::mob_code::{LookAt, Tell};
 use super::mobs::Order;
 use super::sounds::did_you_mean;
+use super::values::Place;
+use super::worn_code::Move;
 use super::writes;
 
 /// One change to an entity, names looked up.
@@ -44,10 +46,12 @@ pub(crate) enum Do {
     Tell(super::mob_code::Tell),
     /// To another dimension, or elsewhere in this one (`dimensions::send`).
     Send { dimension: String, to: super::dimensions::To },
-    /// A value of the item in its hand, if it's still the one seen (`values`).
-    Value { hand: InteractionHand, seen: ItemStack, key: &'static str, value: Option<Vec<u8>> },
-    /// Wear of the item in its hand.
-    WearOut { hand: InteractionHand, n: i32 },
+    /// A value of the item in its hand or an extra slot, if it's still the one seen (`values`).
+    Value { place: Place, seen: ItemStack, key: &'static str, value: Option<Vec<u8>> },
+    /// Wear of it.
+    WearOut { place: Place, n: i32 },
+    /// Something put on or taken off a player's extra slot (`worn_code`).
+    Worn { slot: String, what: Move },
     /// Items for a player.
     Give(ItemStack),
 }
@@ -71,6 +75,9 @@ pub(crate) enum Ask {
     Send { dimension: String, to: super::dimensions::To },
     WearOut { hand: Hand, n: i32 },
     Give(super::values::Item),
+    WearHeld { hand: Hand, slot: String },
+    WearNew { slot: String, item: super::values::Item },
+    TakeOff { slot: String, n: u32, destroy: bool },
 }
 
 macro_rules! find {
@@ -82,6 +89,13 @@ macro_rules! find {
             .and_then(|id| all.by_key(&id))
             .ok_or_else(|| format!("\"{name}\" is not {}{}", $what, did_you_mean(name, all.iter().map(|(_, e)| &e.key))))
     }};
+}
+
+const fn game_hand(hand: Hand) -> InteractionHand {
+    match hand {
+        Hand::Main => InteractionHand::MainHand,
+        Hand::Off => InteractionHand::OffHand,
+    }
 }
 
 fn uuid(id: &str) -> Result<Uuid, String> {
@@ -114,7 +128,10 @@ impl Ask {
             Self::Attack(id) => Do::Tell(Tell::Attack(uuid(&id)?)),
             Self::Stop => Do::Tell(Tell::Stop),
             Self::Send { dimension, to } => Do::Send { dimension, to },
-            Self::WearOut { hand, n } => Do::WearOut { hand: if hand == Hand::Main { InteractionHand::MainHand } else { InteractionHand::OffHand }, n },
+            Self::WearOut { hand, n } => Do::WearOut { place: Place::Hand(game_hand(hand)), n },
+            Self::WearHeld { hand, slot } => Do::Worn { slot, what: Move::FromHand(game_hand(hand)) },
+            Self::WearNew { slot, item } => Do::Worn { slot, what: Move::New(item.stack()?) },
+            Self::TakeOff { slot, n, destroy } => Do::Worn { slot, what: if destroy { Move::Remove(n) } else { Move::TakeOff(n) } },
             Self::Give(item) => Do::Give(item.stack()?),
         })
     }
@@ -194,13 +211,31 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
         }
         return;
     }
+    if let Do::Worn { slot, what } = what {
+        if let Some(player) = entity.as_player() {
+            super::worn_code::apply(player, &slot, what);
+        }
+        return;
+    }
+    if let Do::Value { place: Place::Worn(at), seen, key, value } = &what {
+        if let Some(player) = entity.as_player() {
+            super::worn::store(player).change(*at, |stack| super::values::apply(stack, seen, key, value.as_deref()));
+        }
+        return;
+    }
+    if let Do::WearOut { place: Place::Worn(at), n } = what {
+        if let Some(player) = entity.as_player() {
+            super::worn_code::wear_out(player, at, n);
+        }
+        return;
+    }
     let Some(living) = entity.as_living_entity() else { return };
     let slot = |hand| if hand == InteractionHand::MainHand { EquipmentSlot::MainHand } else { EquipmentSlot::OffHand };
     match what {
-        Do::Value { hand, seen, key, value } => {
+        Do::Value { place: Place::Hand(hand), seen, key, value } => {
             living.with_equipment_slot_mut(slot(hand), &mut |stack| super::values::apply(stack, &seen, key, value.as_deref()));
         }
-        Do::WearOut { hand, n } if n > 0 => {
+        Do::WearOut { place: Place::Hand(hand), n } if n > 0 => {
             let (free, mut broke) = (living.has_infinite_materials(), None);
             living.with_equipment_slot_mut(slot(hand), &mut |stack| {
                 let item = stack.item;
@@ -234,7 +269,7 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
             entity.hurt(world, &source, amount);
         }
         Do::Attribute { attribute, name, to, lasting } => super::attributes::change(living, owner, attribute, &name, to, lasting),
-        Do::WearOut { .. } | Do::Advancement { .. } | Do::Play { .. } | Do::Tell(_) | Do::Send { .. } | Do::Give(_) => {}
+        Do::Value { .. } | Do::Worn { .. } | Do::WearOut { .. } | Do::Advancement { .. } | Do::Play { .. } | Do::Tell(_) | Do::Send { .. } | Do::Give(_) => {}
     }
 }
 
@@ -321,6 +356,25 @@ impl EntityView<'_> {
     /// not in Creative.
     pub fn wear_out(&self, hand: Hand, n: i32) {
         self.ask(Ask::WearOut { hand, n });
+    }
+    /// Has a player put one of what's in a hand on, in the first free slot of this name it goes in, when the hook returns. Nothing happens when
+    /// there's none, or for anyone else.
+    pub fn wear_held(&self, hand: Hand, slot: &str) {
+        self.ask(Ask::WearHeld { hand, slot: slot.to_owned() });
+    }
+    /// Has a player wear a new item, when the hook returns: `ev.player().wear_new("ring", Item::new("gems:ruby_ring"))`. Without a free slot it
+    /// goes into their inventory, or drops at their feet.
+    pub fn wear_new(&self, slot: &str, item: super::values::Item) {
+        self.ask(Ask::WearNew { slot: slot.to_owned(), item });
+    }
+    /// Takes what's in the `n`th slot of this name (from 0) off a player, when the hook returns, cursed or not: into their inventory, or at their
+    /// feet.
+    pub fn take_off(&self, slot: &str, n: u32) {
+        self.ask(Ask::TakeOff { slot: slot.to_owned(), n, destroy: false });
+    }
+    /// The same, but it's gone.
+    pub fn remove_worn(&self, slot: &str, n: u32) {
+        self.ask(Ask::TakeOff { slot: slot.to_owned(), n, destroy: true });
     }
     /// Heals it, when the hook returns: 2.0 is one heart. The dead stay dead.
     pub fn heal(&self, amount: f32) {

@@ -135,11 +135,11 @@ pub enum Hand {
     Off,
 }
 
-/// An item stack a hook looks at: a copy, whose values (`Registrar::item_data`) can be changed when it's in a hand.
+/// An item stack a hook looks at: a copy, whose values (`Registrar::item_data`) can be changed when it's in a hand or worn.
 #[derive(Debug, Clone)]
 pub struct Held {
     pub(super) stack: ItemStack,
-    /// Whose hand it's in, where a hook may change it (`values`).
+    /// Whose hand or extra slot it's in, where a hook may change it (`values`).
     pub(super) at: Option<super::values::At>,
 }
 
@@ -149,7 +149,11 @@ impl Held {
     }
     /// What `entity` has in a hand.
     pub(super) fn in_hand(stack: ItemStack, entity: &dyn crate::entity::Entity, hand: steel_utils::types::InteractionHand) -> Self {
-        Self { stack, at: super::values::At::new(entity, hand) }
+        Self { stack, at: super::values::At::new(entity, super::values::Place::Hand(hand)) }
+    }
+    /// What a player wears in an extra slot.
+    pub(super) fn worn(stack: ItemStack, player: &Player, place: usize) -> Self {
+        Self { stack, at: super::values::At::new(player, super::values::Place::Worn(place)) }
     }
 
     /// The item's key, as "minecraft:stick"; "minecraft:air" for an empty hand.

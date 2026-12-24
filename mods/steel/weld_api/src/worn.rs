@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use steel_registry::enchantment_effect::EnchantmentEffectComponent;
@@ -34,6 +34,7 @@ use crate::player::player_data_storage::{item_from_nbt_bytes, item_to_nbt_bytes}
 use crate::player::player_inventory::Prediction;
 
 use super::sounds::did_you_mean;
+use super::worn_code::{WornBuilder, WornDef};
 use super::{ItemBuilder, Registrar, lock, title_case};
 
 /// The names every mod means the same by, in the order they're shown.
@@ -57,18 +58,11 @@ pub(crate) struct Asked {
 }
 
 /// An item's `.extra_slot(..)`: the mod, the item, the slot's name.
-#[derive(Debug, Clone)]
 pub(crate) struct AskedItem {
     owner: &'static str,
     item: ItemRef,
     slot: String,
-    parts: Arc<WornParts>,
-}
-
-/// How an item is worn (`WornBuilder`).
-#[derive(Debug, Clone, Default)]
-pub(crate) struct WornParts {
-    pub(crate) keeps: bool,
+    how: WornBuilder,
 }
 
 /// An extra slot, once every mod has said what it needs.
@@ -78,7 +72,6 @@ pub(crate) struct SlotDef {
     pub(crate) name: String,
     pub(crate) display: String,
     /// Its picture while empty, for a mod's own.
-    #[allow(dead_code)] // 9k-5
     pub(crate) icon: Option<Identifier>,
     pub(crate) count: usize,
     /// The first of its places in the container.
@@ -92,10 +85,16 @@ pub(crate) struct SlotDef {
 pub struct Slots {
     pub(crate) defs: Vec<SlotDef>,
     /// By item id: which slots, and how it's worn there.
-    items: HashMap<usize, Vec<(usize, Arc<WornParts>)>>,
+    items: HashMap<usize, Vec<(usize, Arc<WornDef>)>>,
 }
 
 impl Slots {
+    /// Every item with a place its mod named, by id: the slot, and how it's worn.
+    pub(crate) fn wearable(&self) -> impl Iterator<Item = (usize, &Arc<WornDef>)> {
+        let mut ids: Vec<&usize> = self.items.keys().collect();
+        ids.sort_unstable();
+        ids.into_iter().flat_map(|id| self.items[id].iter().map(|(def, how)| (*def, how)))
+    }
     pub(crate) fn len(&self) -> usize {
         self.defs.last().map_or(0, |d| d.first + d.count)
     }
@@ -111,8 +110,13 @@ impl Slots {
         Some((i, u32::try_from(place - self.defs[i].first).unwrap_or(0)))
     }
     /// How an item is worn in a slot, if its mod said so.
-    pub(crate) fn parts(&self, def: usize, item: ItemRef) -> Option<&Arc<WornParts>> {
+    pub(crate) fn parts(&self, def: usize, item: ItemRef) -> Option<&Arc<WornDef>> {
         self.items.get(&item.id())?.iter().find(|(d, _)| *d == def).map(|(_, p)| p)
+    }
+    /// The places of the slots an item was made for, in the order its mod named them.
+    pub(crate) fn made_for(&self, item: ItemRef) -> Vec<usize> {
+        let of = |(def, _): &(usize, _)| self.defs[*def].first..self.defs[*def].first + self.defs[*def].count;
+        self.items.get(&item.id()).into_iter().flatten().flat_map(of).collect()
     }
     /// Whether an item goes in a place: its mod said so, or it's in the slot's tag.
     pub(crate) fn accepts(&self, place: usize, stack: &ItemStack) -> bool {
@@ -156,19 +160,6 @@ impl SlotBuilder<'_, '_> {
     }
 }
 
-/// How an item is worn: what `.extra_slot("ring", |w| w..)` gets.
-#[derive(Debug, Default)]
-#[must_use]
-pub struct WornBuilder(WornParts);
-
-impl WornBuilder {
-    /// It stays on when the player dies (else it drops with the rest, unless the world keeps inventories).
-    pub const fn keeps_on_death(mut self) -> Self {
-        self.0.keeps = true;
-        self
-    }
-}
-
 impl<'a> Registrar<'a> {
     /// An extra slot players wear things in: `reg.extra_slot("ring").count(2).register()`. Eight names mean the same to every mod: `head`,
     /// `necklace`, `back`, `belt`, `hands`, `ring`, `feet` and `charm`; an item that goes in one (`ItemBuilder::extra_slot`) adds it by itself, so
@@ -178,17 +169,17 @@ impl<'a> Registrar<'a> {
         SlotBuilder { reg: self, asked }
     }
 
-    pub(crate) fn wears(&mut self, item: ItemRef, worn: Vec<(String, WornParts)>) {
+    pub(crate) fn wears(&mut self, item: ItemRef, worn: Vec<(String, WornBuilder)>) {
         let owner = self.owner;
-        self.asked_worn.extend(worn.into_iter().map(|(slot, parts)| AskedItem { owner, item, slot, parts: Arc::new(parts) }));
+        self.asked_worn.extend(worn.into_iter().map(|(slot, how)| AskedItem { owner, item, slot, how }));
     }
 }
 
 impl ItemBuilder<'_, '_> {
-    /// It's worn in an extra slot: `.extra_slot("ring", |w| w.keeps_on_death())`. One of the eight agreed names (see `Registrar::extra_slot`), one
+    /// It's worn in an extra slot: `.extra_slot("ring", |w| w.modifier("minecraft:max_health", Change::Add, 4.0))`. A right-click puts it on. One of the eight agreed names (see `Registrar::extra_slot`), one
     /// of the mod's own, or another mod's as `"gems:socket"`.
     pub fn extra_slot(mut self, slot: &str, how: impl FnOnce(WornBuilder) -> WornBuilder) -> Self {
-        self.worn.push((slot.to_owned(), how(WornBuilder::default()).0));
+        self.worn.push((slot.to_owned(), how(WornBuilder::default())));
         self
     }
 }
@@ -232,7 +223,7 @@ pub(crate) fn apply(reg: &mut Registrar<'_>) {
         };
         own.push((key, a.count, a.display.unwrap_or_else(|| title_case(&a.name)), icon));
     }
-    let mut goes: Vec<(ItemRef, String, Arc<WornParts>)> = Vec::new();
+    let mut goes: Vec<(ItemRef, String, Arc<WornDef>)> = Vec::new();
     for i in items {
         reg.owner = i.owner;
         let name = full_name(i.owner, &i.slot);
@@ -254,7 +245,8 @@ pub(crate) fn apply(reg: &mut Registrar<'_>) {
             reg.error(format_args!("item \"{}\": extra_slot(\"{}\") is there twice", i.item.key, i.slot));
             continue;
         }
-        goes.push((i.item, name, i.parts));
+        let how = super::worn_code::resolve(reg, i.item, &i.slot, i.how);
+        goes.push((i.item, name, Arc::new(how)));
     }
     let agreed = AGREED.iter().zip(agreed).filter(|(_, n)| *n > 0);
     let wanted = agreed
@@ -275,13 +267,14 @@ pub(crate) fn apply(reg: &mut Registrar<'_>) {
             each.join(", ")
         ));
     }
-    for (item, name, parts) in goes {
+    for (item, name, how) in goes {
         // Not there when the server's owner took it away.
         if let Some(def) = slots.defs.iter().position(|d| d.name == name) {
-            slots.items.entry(item.id()).or_default().push((def, parts));
+            slots.items.entry(item.id()).or_default().push((def, how));
         }
     }
     reg.out.slots = slots;
+    super::worn_screen::add(reg);
 }
 
 /// How many the server's owner allows (Weld's own settings).
@@ -303,7 +296,7 @@ fn allowed(reg: &mut Registrar<'_>, name: &str, wanted: u32) -> u32 {
 // ---- What a player wears ----
 
 /// What a player wears, by place.
-pub(crate) struct WornContainer {
+pub struct WornContainer {
     items: Vec<ItemStack>,
     /// Someone may have changed an item (SteelMC asks for `items_mut` to look, too).
     touched: Arc<AtomicBool>,
@@ -337,13 +330,13 @@ pub(crate) type Placed = (String, u32, Vec<u8>);
 pub(crate) type Version = (u64, Vec<Placed>);
 
 /// One player's in one domain.
-pub(crate) struct WornStore {
-    #[allow(dead_code)] // 9k-4
+pub struct WornStore {
     pub(crate) container: ContainerRef,
     items: Arc<SyncMutex<WornContainer>>,
-    #[allow(dead_code)] // 9k-4
     pub(crate) touched: Arc<AtomicBool>,
     leftovers: Mutex<Vec<Placed>>,
+    /// Places (as bits) someone put something in on the screen, which its mod wasn't asked about yet.
+    by_hand: AtomicU32,
     /// As they are in the file.
     versions: Mutex<Vec<Version>>,
 }
@@ -351,6 +344,18 @@ pub(crate) struct WornStore {
 static STORES: Mutex<Option<HashMap<(String, Uuid), Arc<WornStore>>>> = Mutex::new(None);
 /// Someone may have leftovers this server knows.
 static UNSETTLED: AtomicBool = AtomicBool::new(false);
+/// Goes up when a store is made or forgotten, so whoever holds one knows to ask again.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
+}
+
+impl std::fmt::Debug for WornStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WornStore")
+    }
+}
 
 impl WornStore {
     fn new(slots: &Slots, worn: &[Placed], versions: Vec<Version>) -> Self {
@@ -368,12 +373,41 @@ impl WornStore {
         }
         let touched = Arc::new(AtomicBool::new(true));
         let items = Arc::new(SyncMutex::new(WornContainer { items, touched: Arc::clone(&touched) }));
-        Self { container: ContainerRef::from(&items), items, touched, leftovers: Mutex::new(leftovers), versions: Mutex::new(versions) }
+        Self { container: ContainerRef::from(&items), items, touched, leftovers: Mutex::new(leftovers), by_hand: AtomicU32::new(0), versions: Mutex::new(versions) }
     }
 
     /// What's in the slots, by place.
     pub(crate) fn worn(&self) -> Vec<ItemStack> {
         self.items.lock().items.clone()
+    }
+    /// The same, unless someone has them locked.
+    pub(crate) fn try_worn(&self) -> Option<Vec<ItemStack>> {
+        self.items.try_lock().map(|c| c.items.clone())
+    }
+    /// What's in a place.
+    pub(crate) fn at(&self, place: usize) -> ItemStack {
+        self.items.lock().items.get(place).cloned().unwrap_or_else(ItemStack::empty)
+    }
+    /// Changes what's in a place (one the server's slots have).
+    pub(crate) fn change<R>(&self, place: usize, f: impl FnOnce(&mut ItemStack) -> R) -> R {
+        f(&mut self.items.lock().items_mut()[place])
+    }
+    /// Something was put in a place on the screen.
+    pub(crate) fn by_hand(&self, place: usize) {
+        self.by_hand.fetch_or(1 << place, Ordering::AcqRel);
+    }
+    /// The places that got something on the screen since the last time.
+    pub(crate) fn take_by_hand(&self) -> Vec<usize> {
+        let bits = if self.by_hand.load(Ordering::Acquire) == 0 { 0 } else { self.by_hand.swap(0, Ordering::AcqRel) };
+        (0..MOST).filter(|p| bits & (1 << p) != 0).collect()
+    }
+    /// Puts one of a stack in the first free of these places; what's left of it.
+    pub(crate) fn put(&self, places: &[usize], mut stack: ItemStack) -> Option<ItemStack> {
+        let mut worn = self.items.lock();
+        if let Some(place) = places.iter().find(|p| worn.items[**p].is_empty()) {
+            worn.items_mut()[*place] = stack.split(1);
+        }
+        (!stack.is_empty()).then_some(stack)
     }
 
     /// Everything as it's saved, leftovers too.
@@ -405,7 +439,11 @@ impl WornStore {
 fn store_in(domain: &str, id: Uuid) -> Arc<WornStore> {
     let mut stores = lock(&STORES);
     let stores = stores.get_or_insert_with(HashMap::new);
-    Arc::clone(stores.entry((domain.to_owned(), id)).or_insert_with(|| Arc::new(WornStore::new(slots(), &[], Vec::new()))))
+    let new = || {
+        GENERATION.fetch_add(1, Ordering::AcqRel);
+        Arc::new(WornStore::new(slots(), &[], Vec::new()))
+    };
+    Arc::clone(stores.entry((domain.to_owned(), id)).or_insert_with(new))
 }
 
 /// What a player wears where they are.
@@ -441,6 +479,7 @@ pub(crate) fn loaded(players_dir: &Path, domain: &str, id: Uuid, bytes: Option<&
     let worn = versions.iter().find(|(h, _)| Some(*h) == on_disk).or(versions.last()).map(|(_, w)| w.clone()).unwrap_or_default();
     let store = WornStore::new(slots(), &worn, versions);
     lock(&STORES).get_or_insert_with(HashMap::new).insert((domain.to_owned(), id), Arc::new(store));
+    GENERATION.fetch_add(1, Ordering::AcqRel);
     Ok(())
 }
 
@@ -470,6 +509,7 @@ pub(crate) fn saved(domain: &str, id: Uuid, versions: Vec<Version>) {
 pub(crate) fn forget(id: Uuid, filed: impl Fn(&str) -> bool) {
     if let Some(s) = lock(&STORES).as_mut() {
         s.retain(|(domain, pid), _| *pid != id || !filed(domain));
+        GENERATION.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -504,9 +544,10 @@ pub fn died<S, R>(player: &Player, _source: &S) -> Option<R> {
         return None;
     }
     let store = store(player);
+    let before = store.worn();
     let mut drops = Vec::new();
     for (place, stack) in store.items.lock().items_mut().iter_mut().enumerate().filter(|(_, s)| !s.is_empty()) {
-        let stays = slots().at(place).and_then(|(def, _)| slots().parts(def, stack.item)).is_some_and(|p| p.keeps);
+        let stays = slots().at(place).and_then(|(def, _)| slots().parts(def, stack.item)).is_some_and(|p| p.spec.keeps);
         if !stays {
             drops.push(std::mem::take(stack));
         }
@@ -514,6 +555,7 @@ pub fn died<S, R>(player: &Player, _source: &S) -> Option<R> {
     for stack in drops.into_iter().filter(|s| !s.has_enchantment_effect(EnchantmentEffectComponent::PreventEquipmentDrop)) {
         let _ = player.spawn_dropped_item(stack, true, false);
     }
+    super::worn_code::dropped(player, before, &store);
     None
 }
 

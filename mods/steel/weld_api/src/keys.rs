@@ -246,6 +246,11 @@ impl KeyContext<'_> {
     pub fn give(&self, item: &str, count: i32) {
         self.asked.give(item, count);
     }
+    /// Opens one of the mod's screens for the player when the hook returns, in place of one that's open. `false` when it can't open: the player
+    /// has no Weld Client, the screen didn't register, or a block keeps it.
+    pub fn open_menu(&self, menu: super::menus::ModMenu, title: &str) -> bool {
+        self.asked.open_menu(self.player, menu, title)
+    }
     /// The player's world, to change it (applied when the hook returns).
     #[must_use]
     pub const fn world(&self) -> World<'_> {
@@ -347,6 +352,7 @@ pub fn weld_payload(player: &Player, packet: &mut SCustomPayload) -> Option<()> 
             _ => log::debug!("[Weld API] ignored a malformed weld:key from {}", player.gameprofile.name()),
         },
         "mod" => super::messages::received(player, &packet.payload.0),
+        "worn" => super::worn_screen::asked(player, &packet.payload.0),
         "code_off" => super::messages::code_off(player, &packet.payload.0),
         other => log::debug!("[Weld API] ignored weld:{other} from {}", player.gameprofile.name()),
     }
@@ -421,6 +427,7 @@ pub fn tick_keys(player: &Player, _: &mut ()) {
     // Queued breaks and `on_player_tick` (9b), and messages from client parts (8f-4), run in the same place.
     super::events_ii::player_tick(player);
     super::messages::tick(player);
+    super::worn_screen::tick(player);
     if defs().is_empty() {
         return;
     }
@@ -432,6 +439,7 @@ pub fn tick_keys(player: &Player, _: &mut ()) {
 
 /// The player left: every held key is released (K6), then forgotten.
 pub(crate) fn forget_player(player: &Player) {
+    super::worn_screen::forget_player(player.gameprofile.id());
     let held: Vec<usize> = super::lock(players())
         .remove(&player.gameprofile.id())
         .map(|keys| keys.into_iter().filter(|(_, k)| k.held).map(|(i, _)| i).collect())

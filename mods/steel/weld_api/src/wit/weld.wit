@@ -140,6 +140,11 @@ interface hooks {
         give(new-item),
         /// Uses of the item in its hand.
         wear-out(tuple<hand, s32>),
+        /// A player's extra slots, by name: one of what's in a hand put on, a new item, and what's in one of them (from 0) taken off, or
+        /// destroyed (true).
+        wear-held(tuple<hand, string>),
+        wear-new(tuple<string, new-item>),
+        take-off(tuple<string, u32, bool>),
     }
 
     /// How a mob's `walk-to` goes (0.1.19).
@@ -156,6 +161,9 @@ interface hooks {
     change-entity: func(id: string, what: entity-change);
     /// What it has in a hand (0.1.19); none when it's gone or that can't be known now.
     entity-held: func(id: string, hand: hand) -> option<held-item>;
+    /// What a player wears in extra slots (0.1.19): the slots' names, which of each name (from 0), and the items; in the slots of one name, or
+    /// in all.
+    entity-worn: func(id: string, slot: option<string>) -> list<tuple<string, u32, held-item>>;
     /// Whether it's a young one.
     entity-is-baby: func(id: string) -> bool;
     entity-order: func(id: string) -> option<mob-order>;
@@ -337,6 +345,8 @@ interface hooks {
         send-to-client: func(channel: string, data: list<u8>);
         /// Whether the mod's client code runs in this player's game (0.1.12).
         has-client-code: func() -> bool;
+        /// Opens one of the mod's screens (0.1.19), titled `title`, when the hook returns. False when it can't.
+        open-menu: func(menu: u32, title: string) -> bool;
     }
 
     /// What `on-client-message` hooks get (0.1.12): the player whose client part sent the message.
@@ -365,6 +375,21 @@ interface hooks {
         ticks-left: func() -> s32;
         /// Ends the effect, when the hook returns.
         end: func();
+        %world: func() -> %world;
+    }
+
+    /// What the hooks of something worn in an extra slot get (0.1.19).
+    resource worn-context {
+        player: func() -> entity-info;
+        /// "ring", or "example_gems:socket" for a mod's own.
+        slot: func() -> string;
+        /// Which of that name, from 0.
+        number: func() -> u32;
+        item: func() -> held-item;
+        /// Whether it's worn now.
+        is-on: func() -> bool;
+        /// Uses of the item, when the hook returns.
+        wear-out: func(n: s32);
         %world: func() -> %world;
     }
 
@@ -883,6 +908,23 @@ interface registrar {
 
     enum effect-kind { beneficial, harmful, neutral }
 
+    /// An extra slot (0.1.19): how many, and its name and picture for one of the mod's own.
+    record extra-slot-parts { count: u32, name: option<string>, icon: option<string> }
+    extra-slot: func(name: string, parts: extra-slot-parts);
+    /// How an item is worn in one. Its hooks are the mod's numbers, run through `call-worn` and `call-can-wear`.
+    record worn-parts {
+        keeps-on-death: bool,
+        only-one: bool,
+        /// Attributes, how, and how much; effects and their levels.
+        modifiers: list<tuple<string, change-how, f64>>,
+        effects: list<tuple<string, u32>>,
+        /// Every so many ticks, and the hook.
+        on-tick: option<tuple<u32, u32>>,
+        on-put-on: option<u32>,
+        on-taken-off: option<u32>,
+        can-wear: option<u32>,
+    }
+
     /// An effect (0.1.19). Its hooks are the mod's numbers, run through `call-effect`.
     record effect-parts {
         kind: effect-kind,
@@ -1074,6 +1116,8 @@ interface registrar {
         trim-material: func(name: string);
         plays: func(song: string);
         banner-patterns: func(patterns: string);
+        /// It's worn in an extra slot (0.1.19): an agreed name, the mod's own, or another mod's "gems:socket".
+        extra-slot: func(slot: string, parts: worn-parts);
         register: func() -> u32;
     }
 
@@ -1192,6 +1236,8 @@ interface registrar {
     on-entity-use: func(hook: u32);
     on-chat: func(hook: u32);
     on-player-tick: func(hook: u32);
+    /// Something put on or taken off an extra slot (0.1.19), run through `call-worn`.
+    on-worn-changed: func(hook: u32);
     on-player-respawned: func(hook: u32);
     /// A player is in another dimension (0.1.19).
     on-dimension-changed: func(hook: u32);
@@ -1266,7 +1312,7 @@ world weld-mod {
     use hooks.{use-context, drops-context, placed-context, neighbor-context, tick-context, block-context, used, drops};
     use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event, menu-context, key-context, message-context};
     use hooks.{damage-event, hurt-event, server-event, use-event, use-verdict, chat-event, player-event};
-    use hooks.{command-event, suggest-context, effect-context, mob-context, mob-use-context};
+    use hooks.{command-event, suggest-context, effect-context, worn-context, mob-context, mob-use-context};
     use registrar.{other-block};
 
     /// Runs once, in the registration window.
@@ -1303,6 +1349,9 @@ world weld-mod {
     export call-key: func(hook: u32, ctx: borrow<key-context>);
     /// An effect's hooks (0.1.19), by number.
     export call-effect: func(hook: u32, ctx: borrow<effect-context>);
+    /// The hooks of what's worn in extra slots (0.1.19), by number, and whether something may be put on.
+    export call-worn: func(hook: u32, ctx: borrow<worn-context>);
+    export call-can-wear: func(hook: u32, ctx: borrow<worn-context>) -> bool;
     /// A mob's hooks (0.1.19), by number: whether the click did something.
     export call-mob-tick: func(hook: u32, ctx: borrow<mob-context>);
     export call-mob-use: func(hook: u32, ctx: borrow<mob-use-context>) -> bool;

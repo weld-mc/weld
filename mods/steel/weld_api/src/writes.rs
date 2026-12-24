@@ -25,10 +25,12 @@ use steel_registry::item_stack::ItemStack;
 use steel_registry::items::ItemRef;
 use steel_registry::sound_event::SoundEventRef;
 use steel_protocol::packets::game::SoundSource;
-use steel_utils::types::{InteractionHand, UpdateFlags};
+use steel_utils::types::UpdateFlags;
 use steel_utils::{BlockPos, BlockStateId};
 
 use crate::world::World;
+
+use super::values::Place;
 
 /// The most changes one call may queue; more is a failure (a hook queueing endlessly).
 pub const MAX_WRITES: usize = 4096;
@@ -116,17 +118,17 @@ pub(crate) fn pending_data(slot: &super::saved::Slot, key: &str) -> Option<Optio
     })
 }
 
-/// The open call's latest change to a value of the item in a hand (`values`), as `pending_data`.
-pub(crate) fn pending_value(id: &uuid::Uuid, hand: InteractionHand, key: &str) -> Option<Option<Vec<u8>>> {
-    QUEUE.with_borrow(|q| q.as_ref()?.iter().rev().find_map(|w| w.value(id, hand).filter(|(k, _)| *k == key).map(|(_, v)| v.clone())))
+/// The open call's latest change to a value of the item in a hand or an extra slot (`values`), as `pending_data`.
+pub(crate) fn pending_value(id: &uuid::Uuid, place: Place, key: &str) -> Option<Option<Vec<u8>>> {
+    QUEUE.with_borrow(|q| q.as_ref()?.iter().rev().find_map(|w| w.value(id, place).filter(|(k, _)| *k == key).map(|(_, v)| v.clone())))
 }
 
 impl Write {
-    /// A change to a value of the item in this hand.
-    fn value(&self, whose: &uuid::Uuid, which: InteractionHand) -> Option<(&'static str, &Option<Vec<u8>>)> {
+    /// A change to a value of the item in this place.
+    fn value(&self, whose: &uuid::Uuid, which: Place) -> Option<(&'static str, &Option<Vec<u8>>)> {
         match &self.change {
             Change::Entity { id, what } if id == whose => match what.as_ref() {
-                super::entities::Do::Value { hand, key, value, .. } if *hand == which => Some((key, value)),
+                super::entities::Do::Value { place, key, value, .. } if *place == which => Some((key, value)),
                 _ => None,
             },
             _ => None,
@@ -171,8 +173,8 @@ pub(crate) fn remaining_limit() -> i32 {
 impl Writes {
     /// Makes a copy of the item in a hand look as these changes will make it.
     pub(crate) fn show(&self, held: &mut super::hooks::Held) {
-        let Some((id, hand)) = held.at.as_ref().map(super::values::At::whose) else { return };
-        for (key, value) in self.0.iter().filter_map(|w| w.value(&id, hand)) {
+        let Some((id, place)) = held.at.as_ref().map(super::values::At::whose) else { return };
+        for (key, value) in self.0.iter().filter_map(|w| w.value(&id, place)) {
             // Too big for the item: `values::apply` says so.
             let _ = super::values::put(&mut held.stack, key, value.as_deref());
         }

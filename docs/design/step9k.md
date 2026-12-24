@@ -179,6 +179,12 @@ reg.item("ruby_ring").copy_of("minecraft:gold_nugget").stack_size(1)
   with a line in chat. Not in the load: that fills the inventory afterwards.
 - *(Built, Claude's)* Where neither version's hash fits SteelMC's file (someone changed it by hand), the newest counts. The owner's setting is one per slot:
   `extra_slots.<name>` in Weld's own settings.
+- *(Built, Claude's)* **Effects**: a stronger one is given over a weaker one whatever its time, as the game keeps the weaker below. The rest is as above.
+- *(Built, Claude's)* **Names and numbers**: a bare name in `worn("socket")` and the like also finds a mod's own slot; numbers count from 0. `ctx.wear_out(n)` wears
+  the worn item. A mod that's off, or whose `can_wear` failed, says no. A mod's `take_off` takes off what's bound too. In creative a right-click takes the item from the hand as well.
+- *(Built, Claude's)* **`can_wear` on the screen** is asked at the player's next tick, before the item is worn, as no mod's code may run while the slots are locked; a no gives it
+  back into the inventory. The bundle's part is `worn` (slots; items with what they do), and the screen's slots are those in order, rather than a flag on each slot of a menu.
+- *(Built, Claude's)* **Tooltip**: "When worn (Ring):", or "Can be worn (Ring)" for one that does nothing by itself; no "a" or "an" to get wrong for a mod's names.
 
 ### 6. For packages
 
@@ -249,6 +255,8 @@ the emptied compounds and component with them, so items stack again. For entitie
 5. What a player wears drops at death with the rest, unless the mod says otherwise? *Yes.*
 
 ### Review rounds
+
+*Built 2026-12-24, all five steps; not yet seen by Sjims.* Measured: 87 ns with nothing worn, 84 ns with two rings (the slots Example Gems has), 4.1 µs worked out anew.
 
 **Round 1** (two fresh reviewers: facts, and the API): 30 findings, all but a few folded in. The largest: worn things stopped working after a respawn; endless effects swallowed potions; a file
 unreadable for a moment would have deleted what's worn; two values set in one hook lost one; `mob_data`'s old values were forgotten; removal was much smaller on paper than in the code.

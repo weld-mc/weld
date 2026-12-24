@@ -192,7 +192,7 @@ impl Light {
 /// creative tabs (8b), 5 for mod screens (8c), 6 for HUD elements and keys (8d), 7 for client code (8f), 8 for
 /// blocks with `on_used`, which the client lets take the click, 9 for blocks pistons can't move (9f-1), 10 for slot groups
 /// and blocks whose item holds what's in them (9f-4), 11 for blocks that show items (9f-6), 12 for sounds and blocks' own (9g-1), 13 for particles (9g-2),
-/// 14 for attributes (9g-3), 15 for effects and potions (9g-4). `uses`: each format, and whether something needs it.
+/// 14 for attributes (9g-3), 15 for effects and potions (9g-4), 16 for discs, trims and patterns (9g-6), 17 for mobs (9i), 18 for extra slots (9k). `uses`: each format, and whether something needs it.
 #[must_use]
 pub fn bundle_format(uses: &[(u32, bool)]) -> u32 {
     const FLOOR: u32 = 2; // 26.3's: the format Weld Client 0.1.x's line started at

@@ -20,6 +20,17 @@ Design: `docs/design/step9k.md`.
 - What's worn drops at death as armour does, unless `keepInventory` is on or the item is worn with `.keeps_on_death()`.
 - **The server's owner** decides how many there are: `[extra_slots]` in `config/weld/weld_api.toml`, 0 for none. What was in a slot that's gone goes back to
   its player, with a line in chat. `/weld worn` shows what you wear, `/weld worn of <player>` what others do, `.. clear` empties it (operators).
+- **What worn things do**: `.extra_slot("ring", |w| w.modifier("minecraft:max_health", Change::Add, 4.0).effect("minecraft:night_vision", 1))`, for as long as
+  it's on; two rings count twice, an effect once. `.on_tick(20, |ctx| ..)`, `.on_put_on(..)`, `.on_taken_off(..)`, `.only_one()`, `.can_wear(|ctx| ..)`.
+  `ctx.player()`, `ctx.item()` with its values, `ctx.wear_out(1)`. `reg.on_worn_changed(..)` hears of everyone's.
+- **Asking and changing**: `ev.player().wears("example_gems:ruby_ring")`, `.worn("ring")`, `.worn_all()`; `.wear_new("ring", item)`, `.wear_held(hand, "ring")`,
+  `.take_off("ring", 0)`, `.remove_worn("ring", 0)`.
+- **Getting them on**: a right-click with the item, or the extra slots' screen: a small button by your picture in the inventory, or a key of your choice
+  (Options, Controls, Inventory: "Extra slots"). What an item does when worn is in its tooltip.
+- `ctx.open_menu(menu, "Title")` in a key's hook opens one of the mod's screens.
+- **Fixed**: returning from the End filled up health that came from a mod's lasting change for free.
+- **Weld Client** 0.1.15 (bundle format 18) is needed on servers with extra slots.
+- Example Gems: a **ruby ring** (two hearts each, on two fingers), the Ruby Charm in a charm slot too, and the ruby pickaxe tells how many blocks it mined.
 - **A player's Weld file that can't be read refuses the join**, as SteelMC's own does. Until now it counted as empty and was then lost.
 - WebAssembly mods: the same calls (`weld:api@0.1.19`).
 

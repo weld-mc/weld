@@ -1,7 +1,7 @@
 # For Sjims: what to test after the holiday
 
 In order; each is a few minutes on the test server. Weld is on the branch `holiday`; nothing is merged or released.
-Weld Client: `weld-client/build/libs/weld-client-0.1.14.jar` (branch `holiday` there too).
+Weld Client: `weld-client/build/libs/weld-client-0.1.15.jar` (branch `holiday` there too).
 
 | # | Step | Try | Should happen |
 |---|---|---|---|
@@ -67,6 +67,14 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.14.jar` (branch `holiday` t
 | 60 | 9j-6 | Stand in it (4 seconds; at once in Creative) | You're in Ruby Depths, in a portal of ruby blocks, with "It is always night in the Ruby Depths." in the chat |
 | 61 | 9j-6 | Step out, and in again | You're back at the portal you built, not at a new one |
 | 62 | 9j-6 | Light an obsidian frame with flint and steel | The Nether's portal, as ever |
+| 63 | 9k-1 | Mine a few blocks with a Ruby Pickaxe, right-click the air with it, drop it and pick it up, do it again | "This pickaxe has mined 5 blocks."; the count goes on, and another pickaxe has its own |
+| 64 | 9k-3 | Type `/weld worn` | Two ring slots and a charm slot, with what's in them |
+| 65 | 9k-4 | Craft a Ruby Ring (a ruby over three gold nuggets) and look at its tooltip; right-click with it in the hand; then with a second and a third | "When worn (Ring): +4 Max Health"; two hearts more each time; the third swaps with the first, which is back in the hand |
+| 66 | 9k-5 | Open the inventory in survival and click the small ring button at your picture, also with an item on the cursor | A screen "Extra slots" with pictures in the empty slots; what was on the cursor is in the inventory |
+| 67 | 9k-5 | Click and shift-click rings in and out, put a stack of something else in, and a Ruby Charm in the charm slot | Only rings and charms go in, one each, without items flickering back; hearts come and go at once |
+| 68 | 9k-5 | Options, Controls, Inventory: give "Extra slots" a key and press it in the game; restart Minecraft | The same screen opens; the key is still set after the restart |
+| 69 | 9k-4 | With full hearts and two rings on: leave and join; go to the End and back; die, with and without `keepInventory` | Hearts are as they were (no less, and not filled up); at death the rings drop with the rest, or stay on with `keepInventory` |
+| 70 | 9k-4 | `/give` yourself a ring with Curse of Binding, put it on, try to take it off | It stays, except in Creative |
 
 ## Decided by Claude meanwhile (easy to change)
 

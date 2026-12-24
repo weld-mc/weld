@@ -881,6 +881,7 @@ pub fn player_respawned<S, W, T, D, P, K: std::fmt::Debug, R>(
 pub(crate) fn player_tick(player: &Player) {
     super::player_breaks::run(player);
     super::worn::tick(player);
+    super::worn_code::tick(player);
     super::advancements::tick(player);
     let Some(events) = events().filter(|e| !e.player_tick.is_empty()) else { return };
     if player.is_dead_or_dying() {

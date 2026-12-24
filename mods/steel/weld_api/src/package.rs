@@ -36,6 +36,7 @@ wasmtime::component::bindgen!({
         "weld:api/hooks.message-context": MessageCall,
         "weld:api/hooks.menu-context": MenuCall,
         "weld:api/hooks.effect-context": EffectCall,
+        "weld:api/hooks.worn-context": WornCall,
         "weld:api/hooks.mob-context": MobCall,
         "weld:api/hooks.mob-use-context": MobUseCall,
         "weld:api/hooks.held-item": Held,
@@ -443,6 +444,8 @@ enum Op {
     Generate(String, Option<super::features::Step>, String),
     /// An enchantment the package has code for (0.1.19).
     EnchantmentCode(String),
+    /// An extra slot: its name, how many, what it's called, its picture (0.1.19).
+    ExtraSlot(String, u32, Option<String>, Option<String>),
     /// An effect with its hooks, and a potion (0.1.19).
     Effect(String, super::effects::EffectSpec, super::effects::WasmHooks),
     Potion(String, super::effects::PotionSpec),
@@ -566,6 +569,7 @@ enum EventKind {
     EntityUse,
     Chat,
     PlayerTick,
+    WornChanged,
     PlayerRespawned,
     DimensionChanged,
     Advancement,
@@ -642,6 +646,7 @@ pub struct ItemSpec {
     display: Option<String>,
     model: Option<String>,
     settings: super::settings::ItemSettings,
+    worn: Vec<(String, super::worn_code::WornSpec, super::worn_code::WasmHooks)>,
 }
 
 /// A package's store data.
@@ -929,6 +934,14 @@ impl weld::api::registrar::HostItemBuilder for State {
     fn food(&mut self, r: Resource<ItemSpec>, nutrition: u32, saturation: f32) {
         if let Some(s) = self.item_spec(&r) {
             s.settings.food = Some((i32::try_from(nutrition).unwrap_or(i32::MAX), saturation));
+        }
+    }
+    fn extra_slot(&mut self, r: Resource<ItemSpec>, slot: String, p: weld::api::registrar::WornParts) {
+        let modifiers = p.modifiers.into_iter().map(|(attribute, how, amount)| (attribute, hook_wire::change_how(how), amount)).collect();
+        let spec = super::worn_code::WornSpec { keeps: p.keeps_on_death, only_one: p.only_one, modifiers, effects: p.effects };
+        let hooks = super::worn_code::WasmHooks { every: p.on_tick, put_on: p.on_put_on, taken_off: p.on_taken_off, can_wear: p.can_wear };
+        if let Some(s) = self.item_spec(&r) {
+            s.worn.push((slot, spec, hooks));
         }
     }
     fn fire_resistant(&mut self, r: Resource<ItemSpec>) {
@@ -1535,6 +1548,9 @@ impl weld::api::registrar::Host for State {
     fn enchantment_code(&mut self, name: String) {
         self.ops.push(Op::EnchantmentCode(name));
     }
+    fn extra_slot(&mut self, name: String, p: weld::api::registrar::ExtraSlotParts) {
+        self.ops.push(Op::ExtraSlot(name, p.count, p.name, p.icon));
+    }
     fn effect(&mut self, name: String, e: weld::api::registrar::EffectParts) -> String {
         use super::effects::EffectKind;
         use weld::api::registrar::EffectKind as W;
@@ -1714,6 +1730,9 @@ impl weld::api::registrar::Host for State {
     }
     fn on_player_tick(&mut self, hook: u32) {
         self.ops.push(Op::Event(EventKind::PlayerTick, hook));
+    }
+    fn on_worn_changed(&mut self, hook: u32) {
+        self.ops.push(Op::Event(EventKind::WornChanged, hook));
     }
     fn on_player_respawned(&mut self, hook: u32) {
         self.ops.push(Op::Event(EventKind::PlayerRespawned, hook));
@@ -2237,6 +2256,9 @@ pub struct EventCall {
     client: ClientLink,
     /// Blocks to break as the player (`break-block-as-player`), queued when the call returns.
     breaks: Vec<super::hooks::Pos>,
+    /// A screen to open (`key-context.open-menu`).
+    menu: Option<(u32, String)>,
+    has_client: bool,
     /// Whether a mod queued the break this event is about.
     by_mod: bool,
     /// For a respawn: after dying.
@@ -2258,6 +2280,8 @@ impl EventCall {
             hud: Vec::new(),
             client: ClientLink::of(player, owner),
             breaks: Vec::new(),
+            menu: None,
+            has_client: super::menus::has_client(player),
             by_mod: super::player_breaks::by_mod(),
             after_death: false,
         }
@@ -2452,6 +2476,12 @@ impl weld::api::hooks::Host for State {
         let held = super::events_ii::EntityView::shared(super::entities::find(&id)?).held(hook_wire::from_hand(hand))?;
         Some(self.lend(held))
     }
+    fn entity_worn(&mut self, id: String, slot: Option<String>) -> Vec<(String, u32, Resource<Held>)> {
+        let Some(entity) = super::entities::find(&id) else { return Vec::new() };
+        let Some(player) = entity.as_player() else { return Vec::new() };
+        let worn = super::worn_code::worn_by(player, slot.as_deref());
+        worn.into_iter().map(|(place, item)| { let (slot, n) = super::worn_code::slot_at(place); (slot.to_owned(), n, self.lend(item)) }).collect()
+    }
     fn entity_attribute(&mut self, id: String, attribute: String) -> Option<f64> {
         super::events_ii::EntityView::shared(super::entities::find(&id)?).attribute(attribute)
     }
@@ -2507,6 +2537,9 @@ impl weld::api::hooks::Host for State {
             W::SendToGround((dimension, x, z)) => Ask::Send { dimension, to: To::Ground(x, z) },
             W::Give(item) => Ask::Give(super::values::wasm_item(self.owner, item.name, item.count, item.values)),
             W::WearOut((hand, n)) => Ask::WearOut { hand: hook_wire::from_hand(hand), n },
+            W::WearHeld((hand, slot)) => Ask::WearHeld { hand: hook_wire::from_hand(hand), slot },
+            W::WearNew((slot, item)) => Ask::WearNew { slot, item: super::values::wasm_item(self.owner, item.name, item.count, item.values) },
+            W::TakeOff((slot, n, destroy)) => Ask::TakeOff { slot, n, destroy },
             W::Hurt((kind, amount, by)) => Ask::Hurt { kind, amount, by },
             W::Change((attribute, name, how, amount, lasting)) => {
                 Ask::Attribute { attribute, name, to: Some((hook_wire::change_how(how), amount)), lasting }
@@ -3500,6 +3533,9 @@ fn deliver(player: &crate::player::Player, owner: &'static str, call: EventCall,
     for pos in call.breaks {
         asked.break_block(player, pos.into());
     }
+    if let Some((menu, title)) = call.menu {
+        asked.open_menu(player, super::menus::of_mod(owner, menu), &title);
+    }
 }
 
 impl State {
@@ -3529,6 +3565,15 @@ impl State {
 pub struct KeyCall(EventCall);
 
 event_host!(HostKeyContext, KeyCall {
+    fn open_menu(&mut self, r: Resource<KeyCall>, menu: u32, title: String) -> bool {
+        let owner = self.owner;
+        let Ok(c) = self.table.get_mut(&r) else { return false };
+        if !c.0.has_client || super::menus::of_mod(owner, menu).def().is_none() {
+            return false;
+        }
+        c.0.menu = Some((menu, title));
+        true
+    }
     event_tell!(KeyCall);
     event_world!(KeyCall);
     event_hud!(KeyCall);
@@ -3690,6 +3735,69 @@ pub(crate) fn call_effect(live: Option<&mut Live>, n: u32, ctx: &super::effects:
     let call = EffectCall { entity: entity_info(ctx.entity()), world: Arc::clone(world), owner, effect: effect.to_string(), level: ctx.level(), ticks: ctx.ticks_left() };
     let ((), _call): ((), EffectCall) = call_hook(live, "call-effect", call, |c| (n, c))?;
     Ok(())
+}
+
+/// What a hook of something worn in a package is lent (0.1.19).
+pub struct WornCall {
+    player: weld::api::hooks::EntityInfo,
+    world: Arc<crate::world::World>,
+    owner: &'static str,
+    place: usize,
+    item: Held,
+    on: bool,
+}
+
+impl WornCall {
+    fn new(ctx: &super::worn_code::WornContext<'_>) -> Self {
+        let (world, owner, place) = ctx.parts();
+        Self { player: entity_info(ctx.player()), world: Arc::clone(world), owner, place, item: ctx.item().clone(), on: ctx.is_on() }
+    }
+}
+
+impl weld::api::hooks::HostWornContext for State {
+    fn player(&mut self, r: Resource<WornCall>) -> weld::api::hooks::EntityInfo {
+        self.lent(&r).map(|c| c.player.clone()).unwrap_or_else(no_entity)
+    }
+    fn slot(&mut self, r: Resource<WornCall>) -> String {
+        self.lent(&r).map(|c| super::worn_code::slot_at(c.place).0.to_owned()).unwrap_or_default()
+    }
+    fn number(&mut self, r: Resource<WornCall>) -> u32 {
+        self.lent(&r).map_or(0, |c| super::worn_code::slot_at(c.place).1)
+    }
+    fn item(&mut self, r: Resource<WornCall>) -> Resource<Held> {
+        let item = self.lent(&r).map(|c| c.item.clone());
+        self.lend(item.unwrap_or_else(|| Held::new(steel_registry::item_stack::ItemStack::empty())))
+    }
+    fn is_on(&mut self, r: Resource<WornCall>) -> bool {
+        self.lent(&r).is_some_and(|c| c.on)
+    }
+    fn wear_out(&mut self, r: Resource<WornCall>, n: i32) {
+        let Some((id, place)) = self.lent(&r).filter(|c| c.on).map(|c| (c.player.uuid.clone(), c.place)) else { return };
+        if let Some(entity) = super::entities::find(&id)
+            && let Some(player) = entity.as_player()
+        {
+            super::worn_code::ask_wear_out(player, place, n);
+        }
+    }
+    fn world(&mut self, r: Resource<WornCall>) -> Resource<WorldCall> {
+        let world = self.lent(&r).map(|c| WorldCall::event(&c.world, c.owner));
+        self.lend(WorldCall(world.and_then(|w| w.0)))
+    }
+    fn drop(&mut self, _r: Resource<WornCall>) -> wasmtime::Result<()> {
+        Ok(())
+    }
+}
+
+/// A WebAssembly mod's hook number `n` of something worn, or its `on_worn_changed`.
+pub(crate) fn call_worn(live: Option<&mut Live>, n: u32, ctx: &super::worn_code::WornContext<'_>) -> Result<(), String> {
+    let ((), _call): ((), WornCall) = call_hook(live, "call-worn", WornCall::new(ctx), |c| (n, c))?;
+    Ok(())
+}
+
+/// A WebAssembly mod's `can_wear` number `n`.
+pub(crate) fn call_can_wear(live: Option<&mut Live>, n: u32, ctx: &super::worn_code::WornContext<'_>) -> Result<bool, String> {
+    let ((may,), _call): ((bool,), WornCall) = call_hook(live, "call-can-wear", WornCall::new(ctx), |c| (n, c))?;
+    Ok(may)
 }
 
 /// What a mob's `on_tick` in a package is lent (0.1.19).
@@ -4375,7 +4483,11 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 if let Some(m) = &spec.model {
                     b = b.model(m);
                 }
-                items.push(b.settings(spec.settings).register());
+                b = b.settings(spec.settings);
+                for (slot, worn, hooks) in spec.worn {
+                    b = b.extra_slot(&slot, |_| super::worn_code::WornBuilder::package(worn, hooks));
+                }
+                items.push(b.register());
             }
             Op::BlockItem(h) => {
                 let b = block(reg, &blocks, h);
@@ -4434,6 +4546,7 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                     EventKind::EntityUse => e.entity_use.push((owner, Hook::Wasm(n))),
                     EventKind::Chat => e.chat.push((owner, Hook::Wasm(n))),
                     EventKind::PlayerTick => e.player_tick.push((owner, Hook::Wasm(n))),
+                    EventKind::WornChanged => e.worn_changed.push((owner, Hook::Wasm(n))),
                     EventKind::PlayerRespawned => e.player_respawned.push((owner, Hook::Wasm(n))),
                     EventKind::DimensionChanged => e.dimension_changed.push((owner, Hook::Wasm(n))),
                     EventKind::Advancement => e.advancement.push((owner, Hook::Wasm(n))),
@@ -4469,6 +4582,16 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             Op::DontGenerateStructure(structure) => reg.dont_generate_structure(&structure),
             Op::Generate(feature, step, biomes) => reg.ask_generate(&feature, step, &biomes),
             Op::EnchantmentCode(name) => reg.needs_enchantment(&name),
+            Op::ExtraSlot(name, count, display, icon) => {
+                let mut b = reg.extra_slot(&name).count(count);
+                if let Some(d) = &display {
+                    b = b.name(d);
+                }
+                if let Some(i) = &icon {
+                    b = b.icon(i);
+                }
+                b.register();
+            }
             Op::Effect(name, spec, hooks) => {
                 let _ = reg.effect(&name).package(spec, hooks).register();
             }
@@ -4672,7 +4795,7 @@ fn a_step(s: weld::api::registrar::Step) -> super::features::Step {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use steel_registry::Registry;
 
     use super::*;
@@ -4828,7 +4951,14 @@ mod tests {
     /// The tests that load packages run one at a time: a mod's running instance is kept per mod id for the
     /// process, and the old `hello_wasm` builds (0.1.0, 0.1.2) share the id, so a hook called while another test
     /// loads one would land in the wrong instance (and switch the mod off for every later test).
-    fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    /// hello_wasm, loaded as at a start; false where the test packages aren't built.
+    pub(crate) fn load_test_package(reg: &mut Registrar<'_>) -> bool {
+        let Some(bytes) = test_package("hello_wasm.weld") else { return false };
+        load_packages(reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        true
+    }
+
+    pub(crate) fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -4851,7 +4981,7 @@ mod tests {
         load_packages(&mut reg, vec![package], &[]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         let keys: Vec<_> = reg.out.client.iter().map(|c| c.id.to_string()).collect();
-        assert_eq!(keys, ["hello_wasm:glow_bug_spawn_egg", "hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal", "hello_wasm:tin_isles_portal"]);
+        assert_eq!(keys, ["hello_wasm:glow_bug_spawn_egg", "hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal", "hello_wasm:tin_isles_portal", "hello_wasm:band"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         // its sound and particle, and the block that uses the sound (0.1.19)
         let ring = crate::mods::weld_api::sounds::ModSound { id: steel_utils::Identifier::new_static("hello_wasm", "ring"), subtitle: Some("Glow rings".to_owned()), range: Some(12.0) };
@@ -5457,7 +5587,7 @@ mod tests {
 
         // A button that takes from the hand.
         let def = reg.out.menus.iter().find(|m| m.layout.id.path == "crate").map(Arc::clone).expect("the crate's screen");
-        let mut menu = menus::build(def, &two.inventory, 1, None, None, two.gameprofile.id());
+        let mut menu = menus::build(def, &two.inventory, 1, None, None, None, two.gameprofile.id());
         two.inventory.lock().set_selected_item(ItemStack::with_count(&vanilla_items::COAL, 40));
         assert!(menu.click_menu_button(0, &two));
         menu.on_tick(&two);
@@ -5489,7 +5619,7 @@ mod tests {
         assert_eq!(def.menu_type.slot_count, 2 + 36);
         let fixture = crate::test_support::fresh_test_world("wasm_menu");
         let player = crate::test_support::TestPlayerBuilder::new(Arc::clone(&fixture.world), "Polisher", 1).build();
-        let mut menu = menus::build(def, &player.inventory, 1, None, None, player.gameprofile.id());
+        let mut menu = menus::build(def, &player.inventory, 1, None, None, None, player.gameprofile.id());
         menus::test_put(&menu, 0, ItemStack::with_count(&DIAMOND, 3));
         assert!(menu.click_menu_button(0, &player));
         menu.on_tick(&player);

@@ -3,8 +3,8 @@
 //!
 //! - Kept in the item's `minecraft:custom_data`, under [`ROOT`] and the full key, as JSON text: the item carries them wherever the
 //!   game takes it, and stacks with others don't stack. A creature's are in its own custom data, under [`ENTITY`].
-//! - **A hand's** are changes to the entity that holds it, queued as all others (`entities::Do::Value`): made when the hook
-//!   returns, if that hand still has the same item. A `get` in the same call sees them.
+//! - **A hand's**, and those of what's worn in an extra slot, are changes to the entity that has it, queued as all others (`entities::Do::Value`): made when the hook
+//!   returns, if the same item is still there. A `get` in the same call sees them.
 //! - **A slot's** of a block or a screen are changed at once, through the slot's own calls (`Kept::set_value`).
 //! - [`Item`]: one to give, drop or put in a slot, with its values.
 
@@ -36,26 +36,34 @@ pub(crate) const ENTITY: &str = "weld_entity";
 const MAX_VALUE: usize = 2 * 1024;
 const MAX_ALL: usize = 8 * 1024;
 
-/// Whose hand an item was seen in.
+/// Where on an entity an item is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    Hand(InteractionHand),
+    /// A player's extra slot (`worn`).
+    Worn(usize),
+}
+
+/// Where an item was seen.
 #[derive(Clone)]
 pub(crate) struct At {
     id: Uuid,
-    hand: InteractionHand,
+    place: Place,
     world: Arc<World>,
 }
 
 impl At {
-    pub(crate) fn new(entity: &dyn Entity, hand: InteractionHand) -> Option<Self> {
-        Some(Self { id: entity.uuid(), hand, world: entity.level()? })
+    pub(crate) fn new(entity: &dyn Entity, place: Place) -> Option<Self> {
+        Some(Self { id: entity.uuid(), place, world: entity.level()? })
     }
-    pub(crate) const fn whose(&self) -> (Uuid, InteractionHand) {
-        (self.id, self.hand)
+    pub(crate) const fn whose(&self) -> (Uuid, Place) {
+        (self.id, self.place)
     }
 }
 
 impl fmt::Debug for At {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?} of {}", self.hand, self.id)
+        write!(f, "{:?} of {}", self.place, self.id)
     }
 }
 
@@ -127,7 +135,7 @@ fn set_custom(stack: &mut ItemStack, custom: NbtCompound) {
 }
 
 /// Whether it's the same item as before, whatever its values, its wear and how many there are (bug K9).
-fn same(a: &ItemStack, b: &ItemStack) -> bool {
+pub(crate) fn same(a: &ItemStack, b: &ItemStack) -> bool {
     let bare = |s: &ItemStack| {
         let mut s = s.clone();
         s.clear(DAMAGE);
@@ -144,7 +152,7 @@ fn same(a: &ItemStack, b: &ItemStack) -> bool {
 
 /// The value of what a hook sees: the call's own change, else the item's.
 fn read(held: &Held, key: &str) -> Option<Vec<u8>> {
-    held.at.as_ref().and_then(|at| writes::pending_value(&at.id, at.hand, key)).unwrap_or_else(|| of(&held.stack, key))
+    held.at.as_ref().and_then(|at| writes::pending_value(&at.id, at.place, key)).unwrap_or_else(|| of(&held.stack, key))
 }
 
 fn write(held: &Held, key: &'static str, value: Option<Vec<u8>>) {
@@ -165,11 +173,11 @@ fn write(held: &Held, key: &'static str, value: Option<Vec<u8>>) {
         warn_once(&format!("{key}@too big"), || format!("item data `{key}` isn't set: {why}"));
         return;
     }
-    let what = Do::Value { hand: at.hand, seen: held.stack.clone(), key, value };
+    let what = Do::Value { place: at.place, seen: held.stack.clone(), key, value };
     writes::queue(&at.world, Change::Entity { id: at.id, what: Box::new(what) });
 }
 
-/// Does a queued one, to the item in the hand now.
+/// Does a queued one, to the item that's there now.
 pub(crate) fn apply(stack: &mut ItemStack, seen: &ItemStack, key: &str, value: Option<&[u8]>) {
     if !stack.is_empty()
         && same(stack, seen)

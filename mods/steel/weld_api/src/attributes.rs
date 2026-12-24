@@ -343,9 +343,22 @@ pub(crate) fn effect_change_id(effect: &Identifier, n: usize) -> Identifier {
     Identifier::new(MARK, format!("{}/{OF_EFFECT}/{}{more}", effect.namespace, effect.path))
 }
 
+/// The second part of those of what's worn in extra slots (`worn_code`): never saved.
+const OF_WORN: &str = "worn";
+
+/// The name of change number `n` of something worn in a slot.
+pub(crate) fn worn_change_id(owner: &str, item: &Identifier, (slot, number): (&str, u32), n: usize) -> Identifier {
+    Identifier::new(MARK, format!("{owner}/{OF_WORN}/{}/{}/{}/{number}.{n}", item.namespace, item.path, slot.replace(':', "/")))
+}
+
+/// Whether a change is an effect's, or a worn thing's: `kind`.
+fn is_of(id: &Identifier, kind: &str) -> bool {
+    id.namespace == MARK && id.path.split('/').nth(1) == Some(kind) && id.path.split('/').count() > 2
+}
+
 /// Whether a change is an effect's.
 fn of_effect(id: &Identifier) -> bool {
-    id.namespace == MARK && id.path.split('/').nth(1) == Some(OF_EFFECT) && id.path.split('/').count() > 2
+    is_of(id, OF_EFFECT)
 }
 
 /// Takes the mods' effects' changes off (a load gives those it has again).
@@ -353,9 +366,9 @@ pub(crate) fn take_off_effects(map: &mut AttributeMap) {
     take_off(map, of_effect);
 }
 
-/// The full name of a mod's change. Names under `effect/` are the effects'.
+/// The full name of a mod's change. Names under `effect/` are the effects', under `worn/` the worn things'.
 pub(crate) fn change_id(owner: &str, name: &str) -> Option<Identifier> {
-    let ok = !name.is_empty() && !name.starts_with("effect/") && name.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/'));
+    let ok = !name.is_empty() && !name.starts_with("effect/") && !name.starts_with("worn/") && name.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/'));
     ok.then(|| Identifier::new(MARK, format!("{owner}/{name}")))
 }
 
@@ -437,7 +450,7 @@ fn keep(player: &Player, attribute: AttributeRef, id: &Identifier, to: Option<(C
 fn restore(player: &Player) {
     let list = kept(player);
     let mut map = player.attributes().lock();
-    take_off(&mut map, |id| made_by(id).is_some() && !of_effect(id));
+    take_off(&mut map, |id| made_by(id).is_some() && !of_effect(id) && !is_of(id, OF_WORN));
     for k in list {
         let Ok(id) = k.id.parse::<Identifier>() else { continue };
         let attribute = k.attribute.parse::<Identifier>().ok().and_then(|a| REGISTRY.attributes.by_key(&a));
@@ -452,12 +465,26 @@ fn restore(player: &Player) {
 /// come back first, or extra hearts would be cut off at each login (bug G17).
 pub fn effects_restored(player: &Player, _result: &mut ()) {
     restore(player);
+    super::worn_code::put_on_quietly(player);
 }
 
-/// Hook (`tail` on `Player::restore_respawn_state_from`): the changes last through death; the health is full again.
+/// Hook (`before` `restore_all_respawn_state_from` in `Player::restore_respawn_state_from`): back from the End, their changes come before the health
+/// they had, or what's over the plain maximum would be cut off or given for nothing (bug K4).
+pub fn end_returning<R>(player: &Player) -> Option<R> {
+    restore(player);
+    super::worn_code::put_on_quietly(player);
+    None
+}
+
+/// Hook (`tail` on `Player::restore_respawn_state_from`): the changes last through death; the health is full again. (Back from the End,
+/// `end_returning` has done it.)
 pub fn respawn_restored(player: &Player, _result: &mut ()) {
+    if super::worn_code::is_settled(player) {
+        return;
+    }
     let full = player.get_health() >= player.get_max_health();
     restore(player);
+    super::worn_code::put_on_quietly(player);
     if full {
         player.set_health(player.get_max_health());
     }
@@ -466,7 +493,7 @@ pub fn respawn_restored(player: &Player, _result: &mut ()) {
 /// Makes or ends a change on an entity (`entities::apply`).
 pub(crate) fn change(entity: &dyn crate::entity::LivingEntity, owner: &str, attribute: AttributeRef, name: &str, to: Option<(Change, f64)>, lasting: bool) {
     let Some(id) = change_id(owner, name) else {
-        log::error!("[Weld API] mod `{owner}`: the change \"{name}\" has a wrong name (use a-z, 0-9, _ - . /, and not `effect/` first), so nothing is changed");
+        log::error!("[Weld API] mod `{owner}`: the change \"{name}\" has a wrong name (use a-z, 0-9, _ - . /, and not `effect/` or `worn/` first), so nothing is changed");
         return;
     };
     {

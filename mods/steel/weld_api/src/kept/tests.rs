@@ -244,7 +244,7 @@ impl Scene {
         let store = self.store();
         let menu = super::KeptBlock::of(block("box")).and_then(|b| b.menu).expect("a box keeps a screen");
         let def = Arc::clone(&crate::mods::weld_api::registered().expect("registered").menus[menu]);
-        build(def, &player.inventory, 1, Some((self.pos, block("box"))), Some(store), player.gameprofile.id())
+        build(def, &player.inventory, 1, Some((self.pos, block("box"))), Some(store), None, player.gameprofile.id())
     }
     fn put(&self, slot: usize, stack: ItemStack) {
         self.store().items.lock().set_item(slot, stack);
@@ -775,7 +775,7 @@ fn a_tick_and_a_screen_dont_lose_each_others_changes() {
     let (pos, store) = put_block(&s, "counter");
     let menu = super::KeptBlock::of(block("counter")).and_then(|b| b.menu).expect("it keeps a screen");
     let def = Arc::clone(&crate::mods::weld_api::registered().expect("registered").menus[menu]);
-    let mut menu = build(def, &s.player.inventory, 1, Some((pos, block("counter"))), Some(Arc::clone(&store)), s.player.gameprofile.id());
+    let mut menu = build(def, &s.player.inventory, 1, Some((pos, block("counter"))), Some(Arc::clone(&store)), None, s.player.gameprofile.id());
     let (world, player) = (Arc::clone(&s.world.world), Arc::clone(&s.player));
     let (done, finished) = mpsc::channel();
     let ticking = std::thread::spawn({
@@ -974,7 +974,7 @@ fn a_crate_never_holds_a_crate() {
 fn crate_menu(s: &Scene, pos: BlockPos, store: &Arc<KeptStore>) -> Menu {
     let menu = super::KeptBlock::of(block("crate")).and_then(|b| b.menu).expect("a crate keeps a screen");
     let def = Arc::clone(&crate::mods::weld_api::registered().expect("registered").menus[menu]);
-    build(def, &s.player.inventory, 1, Some((pos, block("crate"))), Some(Arc::clone(store)), s.player.gameprofile.id())
+    build(def, &s.player.inventory, 1, Some((pos, block("crate"))), Some(Arc::clone(store)), None, s.player.gameprofile.id())
 }
 
 #[test]

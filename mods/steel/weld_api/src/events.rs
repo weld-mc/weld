@@ -67,9 +67,18 @@ impl Who<'_> {
 pub(crate) struct Asked {
     gifts: RefCell<Vec<(String, i32)>>,
     breaks: RefCell<Vec<(BlockPos, BlockStateId)>>,
+    menu: RefCell<Option<(super::menus::ModMenu, String)>>,
 }
 
 impl Asked {
+    /// A screen, not from a block; whether it can open.
+    pub(crate) fn open_menu(&self, player: &Player, menu: super::menus::ModMenu, title: &str) -> bool {
+        let can = super::menus::can_open(menu, player, None);
+        if can {
+            *self.menu.borrow_mut() = Some((menu, title.to_owned()));
+        }
+        can
+    }
     pub(crate) fn give(&self, item: &str, count: i32) {
         self.gifts.borrow_mut().push((item.to_owned(), count));
     }
@@ -87,6 +96,9 @@ impl Asked {
         }
         for (pos, state) in self.breaks.take() {
             super::player_breaks::queue(player, pos, state);
+        }
+        if let Some((menu, title)) = self.menu.take() {
+            super::menus::open(menu, title.into(), player, None);
         }
     }
 }
@@ -467,6 +479,7 @@ pub(crate) struct Events {
     pub(crate) chat: Vec<(ModRef, Hook<super::events_ii::ChatHandler>)>,
     pub(crate) player_tick: Vec<(ModRef, Hook<super::events_ii::PlayerHandler>)>,
     pub(crate) player_respawned: Vec<(ModRef, Hook<super::events_ii::PlayerHandler>)>,
+    pub(crate) worn_changed: Vec<(ModRef, Hook<Arc<super::worn_code::WornHook>>)>,
     pub(crate) dimension_changed: Vec<(ModRef, Hook<super::dimensions::went::DimensionHandler>)>,
     pub(crate) advancement: Vec<(ModRef, Hook<super::advancements::AdvancementHandler>)>,
 }

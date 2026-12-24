@@ -109,7 +109,9 @@ pub mod swap;
 pub mod world;
 pub mod values;
 pub mod worn;
+pub mod worn_code;
 mod worn_command;
+pub mod worn_screen;
 pub mod writes;
 
 /// The load path's hooks (see `load`).
@@ -129,7 +131,7 @@ pub use changes::{changed_defaults, wrap_changed_behavior};
 pub(crate) use data::loot::{emitted, more_tables};
 pub use loot_event::loot_generated;
 pub use menus::{forget_player, mark_with_client, menu_removed};
-pub use attributes::{attributes_loaded, effects_restored, for_entity, respawn_restored};
+pub use attributes::{attributes_loaded, effects_restored, end_returning, for_entity, respawn_restored};
 pub use data::entries::packets;
 pub(crate) use advancements::{furnace_taken, item_consumed, result_taken};
 pub(crate) use advancements::{advancement_completed, advancements_flushed, advancements_loaded, advancements_saving};
@@ -150,6 +152,7 @@ pub use events::{block_break, block_broken, block_placed, player_joined_event, p
 pub use player_breaks::break_effect_viewer;
 pub use writes::{set_block_ended, set_block_if_unchanged_started, set_block_started};
 pub use worn::died;
+pub use worn_code::worn_by_use;
 pub use saved::{admission_released, chunk_loading, chunk_unloaded, command_data_saving, player_loading, player_saving};
 pub use events_ii::{
     block_use, chat, entity_damage, entity_damaged, entity_died, entity_dies, entity_use, item_use, player_respawned,
@@ -334,6 +337,8 @@ pub struct Registered {
     pub mobs: Vec<std::sync::Arc<mobs::MobDef>>,
     /// The extra slots (`worn`).
     pub slots: worn::Slots,
+    /// The screen that shows them, among the menus.
+    pub worn_menu: Option<usize>,
     /// The mods' buildings and other structures (`structures`).
     pub structures: structures::Structures,
     /// The features mods replaced, and what biomes got and lost (`Registrar::ore`, `::generate`).
@@ -425,6 +430,7 @@ impl Registered {
             (15, !self.effects.is_empty() || !self.potions.is_empty()),
             (16, items(|e| e.components.iter().any(|c| ["provides_trim_material", "jukebox_playable", "provides_banner_patterns"].contains(&&*c.path)))),
             (17, !self.mobs.is_empty()),
+            (18, !self.slots.defs.is_empty()),
         ])
     }
 
@@ -1668,7 +1674,7 @@ pub struct ItemBuilder<'r, 'a> {
     model: Option<String>,
     settings: settings::ItemSettings,
     /// The extra slots it's worn in.
-    worn: Vec<(String, worn::WornParts)>,
+    worn: Vec<(String, worn_code::WornBuilder)>,
 }
 
 impl ItemBuilder<'_, '_> {
@@ -1946,6 +1952,8 @@ fn register_all(registry: &mut Registry) {
     mobs::tests::register_test_mobs(&mut reg);
     #[cfg(test)]
     worn::tests::register_test_slots(&mut reg);
+    #[cfg(test)]
+    worn_code::tests::register_test_items(&mut reg);
     let woven: Vec<&str> = super::VERSIONS.iter().map(|(id, _)| *id).filter(|id| replaced.as_deref() != Some(*id)).collect();
     package::load_dir(&mut reg, std::path::Path::new(package::MODS_DIR), &woven, instead);
     collect_client_code(&mut reg, &woven);

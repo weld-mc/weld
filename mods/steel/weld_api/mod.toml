@@ -1145,6 +1145,26 @@ target = "LivingEntityBase"
 name = "weld_told"
 type = "crate::mods::weld_api::effects::Told"
 
+# What a player was given for what they wear in extra slots (src/worn_code.rs), and the weaker effect below one of those.
+[[field]]
+file = "steel-core/src/entity/living_base/mod.rs"
+target = "LivingEntityBase"
+name = "weld_worn"
+type = "crate::mods::weld_api::worn_code::Applied"
+[[widen]]
+file = "steel-core/src/entity/living_base/mod.rs"
+visibility = "crate"
+target = "MobEffectInstance::hidden_effect"
+# A right-click that did nothing puts such a thing on.
+[[inject]]
+file = "steel-core/src/player/game_mode/item_interaction.rs"
+target = "Player::handle_use_item"
+at = "after"
+call = "use_item"
+count = 1
+fn_args = true
+hook = "worn_by_use"
+
 # Start, every and end, for players and mobs alike.
 [[inject]]
 file = "steel-core/src/entity/living_entity.rs"
@@ -1233,6 +1253,13 @@ file = "steel-core/src/player/lifecycle/respawn_restore.rs"
 target = "Player::restore_respawn_state_from"
 at = "tail"
 hook = "respawn_restored"
+[[inject]]
+file = "steel-core/src/player/lifecycle/respawn_restore.rs"
+target = "Player::restore_respawn_state_from"
+at = "before"
+call = "restore_all_respawn_state_from"
+count = 1
+hook = "end_returning"
 
 [[widen]]
 file = "steel-core/src/entity/attribute.rs"

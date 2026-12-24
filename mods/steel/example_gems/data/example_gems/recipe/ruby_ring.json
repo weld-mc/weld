@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "equipment",
+  "pattern": [
+    " R ",
+    "o o",
+    " o "
+  ],
+  "key": {
+    "R": "#c:gems/ruby",
+    "o": "minecraft:gold_nugget"
+  },
+  "result": {
+    "id": "example_gems:ruby_ring"
+  }
+}

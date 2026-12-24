@@ -545,6 +545,40 @@ pub fn register(reg: &mut Registrar) {
         ev.world().drop_item(ev.pos(), Item::new("minecraft:stick").count(4).with(&charge, 7));
         UseVerdict::Pass
     });
+    // An extra slot and something to wear in it (step 9k-4), with every word a package can say.
+    reg.extra_slot("pouch").count(2).name("Pouch").icon("hello_wasm:gui/pouch").register();
+    reg.item("band")
+        .copy_of("minecraft:stick")
+        .durability(20)
+        .extra_slot("pouch", |w| {
+            w.modifier("minecraft:luck", Change::Add, 1.0)
+                .effect("minecraft:haste", 2)
+                .only_one()
+                .keeps_on_death()
+                .on_tick(5, move |ctx| {
+                    charge.update(&ctx.item(), |c| *c = Some(c.unwrap_or(0) + 1));
+                    ctx.wear_out(2);
+                })
+                .on_put_on(|ctx| {
+                    if ctx.is_on() && ctx.item().is("hello_wasm:band") {
+                        ctx.player().give(Item::new("minecraft:apple").count(ctx.number() as i32 + 1));
+                    }
+                })
+                .on_taken_off(|ctx| ctx.player().give(Item::new(if ctx.is_on() { "minecraft:dirt" } else { "minecraft:bread" })))
+                .can_wear(|ctx| ctx.player().health().unwrap_or(0.0) > 10.0)
+        })
+        .register();
+    reg.on_worn_changed(|ctx| {
+        // Everything a player wears, and one more thing to do with it.
+        let worn = ctx.player().worn_all().into_iter().filter(|w| ctx.player().worn(&w.slot).len() == 1).count();
+        ctx.player().give(Item::new("minecraft:cookie").count(worn as i32 + 1));
+        ctx.player().take_off(&ctx.slot(), ctx.number());
+        if ctx.player().wears("minecraft:dirt") {
+            ctx.player().wear_held(Hand::Main, "pouch");
+            ctx.player().wear_new("pouch", Item::new("hello_wasm:band"));
+            ctx.player().remove_worn("pouch", 1);
+        }
+    });
 }
 
 fn is_lit(state: &State) -> bool {
