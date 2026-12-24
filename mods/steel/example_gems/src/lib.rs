@@ -561,6 +561,12 @@ pub fn register(reg: &mut Registrar) {
     let bloom = reg.block("ruby_bloom").copy_of("minecraft:poppy").drops(Loot::itself()).vanilla_behavior().register();
     reg.block_item(bloom);
 
+    // Step 9l-4: a block with its stairs, slab and wall, and a whole kind of wood, from one call and one picture for each. The items, drops,
+    // recipes and models are made by Weld; the axe strips the log, and the sapling grows into a tree of the wood's own.
+    let _ = reg.block_set("ruby_bricks").copy_of("minecraft:stone_bricks").mined_with(Tool::Pickaxe, Tier::Wood).stairs().slab().wall().register();
+    let gemwood = reg.wood("gemwood").planks_like("minecraft:cherry_planks").register();
+    reg.block_tag("minecraft:enderman_holdable", gemwood.block(Piece::Sapling));
+
     // Blocks with states and shapes of their own (step 9l-2). A chair that faces who puts it down; a click with wool lays a cushion on it.
     let chair = reg
         .block("ruby_chair")

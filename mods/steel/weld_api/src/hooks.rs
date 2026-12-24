@@ -788,6 +788,8 @@ pub(crate) struct HookSet {
     pub random_tick: Option<Hook<TickHook>>,
     pub block_tick: Option<Hook<BlockTickHook>>,
     pub placed_as: Option<Hook<PlacedAsHook>>,
+    /// The trees it grows, as a sapling (`woodwork`).
+    pub grows: Vec<String>,
 }
 
 /// A WebAssembly mod's hook numbers for one block (`package.rs` replays them).

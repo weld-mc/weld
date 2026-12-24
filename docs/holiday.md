@@ -82,6 +82,10 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.15.jar` (branch `holiday` t
 | 75 | 9l-2 | Put ruby rails in a line and round a corner, beside an oak fence; break one | They join each other and the fence as fences do, and let go again |
 | 76 | 9l-3 | Right-click a ruby chair with an empty hand; look around; sneak. Sit again and have the chair broken, or leave and come back while sitting | You sit facing out of it; sneaking puts you beside it; so does breaking it; back in the game you still sit |
 | 77 | 9l-3 | Right-click a ruby bedroll by day, then at night, then at night with a zombie near | "You can sleep only at night"; you lie on it and the night passes; "monsters nearby". Your spawn point stays where it was |
+| 78 | 9l-4 | In the creative tab: build with ruby bricks, their stairs (round a corner), slab (two on each other) and wall | Each looks and fits as stone bricks' do |
+| 79 | 9l-4 | Put a gemwood log, lying; right-click it with an axe. Craft planks from it, then stairs, a door and a fence from the planks | Stripped, still lying, with the sound; 4 planks; the recipes are as oak's |
+| 80 | 9l-4 | Gemwood door, trapdoor, gate, button, pressure plate; a gemwood fence beside an oak one | They open, press and join as oak's |
+| 81 | 9l-4 | Plant a gemwood sapling on grass, bone meal it till it grows; chop a leaf, shear one | A red tree with gem-dotted bark; sometimes a sapling or sticks; the leaf itself with shears. Leaves far from a log go by themselves |
 
 ## Decided by Claude meanwhile (easy to change)
 

@@ -434,6 +434,8 @@ enum Op {
     /// An attribute, and a change to one of vanilla's (0.1.19).
     Attribute(String, super::attributes::AttributeSpec),
     ChangeAttribute(String, super::attributes::AttributeSpec),
+    /// A set of blocks or a kind of wood (0.1.19).
+    Set(super::set_model::SetSpec),
     /// An ore (0.1.19).
     Ore(String, super::features::OreSpec),
     Biome(String, super::biomes::BiomeSpec),
@@ -592,6 +594,9 @@ pub struct BlockSpec {
     hooks: super::hooks::WasmHooks,
     /// Its own sounds (0.1.19).
     sounds: Option<super::sounds::BlockSounds>,
+    /// What an axe makes of it, and the trees it grows (0.1.19).
+    strips_to: Option<String>,
+    grows: Vec<String>,
     /// Its own states and shape (0.1.19).
     own: super::block_states::OwnStates,
     /// What it keeps (0.1.18), in the order the package said it.
@@ -795,6 +800,16 @@ impl weld::api::registrar::HostBlockBuilder for State {
     fn mined_with(&mut self, r: Resource<BlockSpec>, tool: weld::api::loot::Tool, tier: weld::api::loot::Tier) {
         if let Some(s) = self.block_spec(&r) {
             s.mined = Some((wire::tool(tool), wire::tier(tier)));
+        }
+    }
+    fn strips_to(&mut self, r: Resource<BlockSpec>, block: String) {
+        if let Some(s) = self.block_spec(&r) {
+            s.strips_to = Some(block);
+        }
+    }
+    fn grows_tree(&mut self, r: Resource<BlockSpec>, feature: String) {
+        if let Some(s) = self.block_spec(&r) {
+            s.grows.push(feature);
         }
     }
     fn vanilla_behavior(&mut self, r: Resource<BlockSpec>) {
@@ -1485,6 +1500,26 @@ impl weld::api::registrar::Host for State {
     fn change_attribute(&mut self, name: String, range: Option<(f64, f64)>, on: Vec<(String, f64)>) {
         self.ops.push(Op::ChangeAttribute(name, super::attributes::AttributeSpec { range, on, ..Default::default() }));
     }
+    fn block_set(&mut self, name: String, p: weld::api::registrar::SetParts) -> (u32, u32) {
+        let spec = super::set_model::SetSpec {
+            wood: p.wood,
+            name,
+            copy_of: p.copy_of,
+            pieces: p.pieces.into_iter().map(wire::piece).collect(),
+            mined: p.mined.map(|(tool, tier)| (wire::tool(tool), wire::tier(tier))),
+            strength: p.strength,
+            texture: p.texture,
+            side_texture: p.side_texture,
+            trees: p.trees,
+            recipes: p.recipes,
+        };
+        let first = (self.blocks, self.items);
+        let count = u32::try_from(spec.pieces.len()).unwrap_or(u32::MAX);
+        self.blocks += count;
+        self.items += count;
+        self.ops.push(Op::Set(spec));
+        first
+    }
     fn ore(&mut self, name: String, p: weld::api::registrar::OreParts) {
         use super::features::{OreSpec, OreSpread};
         let spread = if p.even { OreSpread::Even } else { OreSpread::Middle };
@@ -1867,6 +1902,28 @@ mod wire {
             Tier::Iron => w::Tier::Iron,
             Tier::Diamond => w::Tier::Diamond,
             Tier::Netherite => w::Tier::Netherite,
+        }
+    }
+    pub(super) const fn piece(p: super::weld::api::registrar::Piece) -> crate::mods::weld_api::set_model::Piece {
+        use super::weld::api::registrar::Piece as W;
+        use crate::mods::weld_api::set_model::Piece;
+        match p {
+            W::Block => Piece::Block,
+            W::Stairs => Piece::Stairs,
+            W::Slab => Piece::Slab,
+            W::Wall => Piece::Wall,
+            W::Fence => Piece::Fence,
+            W::FenceGate => Piece::FenceGate,
+            W::Door => Piece::Door,
+            W::Trapdoor => Piece::Trapdoor,
+            W::Button => Piece::Button,
+            W::PressurePlate => Piece::PressurePlate,
+            W::Log => Piece::Log,
+            W::Wood => Piece::Wood,
+            W::StrippedLog => Piece::StrippedLog,
+            W::StrippedWood => Piece::StrippedWood,
+            W::Leaves => Piece::Leaves,
+            W::Sapling => Piece::Sapling,
         }
     }
     pub(super) const fn tier(t: w::Tier) -> Tier {
@@ -4547,6 +4604,12 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                     b = b.vanilla_behavior();
                 }
                 b.own = spec.own;
+                if let Some(to) = &spec.strips_to {
+                    b = b.strips_to(to);
+                }
+                for tree in &spec.grows {
+                    b = b.grows_tree(tree);
+                }
                 b = b.wasm_hooks(spec.hooks);
                 for call in spec.keeps {
                     b = match call {
@@ -4677,6 +4740,11 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 let _ = reg.attribute(&name).spec(spec).register();
             }
             Op::ChangeAttribute(name, spec) => reg.change_attribute(&name).spec(spec).register(),
+            Op::Set(spec) => {
+                let set = super::block_set::register(reg, spec);
+                blocks.extend(set.handles().iter().map(|(b, _)| *b));
+                items.extend(set.handles().iter().map(|(_, i)| *i));
+            }
             Op::Ore(name, spec) => reg.ore(&name).spec(spec).register(),
             Op::Biome(name, spec) => {
                 let _ = reg.biome(&name).spec(spec).register();
@@ -5043,6 +5111,8 @@ pub(crate) mod tests {
             vanilla: false,
             hooks: crate::mods::weld_api::hooks::WasmHooks::default(),
             sounds: None,
+            strips_to: None,
+            grows: Vec::new(),
             own: Default::default(),
             keeps: Vec::new(),
         };
@@ -5090,7 +5160,7 @@ pub(crate) mod tests {
         load_packages(&mut reg, vec![package], &[]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         let keys: Vec<_> = reg.out.client.iter().map(|c| c.id.to_string()).collect();
-        assert_eq!(keys, ["hello_wasm:glow_bug_spawn_egg", "hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal", "hello_wasm:tin_isles_portal", "hello_wasm:band", "hello_wasm:dial", "hello_wasm:wire", "hello_wasm:bench"]);
+        assert_eq!(keys, ["hello_wasm:glow_bug_spawn_egg", "hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal", "hello_wasm:tin_isles_portal", "hello_wasm:band", "hello_wasm:dial", "hello_wasm:wire", "hello_wasm:bench", "hello_wasm:tin_bricks", "hello_wasm:tin_bricks", "hello_wasm:tin_brick_stairs", "hello_wasm:tin_brick_stairs", "hello_wasm:tin_brick_wall", "hello_wasm:tin_brick_wall", "hello_wasm:tin_log", "hello_wasm:tin_log", "hello_wasm:tin_wood", "hello_wasm:tin_wood", "hello_wasm:stripped_tin_log", "hello_wasm:stripped_tin_log", "hello_wasm:stripped_tin_wood", "hello_wasm:stripped_tin_wood", "hello_wasm:tin_planks", "hello_wasm:tin_planks", "hello_wasm:tin_stairs", "hello_wasm:tin_stairs", "hello_wasm:tin_slab", "hello_wasm:tin_slab", "hello_wasm:tin_fence", "hello_wasm:tin_fence", "hello_wasm:tin_fence_gate", "hello_wasm:tin_fence_gate", "hello_wasm:tin_door", "hello_wasm:tin_door", "hello_wasm:tin_trapdoor", "hello_wasm:tin_trapdoor", "hello_wasm:tin_pressure_plate", "hello_wasm:tin_pressure_plate", "hello_wasm:tin_leaves", "hello_wasm:tin_leaves", "hello_wasm:tin_sapling", "hello_wasm:tin_sapling", "hello_wasm:tin_beam", "hello_wasm:tin_post"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         // its sound and particle, and the block that uses the sound (0.1.19)
         let ring = crate::mods::weld_api::sounds::ModSound { id: steel_utils::Identifier::new_static("hello_wasm", "ring"), subtitle: Some("Glow rings".to_owned()), range: Some(12.0) };
@@ -5108,6 +5178,9 @@ pub(crate) mod tests {
         reg.after_files();
         let mut items = reg.out.migrations.items.clone();
         items.sort();
+        // A set's old name goes for each of its pieces.
+        let (tin, items): (Vec<_>, Vec<_>) = items.into_iter().partition(|(_, new)| new.path.contains("tin_"));
+        assert!(tin.len() == 14 && tin.contains(&(name("stripped_old_tin_log"), name("stripped_tin_log"))), "{tin:?}");
         assert_eq!(items, [(name("old_bug_spawn_egg"), name("glow_bug_spawn_egg")), (name("old_dust"), name("glow_dust"))]);
         // its effects and potion
         use crate::mods::weld_api::effects::{EffectKind, PotionDef};

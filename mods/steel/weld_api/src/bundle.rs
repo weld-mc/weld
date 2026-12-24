@@ -108,6 +108,7 @@ pub fn build(registered: &Registered, patches: &Patches, assets: &[(&str, &[u8])
         let path = format!("assets/{}/items/{}.json", e.id.namespace, e.id.path);
         files.entry(path).or_insert_with(|| item_definition(model).into_bytes());
     }
+    super::block_set::add_files(registered, &mut files);
     // Blockstates of blocks with states of their own, where the mod ships only models.
     for e in &registered.client {
         let Some(own) = &e.own else { continue };

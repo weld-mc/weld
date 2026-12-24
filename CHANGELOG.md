@@ -24,9 +24,17 @@ Design: `docs/design/step9l.md`.
   taking the chair away. `.sitting_on()` says where they sit.
 - **Sleeping** on any block of a mod: `ctx.player().sleep(ctx.pos())`, by the rules of a bed, but it's no home; `.set_respawn(pos)` makes one.
   `.is_sleeping()`, `.stand_up()`.
+- **Sets**: `reg.block_set("ruby_bricks").copy_of("minecraft:stone_bricks").mined_with(..).stairs().slab().wall().register()` adds each block with its
+  item, drops, recipes (the stonecutter's too), tags and looks, from one picture. Also `.fence()`, `.fence_gate()`, `.door()`, `.trapdoor()`,
+  `.button()`, `.pressure_plate()`. `bricks.block(Piece::Stairs)` and `.item(..)` give one of them. A file of the mod's own wins over a made one.
+- **A whole kind of wood**: `reg.wood("gemwood").planks_like("minecraft:cherry_planks").register()`: 15 blocks from log to sapling. An axe strips the logs,
+  leaves drop saplings and sticks, and the sapling grows into a tree of the wood's own (or `.tree("ruby_tree")`, a feature file).
+- On any block: `.strips_to("stripped_ruby_log")` for an axe, `.grows_tree("ruby_tree")` for a sapling. (SteelMC's own saplings don't grow yet.)
+- The start of the log says what each set made, how many block states each mod takes and how many are left, and which pictures are missing.
 - What can't be copied is refused at the start: blocks with a block entity, pots, candle cakes, stems, amethyst buds and infested blocks.
 - **Weld Client** 0.1.15 (bundle format 20) is needed where a mod has such blocks.
-- Example Gems: a **ruby door**, a **ruby bloom**, a **ruby chair** (a click with wool lays a cushion on it), a **ruby lamp post**, a **ruby rail** and a **ruby bedroll**.
+- Example Gems: a **ruby door**, a **ruby bloom**, a **ruby chair** (a click with wool lays a cushion on it), a **ruby lamp post**, a **ruby rail** and a **ruby bedroll**; **ruby bricks** with stairs, slab and wall, and
+  **gemwood**, a kind of wood.
 
 ## Next (branch `holiday`): Phase 2 step 9k, values on things and extra slots
 

@@ -49,6 +49,10 @@ use steel_utils::Identifier;
 use text_components::TextComponent;
 
 mod block_kinds;
+pub mod block_set;
+mod set_model;
+mod woodwork;
+pub use woodwork::strip;
 mod block_states;
 mod own_states;
 mod seats;
@@ -304,6 +308,10 @@ pub struct Registered {
     pub valued: std::collections::BTreeSet<&'static str>,
     /// Renamed blocks and added properties, so old saves still load.
     pub migrations: migrate::Migrations,
+    /// The sets of blocks and kinds of wood (`Registrar::block_set`, `::wood`).
+    pub sets: Vec<block_set::Made>,
+    /// What an axe makes of a block, by its number (`BlockBuilder::strips_to`).
+    pub(crate) strips: std::collections::HashMap<usize, BlockRef>,
     /// The WebAssembly mods loaded from `mods/` (after the woven mods), in load order.
     pub packages: Vec<package::PackageInfo>,
     /// The vanilla blocks whose drops a mod changed, by block id (`changes`).
@@ -485,6 +493,9 @@ pub struct Registrar<'a> {
     /// Items' old names (owner, old, new), until every item is there; `true`: the mod asked for just this, so a mistake is told.
     item_renames: Vec<(&'static str, Identifier, Identifier, bool)>,
     enchantments: Vec<(&'static str, String)>,
+    /// What blocks are stripped to, and what trees they grow, until all are there (`woodwork`).
+    asked_strips: Vec<(BlockRef, String)>,
+    asked_trees: Vec<(Identifier, String)>,
     files_read: bool,
     out: Registered,
     infos: Vec<BlockInfo>,
@@ -563,6 +574,8 @@ impl<'a> Registrar<'a> {
             infos: Vec::new(),
             asked_slots: Vec::new(),
             asked_worn: Vec::new(),
+            asked_strips: Vec::new(),
+            asked_trees: Vec::new(),
             block_behaviors: Vec::new(),
             item_behaviors: Vec::new(),
             events: events::Events::default(),
@@ -604,6 +617,11 @@ impl<'a> Registrar<'a> {
         let id = id.to_string();
         self.tags.need(folder, id.clone(), format!("mod `{}`: {what} tag \"{tag}\" doesn't exist", self.owner));
         self.tags.add(folder, id, data::tags::Source::call(self.owner, entry));
+    }
+
+    /// A name as files have it: one without a `:` is the mod's own.
+    pub(crate) fn full_name(&self, name: &str) -> String {
+        if name.contains(':') { name.to_owned() } else { format!("{}:{name}", self.owner) }
     }
 
     /// The mod whose `register` is running.
@@ -858,6 +876,7 @@ impl<'a> Registrar<'a> {
             sounds: None,
             keeps: kept::Keeps::default(),
             own: block_states::OwnStates::default(),
+            strips_to: None,
         }
     }
 
@@ -1318,6 +1337,7 @@ pub struct BlockBuilder<'r, 'a> {
     sounds: Option<sounds::BlockSounds>,
     keeps: kept::Keeps,
     pub(crate) own: block_states::OwnStates,
+    strips_to: Option<String>,
 }
 
 impl BlockBuilder<'_, '_> {
@@ -1429,6 +1449,20 @@ impl BlockBuilder<'_, '_> {
     /// pumpkins).
     pub fn vanilla_behavior(mut self) -> Self {
         self.vanilla = true;
+        self
+    }
+
+    /// An axe makes this block of it, as of vanilla's logs: `.strips_to("stripped_ruby_log")`, one of the mod's or `minecraft:..`.
+    /// What the two have in common stays: a log lies as it lay.
+    pub fn strips_to(mut self, block: &str) -> Self {
+        self.strips_to = Some(block.to_owned());
+        self
+    }
+
+    /// Grows into a tree, as a sapling: now and then where it's light, and by bone meal. `feature` is a `minecraft:tree`
+    /// (`data/<mod>/worldgen/feature/ruby_tree.json`); given more than once, it takes one of them.
+    pub fn grows_tree(mut self, feature: &str) -> Self {
+        self.hooks.grows.push(feature.to_owned());
         self
     }
 
@@ -1565,7 +1599,7 @@ impl BlockBuilder<'_, '_> {
 
     /// Adds the block. On a mistake the error is recorded (and reported once registration ends) and
     /// the returned handle is empty.
-    pub fn register(self) -> ModBlock {
+    pub fn register(mut self) -> ModBlock {
         let reg = self.reg;
         let Some(key) = reg.own_key(&self.name) else { return ModBlock(None) };
         let Some(copy_key) = self.copy_of else {
@@ -1678,7 +1712,7 @@ impl BlockBuilder<'_, '_> {
         if let Some(own) = &own {
             own.put(&mut copied);
         }
-        if self.hooks.random_tick.is_some() {
+        if self.hooks.random_tick.is_some() || !self.hooks.grows.is_empty() {
             // Chunks only pick states marked randomly ticking (wasm.md §4).
             copied.randomly_ticking = steel_registry::blocks::StateBooleanData::TRUE;
         }
@@ -1710,6 +1744,13 @@ impl BlockBuilder<'_, '_> {
             for tag in block_kinds::tags(reg.registry, source) {
                 reg.tags.add("block", format!("minecraft:{tag}"), data::tags::Source::call(reg.owner, &block.key));
             }
+        }
+        if let Some(to) = &self.strips_to {
+            reg.asked_strips.push((block, reg.full_name(to)));
+        }
+        for tree in &mut self.hooks.grows {
+            *tree = reg.full_name(tree);
+            reg.asked_trees.push((block.key.clone(), tree.clone()));
         }
         reg.out.blocks.push(block);
         reg.out.drops.push(loot::Declared::new(self.loot, table, reg.owner));
@@ -2084,10 +2125,12 @@ fn register_all(registry: &mut Registry) {
 /// After every mod registered: the data files (api.md 9a: tags, resolved before the late pass, which reads them,
 /// and after it, which may add to them), and the late pass (`changes`).
 pub(crate) fn data_and_late_pass(reg: &mut Registrar<'_>, woven: &[&str]) {
-    let files = data::files(reg, woven);
+    let mut files = data::files(reg, woven);
+    block_set::recipes(&reg.out, &mut files);
     // Entries first: the tags name them.
     data::entries::apply(reg, &files);
     features::apply(reg, &files);
+    woodwork::look_up(reg);
     // The tags name them, and which land they're in is told by tags.
     biomes::apply(reg, &files);
     data::read_tags(reg, &files);
@@ -2215,7 +2258,7 @@ pub fn start_check(
     });
     if let (Ok(()), Some(r)) = (&outcome, registered()) {
         let assets = bundle::assets(r);
-        for why in sounds::warnings(r, &assets).into_iter().chain(particles::warnings(r, &assets)).chain(effects::warnings(r, &assets)).chain(data::entries::warnings(&r.data, &steel_registry::REGISTRY, &assets)) {
+        for why in sounds::warnings(r, &assets).into_iter().chain(particles::warnings(r, &assets)).chain(effects::warnings(r, &assets)).chain(block_set::warnings(r, &assets)).chain(data::entries::warnings(&r.data, &steel_registry::REGISTRY, &assets)) {
             log::warn!("[Weld API] {why}");
         }
     }
@@ -2253,6 +2296,25 @@ fn install_register_hook() {
     steel_registry::weld::set_register_hook(register_all);
 }
 
+/// How much of the room for block states each mod takes: all the mods of a server share it.
+pub(crate) fn states_used(r: &Registered) -> Vec<String> {
+    let mut by: Vec<(&str, u32, u32)> = Vec::new();
+    for block in &r.blocks {
+        let owner = &*block.key.namespace;
+        let states = u32::from(block.state_count());
+        match by.iter_mut().find(|(o, _, _)| *o == owner) {
+            Some((_, blocks, all)) => (*blocks, *all) = (*blocks + 1, *all + states),
+            None => by.push((owner, 1, states)),
+        }
+    }
+    let used = u32::from(r.vanilla_states) + by.iter().map(|(_, _, s)| s).sum::<u32>();
+    let mut out: Vec<String> = by.iter().map(|(o, blocks, states)| format!("mod `{o}`: {blocks} block(s), {states} block states")).collect();
+    if !out.is_empty() {
+        out.push(format!("{} of {MAX_STATES} block states are left for more", MAX_STATES.saturating_sub(used)));
+    }
+    out
+}
+
 pub fn init() {
     settings_file::write_files();
     match registered() {
@@ -2265,6 +2327,14 @@ pub fn init() {
             package::MODS_DIR
         ),
         None => log::warn!("[Weld API] the registration hook never ran (was its constructor dropped by the linker?)"),
+    }
+    if let Some(r) = registered() {
+        for line in block_set::told(r) {
+            log::info!("[Weld API] {line}");
+        }
+        for line in states_used(r) {
+            log::info!("[Weld API] {line}");
+        }
     }
 }
 

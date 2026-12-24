@@ -388,6 +388,11 @@ pub mod weld_mod {
         pub use super::super::weld_api::structures::BuildingBuilder;
     }
 
+    /// Sets of blocks and kinds of wood (`Registrar::block_set`, `::wood`): their builders, handle and pieces.
+    pub mod block_set {
+        pub use super::super::weld_api::block_set::{ModBlockSet, Piece, SetBuilder, WoodBuilder};
+    }
+
     /// Biomes: their builder and handle (`Registrar::biome`).
     pub mod biomes {
         pub use super::super::weld_api::biomes::{BiomeBuilder, ModBiome};
@@ -490,6 +495,7 @@ pub mod weld_mod {
         pub use super::worn::{Worn, WornBuilder, WornContext};
         pub use super::mobs::{MobKind, MobSounds, ModMob, Spawn};
         pub use super::dimensions::{Land, ModDimension, Portal};
+        pub use super::block_set::{ModBlockSet, Piece};
         pub use super::features::Step;
         pub use super::events_ii::{EntityView, UseVerdict};
         pub use super::hooks::{Drops, Hand, Held, Pos, State, Used};

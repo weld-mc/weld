@@ -628,6 +628,13 @@ pub fn register(reg: &mut Registrar) {
         .in_a_row()
         .hangs_on_walls()
         .register();
+    // Sets (9l-4).
+    let bricks = reg.block_set("tin_bricks").copy_of("minecraft:stone_bricks").mined_with(Tool::Pickaxe, Tier::Stone).stairs().wall().strength(2.5).register();
+    let wood = reg.wood("tin").without(Piece::Button).tree("minecraft:birch").register();
+    reg.block_tag("minecraft:enderman_holdable", bricks.block(Piece::Wall));
+    reg.migrate_rename("old_tin", &wood);
+    let _ = reg.block("tin_beam").copy_of("minecraft:oak_log").vanilla_behavior().drops(Loot::nothing()).strips_to("tin_post").grows_tree("minecraft:oak").register();
+    let _ = reg.block("tin_post").copy_of("minecraft:oak_log").vanilla_behavior().drops(Loot::nothing()).register();
 }
 
 fn is_lit(state: &State) -> bool {

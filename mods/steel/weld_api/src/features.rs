@@ -375,6 +375,10 @@ pub(crate) fn apply(reg: &mut Registrar<'_>, data: &[DataFile]) {
             to.entry(format!("{owner}:{name}")).or_insert(Source { owner, whose, json, replaces: false });
         }
     }
+    for (owner, name, json) in super::block_set::trees(&reg.out) {
+        let whose = format!("mod `{owner}`: the tree Weld makes, \"{name}\"");
+        features.entry(format!("{owner}:{name}")).or_insert(Source { owner, whose, json, replaces: false });
+    }
     let keys = |of: &Sources| -> Vec<Identifier> { of.keys().map(|k| k.parse().expect("checked when read")).collect() };
     let (feature_keys, placed_keys) = (keys(&features), keys(&placed));
 

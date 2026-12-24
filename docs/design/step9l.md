@@ -69,6 +69,13 @@ Each piece is a block with its item: settings of the set, vanilla's behaviour of
 Names as in vanilla: `bricks` and `tiles` lose the `s`, `_planks` goes (`ruby_stairs`). The mod's own file wins over each; `.no_recipes()`. A line at start lists what was made.
 A wood's log is stripped by an axe (`.strips_to(..)`, also on any block: vanilla's axe names blocks, `block_transformer.rs`), its sapling grows a tree by Weld, as SteelMC's saplings don't: `.tree("example_gems:ruby_tree")`, a feature file.
 
+**Built in 9l-4** *(Claude's)*: both builders send one list of pieces (`set_model.rs`), and the server makes ordinary blocks of it (`block_set.rs`); the made files go in the bundle, where a mod's own of the same path wins.
+- A piece copies vanilla's of the same family (`stone_brick_stairs`), but never rusting copper, which would become vanilla's. Without one it copies stone's or oak's, with the set's hardness and sounds. `_block` goes from a name too (`ruby_block`, `ruby_stairs`).
+- A wood is mined by an axe (leaves by a hoe) with no tool needed, as vanilla's. Its logs are in `<mod>:<wood>_logs`, from which planks are crafted. Its leaves aren't tinted.
+- Without `.tree(..)` Weld makes `<wood>_tree`, shaped as an oak; `reg.generate(..)` can have it grow in the world through a placed feature.
+- A set with a wall and a trapdoor has the trapdoor from the stonecutter alone: both have the same shape in the crafting grid.
+- `.strips_to` and `.grows_tree` work on any block. A tree grows by SteelMC's own code for its mangrove, which tries it out first: where there's no room nothing changes. Four saplings together don't make a big tree yet, and no wood burns down: SteelMC's fire doesn't spread, vanilla's wood included.
+
 ## 3. B: states and shapes of a mod's own
 
 ```rust

@@ -42,6 +42,134 @@ pub mod loot;
 #[path = "../../../mods/steel/weld_api/src/block_states.rs"]
 mod block_states;
 
+/// A set's and a wood's words: the same file as the server's (`weld_api/src/set_model.rs`).
+#[path = "../../../mods/steel/weld_api/src/set_model.rs"]
+mod set_model;
+
+/// A block with its stairs, slab and the rest, and a whole kind of wood, from one call each (step9l.md): `reg.block_set("ruby_bricks")
+/// .copy_of("minecraft:stone_bricks").stairs().slab().wall().register()`, `reg.wood("gemwood").register()`.
+pub mod block_set {
+    pub use super::set_model::Piece;
+    use super::set_model::{self as words, SetSpec};
+    use super::{ModBlock, ModItem, host};
+
+    /// A registered set of blocks (`Registrar::block_set`) or kind of wood (`Registrar::wood`).
+    #[derive(Debug, Clone)]
+    pub struct ModBlockSet {
+        spec: SetSpec,
+        /// The first piece's block and item.
+        first: (u32, u32),
+    }
+
+    impl ModBlockSet {
+        fn at(&self, piece: Piece) -> u32 {
+            u32::try_from(self.spec.at(piece)).expect("a set has a few pieces")
+        }
+        /// One of its blocks. Panics when the set hasn't got it.
+        #[must_use]
+        pub fn block(&self, piece: Piece) -> ModBlock {
+            ModBlock(self.first.0 + self.at(piece))
+        }
+        /// The item of one of its blocks. Panics when the set hasn't got it.
+        #[must_use]
+        pub fn item(&self, piece: Piece) -> ModItem {
+            ModItem(self.first.1 + self.at(piece))
+        }
+        /// All its blocks.
+        pub fn blocks(&self) -> impl Iterator<Item = ModBlock> + '_ {
+            self.spec.pieces.iter().map(|p| self.block(*p))
+        }
+        /// All its items.
+        pub fn items(&self) -> impl Iterator<Item = ModItem> + '_ {
+            self.spec.pieces.iter().map(|p| self.item(*p))
+        }
+    }
+
+    /// The set's own old name: each piece had the name that goes with it.
+    impl super::Renamed for &ModBlockSet {
+        fn rename(self, old_name: &str) {
+            for piece in &self.spec.pieces {
+                self.block(*piece).rename(&self.spec.name_of(old_name, *piece));
+            }
+        }
+    }
+
+    /// A set being built (`Registrar::block_set`).
+    #[must_use = "finish the set with .register()"]
+    pub struct SetBuilder {
+        spec: SetSpec,
+    }
+
+    impl SetBuilder {
+        words::set_words!(both);
+        words::set_words!(blocks);
+
+        pub(crate) fn new(name: &str) -> Self {
+            Self { spec: SetSpec::blocks(name) }
+        }
+        /// Adds the blocks, each with its item. Mistakes are reported when registration ends.
+        pub fn register(self) -> ModBlockSet {
+            register(self.spec)
+        }
+    }
+
+    /// A kind of wood being built (`Registrar::wood`).
+    #[must_use = "finish the wood with .register()"]
+    pub struct WoodBuilder {
+        spec: SetSpec,
+    }
+
+    impl WoodBuilder {
+        words::set_words!(both);
+        words::set_words!(wood);
+
+        pub(crate) fn new(name: &str) -> Self {
+            Self { spec: SetSpec::wood(name) }
+        }
+        /// Adds the blocks, each with its item. Mistakes are reported when registration ends.
+        pub fn register(self) -> ModBlockSet {
+            register(self.spec)
+        }
+    }
+
+    fn register(spec: SetSpec) -> ModBlockSet {
+        let parts = host::SetParts {
+            wood: spec.wood,
+            copy_of: spec.copy_of.clone(),
+            pieces: spec.pieces.iter().map(|p| wire(*p)).collect(),
+            mined: spec.mined.map(|(tool, tier)| (super::wire_tool(tool), super::wire_tier(tier))),
+            strength: spec.strength,
+            texture: spec.texture.clone(),
+            side_texture: spec.side_texture.clone(),
+            trees: spec.trees.clone(),
+            recipes: spec.recipes,
+        };
+        let first = host::block_set(&spec.name, &parts);
+        ModBlockSet { spec, first }
+    }
+
+    const fn wire(piece: Piece) -> host::Piece {
+        match piece {
+            Piece::Block => host::Piece::Block,
+            Piece::Stairs => host::Piece::Stairs,
+            Piece::Slab => host::Piece::Slab,
+            Piece::Wall => host::Piece::Wall,
+            Piece::Fence => host::Piece::Fence,
+            Piece::FenceGate => host::Piece::FenceGate,
+            Piece::Door => host::Piece::Door,
+            Piece::Trapdoor => host::Piece::Trapdoor,
+            Piece::Button => host::Piece::Button,
+            Piece::PressurePlate => host::Piece::PressurePlate,
+            Piece::Log => host::Piece::Log,
+            Piece::Wood => host::Piece::Wood,
+            Piece::StrippedLog => host::Piece::StrippedLog,
+            Piece::StrippedWood => host::Piece::StrippedWood,
+            Piece::Leaves => host::Piece::Leaves,
+            Piece::Sapling => host::Piece::Sapling,
+        }
+    }
+}
+
 /// Game events: a player breaking and placing blocks, joining and leaving (`Registrar::on_block_break` and the
 /// others; the same as woven mods' `weld_api::events`).
 pub mod events {
@@ -2677,6 +2805,7 @@ pub mod prelude {
     pub use super::worn::{Worn, WornBuilder, WornContext};
     pub use super::mobs::{MobKind, MobSounds, ModMob, Spawn};
     pub use super::dimensions::{Land, ModDimension, Portal};
+    pub use super::block_set::{ModBlockSet, Piece};
     pub use super::features::Step;
     pub use super::commands::{Arg, CommandError, CommandEvent, SuggestContext, argument, literal};
     pub use super::events::Verdict;
@@ -4978,6 +5107,20 @@ impl Registrar {
         BlockBuilder { inner: host::BlockBuilder::new(name), own: block_states::OwnStates::default() }
     }
 
+    /// A block with its stairs, slab, wall and what else is asked for: `reg.block_set("ruby_bricks").copy_of("minecraft:stone_bricks")
+    /// .stairs().slab().wall().register()`. Each has its item, drops, recipes and looks; the mod ships one picture,
+    /// `textures/block/ruby_bricks.png` (a door and a trapdoor have their own, as in vanilla). A file of the mod's own wins.
+    pub fn block_set(&mut self, name: &str) -> block_set::SetBuilder {
+        block_set::SetBuilder::new(name)
+    }
+
+    /// A whole kind of wood: log, wood, both stripped by an axe, planks, stairs, slab, fence, gate, door, trapdoor, button, pressure
+    /// plate, leaves, and a sapling that grows. `reg.wood("gemwood").planks_like("minecraft:cherry_planks").register()`. The mod ships
+    /// the pictures vanilla has for a wood, by the same names.
+    pub fn wood(&mut self, name: &str) -> block_set::WoodBuilder {
+        block_set::WoodBuilder::new(name)
+    }
+
     /// Starts a new item, `<mod id>:<name>`. Needs `copy_of`; finish with `register()`.
     pub fn item(&mut self, name: &str) -> ItemBuilder {
         ItemBuilder { inner: host::ItemBuilder::new(name) }
@@ -5265,6 +5408,18 @@ impl BlockBuilder {
     /// `BlockSounds::of("minecraft:amethyst_block")` takes another block's.
     pub fn sounds(self, sounds: sounds::BlockSounds) -> Self {
         self.inner.sounds(&sounds::wire(sounds));
+        self
+    }
+    /// An axe makes this block of it, as of vanilla's logs: `.strips_to("stripped_ruby_log")`, one of the mod's or `minecraft:..`.
+    /// What the two have in common stays: a log lies as it lay.
+    pub fn strips_to(self, block: &str) -> Self {
+        self.inner.strips_to(block);
+        self
+    }
+    /// Grows into a tree, as a sapling: now and then where it's light, and by bone meal. `feature` is a `minecraft:tree`
+    /// (`data/<mod>/worldgen/feature/ruby_tree.json`); given more than once, it takes one of them.
+    pub fn grows_tree(self, feature: &str) -> Self {
+        self.inner.grows_tree(feature);
         self
     }
     /// Its base behaviour is the copied block's own (a lamp lights from redstone). Some blocks act only

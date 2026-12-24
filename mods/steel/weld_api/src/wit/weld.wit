@@ -1144,6 +1144,9 @@ interface registrar {
         on-block-tick: func(hook: u32);
         /// Its own states and shape (0.1.19).
         own-states: func(states: own-states);
+        /// What an axe makes of it, and a tree it grows (0.1.19).
+        strips-to: func(block: string);
+        grows-tree: func(feature: string);
         /// Decides how it's placed (0.1.19), run through `call-placed-as`.
         placed-as: func(hook: u32);
         /// The light it gives in every state (0.1.7), and in states where a property has a value.
@@ -1262,6 +1265,24 @@ interface registrar {
         register: func() -> u32;
     }
 
+    /// A set of blocks or a kind of wood (0.1.19): the pieces to add, in this order.
+    enum piece {
+        block, stairs, slab, wall, fence, fence-gate, door, trapdoor, button, pressure-plate,
+        log, wood, stripped-log, stripped-wood, leaves, sapling,
+    }
+    record set-parts {
+        wood: bool,
+        copy-of: string,
+        pieces: list<piece>,
+        mined: option<tuple<tool, tier>>,
+        strength: option<f32>,
+        texture: option<string>,
+        side-texture: option<string>,
+        trees: list<string>,
+        recipes: bool,
+    }
+    /// The numbers of the first piece's block and item; the others follow.
+    block-set: func(name: string, parts: set-parts) -> tuple<u32, u32>;
     /// The item form of one of this mod's blocks.
     block-item: func(block: u32) -> u32;
     block-tag: func(tag: string, block: u32);

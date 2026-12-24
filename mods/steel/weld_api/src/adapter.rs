@@ -214,9 +214,23 @@ impl ModBlockBehavior {
         self.hooks.tick(false, main, world, main_pos);
     }
 
-    /// The base's, then `on_random_tick`.
+    /// The trees it grows, as a sapling.
+    pub(crate) fn trees(&self) -> &[String] {
+        &self.hooks.on.grows
+    }
+
+    /// Bone meal on a block that grows a tree is Weld's (`woodwork`).
+    pub fn as_bonemealable(&self) -> Option<&dyn crate::behavior::blocks::vegetation::bonemealable::Bonemealable> {
+        if self.trees().is_empty() { self.base.as_bonemealable() } else { Some(self) }
+    }
+
+    /// The base's (or a sapling's growing), then `on_random_tick`.
     pub fn random_tick(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos) {
-        self.base.random_tick(state, world, pos);
+        if self.trees().is_empty() {
+            self.base.random_tick(state, world, pos);
+        } else {
+            super::woodwork::random_tick(self.trees(), state, world, pos);
+        }
         if !self.hooks.is_upper(state) {
             self.hooks.tick(true, state, world, pos);
         }
