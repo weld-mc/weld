@@ -440,6 +440,7 @@ pub fn tick_keys(player: &Player, _: &mut ()) {
 /// The player left: every held key is released (K6), then forgotten.
 pub(crate) fn forget_player(player: &Player) {
     super::worn_screen::forget_player(player.gameprofile.id());
+    super::seen::forget_player(player.gameprofile.id());
     let held: Vec<usize> = super::lock(players())
         .remove(&player.gameprofile.id())
         .map(|keys| keys.into_iter().filter(|(_, k)| k.held).map(|(i, _)| i).collect())

@@ -70,6 +70,8 @@ interface hooks {
         /// The level (0 without it).
         enchantment: func(id: string) -> s32;
         in-tag: func(tag: string) -> bool;
+        /// What's in it, by slot, for a bag or a filled crate (0.1.19).
+        kept: func() -> list<tuple<string, held-item>>;
         /// Its value for a declared key (`declare-item-data`, 0.1.19), with what this call changed; none when unset.
         data: func(key: string) -> option<list<u8>>;
         /// Sets or removes it, when the hook returns, for an item in a hand; nothing (and a warning) for any other.
@@ -148,6 +150,10 @@ interface hooks {
         throw(tuple<new-item, option<string>>),
         /// On another entity, by id.
         ride(string),
+        /// A player's bag, in a hand or in an extra slot by its name; an item into their bags.
+        open-held(hand),
+        open-worn(string),
+        stow(new-item),
         /// Uses of the item in its hand.
         wear-out(tuple<hand, s32>),
         /// A player's extra slots, by name: one of what's in a hand put on, a new item, and what's in one of them (from 0) taken off, or
@@ -1111,6 +1117,14 @@ interface registrar {
     record extra-slot-parts { count: u32, name: option<string>, icon: option<string> }
     extra-slot: func(name: string, parts: extra-slot-parts);
     /// How an item is worn in one. Its hooks are the mod's numbers, run through `call-worn` and `call-can-wear`.
+    enum body-part { head, torso, right-arm, left-arm, right-leg, left-leg }
+    /// The item's model on who wears it: blocks from the part's joint (right, up, forward), its size, and degrees around x, y and z.
+    record drawn-part {
+        part: body-part,
+        at: tuple<f32, f32, f32>,
+        scale: f32,
+        turned: tuple<f32, f32, f32>,
+    }
     record worn-parts {
         keeps-on-death: bool,
         only-one: bool,
@@ -1123,6 +1137,9 @@ interface registrar {
         on-put-on: option<u32>,
         on-taken-off: option<u32>,
         can-wear: option<u32>,
+        drawn: list<drawn-part>,
+        /// A picture's name, drawn as an elytra.
+        wings: option<string>,
     }
 
     /// An effect (0.1.19). Its hooks are the mod's numbers, run through `call-effect`.
@@ -1314,6 +1331,8 @@ interface registrar {
         slots: func(name: string, count: u32);
         /// Its item keeps what's in it, as a shulker box (0.1.18).
         keeps-items-when-broken: func();
+        /// Its item opens in the hand too (0.1.19).
+        opens-in-hand: func();
         /// Shows a slot's item on the block, resting on this point in blocks (0.1.18); the three after it are about the last one.
         shows: func(slot: string, x: f32, y: f32, z: f32);
         shown-size: func(blocks: f32);
@@ -1399,6 +1418,8 @@ interface registrar {
         places: func(block: u32);
         /// A right-click throws it.
         throws: func(how: throw-parts);
+        /// It holds the slots and bars of this screen, a bag (0.1.19).
+        keeps: func(menu: u32);
         register: func() -> u32;
     }
 
@@ -1485,7 +1506,7 @@ interface registrar {
     /// A set of blocks or a kind of wood (0.1.19): the pieces to add, in this order.
     enum piece {
         block, stairs, slab, wall, fence, fence-gate, door, trapdoor, button, pressure-plate,
-        log, wood, stripped-log, stripped-wood, leaves, sapling,
+        log, wood, stripped-log, stripped-wood, leaves, sapling, sign, wall-sign, hanging-sign, wall-hanging-sign,
     }
     record set-parts {
         wood: bool,

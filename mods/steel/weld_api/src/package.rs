@@ -615,6 +615,7 @@ pub struct BlockSpec {
 #[derive(Debug, Clone)]
 enum KeepsCall {
     Menu(u32),
+    InHand,
     Slot(String),
     Accepts(String),
     AcceptsTag(String),
@@ -666,6 +667,7 @@ pub struct ItemSpec {
     worn: Vec<(String, super::worn_code::WornSpec, super::worn_code::WasmHooks)>,
     places: Option<u32>,
     throws: Option<(super::thrown::ThrowSpec, Option<u32>)>,
+    keeps: Option<u32>,
 }
 
 /// A package's store data.
@@ -904,6 +906,11 @@ impl weld::api::registrar::HostBlockBuilder for State {
             s.keeps.push(KeepsCall::Holds);
         }
     }
+    fn opens_in_hand(&mut self, r: Resource<BlockSpec>) {
+        if let Some(s) = self.block_spec(&r) {
+            s.keeps.push(KeepsCall::InHand);
+        }
+    }
     fn shows(&mut self, r: Resource<BlockSpec>, slot: String, x: f32, y: f32, z: f32) {
         if let Some(s) = self.block_spec(&r) {
             s.keeps.push(KeepsCall::Shows(slot, x, y, z));
@@ -1015,6 +1022,11 @@ impl weld::api::registrar::HostItemBuilder for State {
             s.throws = Some((super::thrown::ThrowSpec { speed: t.speed, spread: t.spread, gravity: t.gravity, damage: t.damage, sound: t.sound }, t.on_hit));
         }
     }
+    fn keeps(&mut self, r: Resource<ItemSpec>, menu: u32) {
+        if let Some(s) = self.item_spec(&r) {
+            s.keeps = Some(menu);
+        }
+    }
     fn places(&mut self, r: Resource<ItemSpec>, block: u32) {
         if let Some(s) = self.item_spec(&r) {
             s.places = Some(block);
@@ -1058,7 +1070,8 @@ impl weld::api::registrar::HostItemBuilder for State {
     }
     fn extra_slot(&mut self, r: Resource<ItemSpec>, slot: String, p: weld::api::registrar::WornParts) {
         let modifiers = p.modifiers.into_iter().map(|(attribute, how, amount)| (attribute, hook_wire::change_how(how), amount)).collect();
-        let spec = super::worn_code::WornSpec { keeps: p.keeps_on_death, only_one: p.only_one, glides: p.glides, modifiers, effects: p.effects };
+        let drawn = p.drawn.into_iter().map(|d| super::worn_code::Drawn { part: wire::body_part(d.part), at: d.at.into(), scale: d.scale, turned: d.turned.into() }).collect();
+        let spec = super::worn_code::WornSpec { keeps: p.keeps_on_death, only_one: p.only_one, glides: p.glides, modifiers, effects: p.effects, drawn, wings: p.wings };
         let hooks = super::worn_code::WasmHooks { every: p.on_tick, put_on: p.on_put_on, taken_off: p.on_taken_off, can_wear: p.can_wear };
         if let Some(s) = self.item_spec(&r) {
             s.worn.push((slot, spec, hooks));
@@ -1968,6 +1981,18 @@ mod wire {
     use super::super::loot::{Count, Node, NodeBonus, Tier, Tool};
     use super::weld::api::loot as w;
 
+    pub(super) const fn body_part(p: super::weld::api::registrar::BodyPart) -> crate::mods::weld_api::worn_code::BodyPart {
+        use crate::mods::weld_api::worn_code::BodyPart;
+        match p {
+            super::weld::api::registrar::BodyPart::Head => BodyPart::Head,
+            super::weld::api::registrar::BodyPart::Torso => BodyPart::Torso,
+            super::weld::api::registrar::BodyPart::RightArm => BodyPart::RightArm,
+            super::weld::api::registrar::BodyPart::LeftArm => BodyPart::LeftArm,
+            super::weld::api::registrar::BodyPart::RightLeg => BodyPart::RightLeg,
+            super::weld::api::registrar::BodyPart::LeftLeg => BodyPart::LeftLeg,
+        }
+    }
+
     pub(super) const fn anchor(a: super::weld::api::registrar::Anchor) -> super::super::hud::Anchor {
         use super::super::hud::Anchor as A;
         use super::weld::api::registrar::Anchor as W;
@@ -2013,6 +2038,10 @@ mod wire {
             W::StrippedWood => Piece::StrippedWood,
             W::Leaves => Piece::Leaves,
             W::Sapling => Piece::Sapling,
+            W::Sign => Piece::Sign,
+            W::WallSign => Piece::WallSign,
+            W::HangingSign => Piece::HangingSign,
+            W::WallHangingSign => Piece::WallHangingSign,
         }
     }
     pub(super) const fn tier(t: w::Tier) -> Tier {
@@ -2815,6 +2844,9 @@ impl weld::api::hooks::Host for State {
             W::Give(item) => Ask::Give(super::values::wasm_item(self.owner, item.name, item.count, item.values)),
             W::Throw((item, at)) => Ask::Throw(super::values::wasm_item(self.owner, item.name, item.count, item.values), at),
             W::Ride(on) => Ask::More(More::Ride(on)),
+            W::OpenHeld(hand) => Ask::More(More::OpenHeld(hook_wire::from_hand(hand))),
+            W::OpenWorn(slot) => Ask::More(More::OpenWorn(slot)),
+            W::Stow(item) => Ask::Stow(super::values::wasm_item(self.owner, item.name, item.count, item.values)),
             W::WearOut((hand, n)) => Ask::WearOut { hand: hook_wire::from_hand(hand), n },
             W::WearHeld((hand, slot)) => Ask::WearHeld { hand: hook_wire::from_hand(hand), slot },
             W::WearNew((slot, item)) => Ask::WearNew { slot, item: super::values::wasm_item(self.owner, item.name, item.count, item.values) },
@@ -3178,6 +3210,10 @@ impl weld::api::hooks::HostHeldItem for State {
     }
     fn in_tag(&mut self, r: Resource<Held>, tag: String) -> bool {
         self.lent(&r).is_some_and(|h| h.in_tag(&tag))
+    }
+    fn kept(&mut self, r: Resource<Held>) -> Vec<(String, Resource<Held>)> {
+        let inside = self.lent(&r).map(Held::kept).unwrap_or_default();
+        inside.into_iter().map(|(slot, held)| (slot, self.lend(held))).collect()
     }
     fn data(&mut self, r: Resource<Held>, key: String) -> Option<Vec<u8>> {
         super::values::wasm_get(self.owner, self.lent(&r)?, &key)
@@ -5072,6 +5108,7 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                         KeepsCall::TakeOnly => b.take_only(),
                         KeepsCall::Slots(name, count) => b.slots(&name, count),
                         KeepsCall::Holds => b.keeps_items_when_broken(),
+                        KeepsCall::InHand => b.opens_in_hand(),
                         KeepsCall::Shows(slot, x, y, z) => b.shows(&slot, x, y, z),
                         KeepsCall::ShownSize(blocks) => b.size(blocks),
                         KeepsCall::ShownFlat => b.flat(),
@@ -5107,6 +5144,9 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 }
                 if let Some((how, on_hit)) = spec.throws {
                     b = b.throws(|_| super::thrown::ThrowBuilder::package(how, on_hit));
+                }
+                if let Some(h) = spec.keeps {
+                    b = b.keeps(menus.get(h as usize).copied().unwrap_or(super::menus::ModMenu(None)));
                 }
                 for (slot, worn, hooks) in spec.worn {
                     b = b.extra_slot(&slot, |_| super::worn_code::WornBuilder::package(worn, hooks));
@@ -5629,7 +5669,13 @@ pub(crate) mod tests {
         load_packages(&mut reg, vec![package], &[]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         let keys: Vec<_> = reg.out.client.iter().map(|c| c.id.to_string()).collect();
-        assert_eq!(keys, ["hello_wasm:glow_bug_spawn_egg", "hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal", "hello_wasm:tin_isles_portal", "hello_wasm:band", "hello_wasm:dial", "hello_wasm:wire", "hello_wasm:bench", "hello_wasm:tin_bricks", "hello_wasm:tin_bricks", "hello_wasm:tin_brick_stairs", "hello_wasm:tin_brick_stairs", "hello_wasm:tin_brick_wall", "hello_wasm:tin_brick_wall", "hello_wasm:tin_log", "hello_wasm:tin_log", "hello_wasm:tin_wood", "hello_wasm:tin_wood", "hello_wasm:stripped_tin_log", "hello_wasm:stripped_tin_log", "hello_wasm:stripped_tin_wood", "hello_wasm:stripped_tin_wood", "hello_wasm:tin_planks", "hello_wasm:tin_planks", "hello_wasm:tin_stairs", "hello_wasm:tin_stairs", "hello_wasm:tin_slab", "hello_wasm:tin_slab", "hello_wasm:tin_fence", "hello_wasm:tin_fence", "hello_wasm:tin_fence_gate", "hello_wasm:tin_fence_gate", "hello_wasm:tin_door", "hello_wasm:tin_door", "hello_wasm:tin_trapdoor", "hello_wasm:tin_trapdoor", "hello_wasm:tin_pressure_plate", "hello_wasm:tin_pressure_plate", "hello_wasm:tin_leaves", "hello_wasm:tin_leaves", "hello_wasm:tin_sapling", "hello_wasm:tin_sapling", "hello_wasm:tin_beam", "hello_wasm:tin_post", "hello_wasm:tin_pickaxe", "hello_wasm:tin_boots", "hello_wasm:tin_tea", "hello_wasm:tin_sprout", "hello_wasm:tin_seeds", "hello_wasm:tin_dart", "hello_wasm:tin_wings"]);
+        assert_eq!(keys, ["hello_wasm:glow_bug_spawn_egg", "hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal", "hello_wasm:tin_isles_portal", "hello_wasm:band", "hello_wasm:dial", "hello_wasm:wire", "hello_wasm:bench", "hello_wasm:tin_bricks", "hello_wasm:tin_bricks", "hello_wasm:tin_brick_stairs", "hello_wasm:tin_brick_stairs", "hello_wasm:tin_brick_wall", "hello_wasm:tin_brick_wall", "hello_wasm:tin_log", "hello_wasm:tin_log", "hello_wasm:tin_wood", "hello_wasm:tin_wood", "hello_wasm:stripped_tin_log", "hello_wasm:stripped_tin_log", "hello_wasm:stripped_tin_wood", "hello_wasm:stripped_tin_wood", "hello_wasm:tin_planks", "hello_wasm:tin_planks", "hello_wasm:tin_stairs", "hello_wasm:tin_stairs", "hello_wasm:tin_slab", "hello_wasm:tin_slab", "hello_wasm:tin_fence", "hello_wasm:tin_fence", "hello_wasm:tin_fence_gate", "hello_wasm:tin_fence_gate", "hello_wasm:tin_door", "hello_wasm:tin_door", "hello_wasm:tin_trapdoor", "hello_wasm:tin_trapdoor", "hello_wasm:tin_pressure_plate", "hello_wasm:tin_pressure_plate", "hello_wasm:tin_leaves", "hello_wasm:tin_leaves", "hello_wasm:tin_sapling", "hello_wasm:tin_sapling", "hello_wasm:tin_sign", "hello_wasm:tin_wall_sign", "hello_wasm:tin_sign", "hello_wasm:tin_hanging_sign", "hello_wasm:tin_wall_hanging_sign", "hello_wasm:tin_hanging_sign", "hello_wasm:tin_beam", "hello_wasm:tin_post", "hello_wasm:tin_pickaxe", "hello_wasm:tin_boots", "hello_wasm:tin_tea", "hello_wasm:tin_sprout", "hello_wasm:tin_seeds", "hello_wasm:tin_dart", "hello_wasm:tin_wings", "hello_wasm:tin_pouch"]);
+        // its bags: an item, and a block that opens in the hand
+        crate::mods::weld_api::kept::bag::add_blocks(&mut reg);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let mut bags: Vec<_> = reg.out.bags.values().map(|b| (b.own.as_ref().map(|k| k.path.to_string()), reg.out.menus[b.menu].layout.id.path.to_string())).collect();
+        bags.sort();
+        assert_eq!(bags, [(None, "crate".to_owned()), (Some("tin_pouch".to_owned()), "tin_pouch".to_owned())]);
         assert_eq!(reg.out.client.iter().find(|c| c.id.path == "tin_seeds").unwrap().places.as_ref().map(ToString::to_string).as_deref(), Some("hello_wasm:tin_sprout"));
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         // its sound and particle, and the block that uses the sound (0.1.19)
@@ -5650,7 +5696,7 @@ pub(crate) mod tests {
         items.sort();
         // A set's old name goes for each of its pieces.
         let (tin, items): (Vec<_>, Vec<_>) = items.into_iter().partition(|(_, new)| new.path.contains("tin_"));
-        assert!(tin.len() == 14 && tin.contains(&(name("stripped_old_tin_log"), name("stripped_tin_log"))), "{tin:?}");
+        assert!(tin.len() == 16 && tin.contains(&(name("stripped_old_tin_log"), name("stripped_tin_log"))), "{tin:?}");
         assert_eq!(items, [(name("old_bug_spawn_egg"), name("glow_bug_spawn_egg")), (name("old_dust"), name("glow_dust"))]);
         // its effects and potion
         use crate::mods::weld_api::effects::{EffectKind, PotionDef};
@@ -6247,6 +6293,53 @@ pub(crate) mod tests {
         menu.on_tick(&two);
         assert!(two.inventory.lock().get_selected_item().is_empty(), "in the screen now");
         assert!(!owner.is_off());
+    }
+
+    /// A package's bag (9m-1): the button's hook changes the stack in the hand, and what it stows goes into another bag.
+    #[test]
+    fn a_packages_bag_is_written_after_its_hooks() {
+        use steel_registry::item_stack::ItemStack;
+        use steel_registry::vanilla_items::DIAMOND;
+
+        use crate::mods::weld_api::entities::said_to;
+        use crate::mods::weld_api::kept::bag::{self, Bag, Place};
+        use crate::mods::weld_api::menus;
+
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        let (t, player) = crate::mods::weld_api::asking::tests::field("wasm_bag");
+        crate::mods::weld_api::saved::test_world(&t.world);
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let def: &'static bag::BagDef = Box::leak(Box::new(reg.out.bags.values().find(|b| b.own.is_some()).unwrap().clone()));
+        let item = *reg.out.items.iter().find(|i| i.key.path == "tin_pouch").unwrap();
+        {
+            use crate::inventory::container::Container as _;
+            let mut inventory = player.inventory.lock();
+            inventory.items_mut().fill(ItemStack::empty());
+            inventory.set_selected_slot(0);
+            inventory.items_mut()[0] = ItemStack::with_count(item, 1);
+            inventory.items_mut()[1] = ItemStack::with_count(&DIAMOND, 9);
+            inventory.items_mut()[2] = bag::tests::new("pouch");
+        }
+        let menu = Arc::clone(&reg.out.menus[def.menu]);
+        let held = Bag::new(def, item, &player, Place::Inventory(0));
+        let mut menu = menus::build_over(menu, &player.inventory, 1, None, None, None, Some(held), player.gameprofile.id());
+        menu.clicked(crate::inventory::click::Click::QuickMove { slot: 9 + 27 + 1 }, &player);
+        let _ = said_to(&player);
+        assert!(menu.still_valid(&player) && menu.click_menu_button(0, &player));
+        menu.on_tick(&player);
+        crate::mods::weld_api::happenings::settle();
+        let at = |slot: usize| {
+            use crate::inventory::container::Container as _;
+            player.inventory.lock().items()[slot].clone()
+        };
+        let there = at(0).get(steel_registry::data_components::vanilla_components::CONTAINER).unwrap().items().iter().flatten().map(|t| t.count()).sum::<i32>();
+        assert_eq!((there, said_to(&player)), (8, vec!["8 left, with 0 in it".to_owned()]));
+        assert_eq!(bag::tests::held_by(&at(2)), 2, "stowed in the woven mod's pouch");
+        drop(t);
     }
 
     /// A package's screen (8c-3): registered with the woven builder, its button and tick hooks run in the

@@ -313,7 +313,12 @@ pub(crate) fn recipes(registered: &Registered, files: &mut Vec<DataFile>) {
     }
 }
 
-const WORN: [&str; 3] = ["humanoid", "humanoid_leggings", "humanoid_baby"];
+const WORN: [&str; 4] = ["humanoid", "humanoid_leggings", "humanoid_baby", "wings"];
+
+/// What's worn in an extra slot and drawn as wings: the item, and the picture's name.
+fn wings(registered: &Registered) -> impl Iterator<Item = (&Identifier, &Identifier)> {
+    registered.slots.wearable().filter_map(|(_, how)| Some((&how.item, how.wings.as_ref()?)))
+}
 
 fn worn_picture(id: &Identifier, layer: &str) -> String {
     format!("assets/{}/textures/entity/equipment/{layer}/{}.png", id.namespace, id.path)
@@ -335,13 +340,13 @@ pub(crate) fn add_files(registered: &Registered, files: &mut BTreeMap<String, Ve
             put(files, format!("assets/{owner}/items/{name}.json"), json!({ "model": { "type": "minecraft:model", "model": format!("{owner}:item/{name}") } }));
         }
     }
-    for made in &registered.gear {
-        if let Some(id) = &made.worn_texture {
-            let layers: serde_json::Map<String, Value> =
-                WORN.iter().filter(|l| files.contains_key(&worn_picture(id, l))).map(|l| ((*l).to_owned(), json!([{ "texture": id.to_string() }]))).collect();
-            if !layers.is_empty() {
-                put(files, format!("assets/{}/equipment/{}.json", id.namespace, id.path), json!({ "layers": layers }));
-            }
+    let mut seen: Vec<&Identifier> = registered.gear.iter().filter_map(|m| m.worn_texture.as_ref()).chain(wings(registered).map(|(_, id)| id)).collect();
+    seen.dedup();
+    for id in seen {
+        let layers: serde_json::Map<String, Value> =
+            WORN.iter().filter(|l| files.contains_key(&worn_picture(id, l))).map(|l| ((*l).to_owned(), json!([{ "texture": id.to_string() }]))).collect();
+        if !layers.is_empty() {
+            put(files, format!("assets/{}/equipment/{}.json", id.namespace, id.path), json!({ "layers": layers }));
         }
     }
 }
@@ -358,6 +363,13 @@ pub(crate) fn warnings(registered: &Registered, assets: &[(&str, &[u8])]) -> Vec
         let path = worn_picture(id, if made.gear == Some(Gear::Leggings) { "humanoid_leggings" } else { "humanoid" });
         if !has(&path) {
             out.push(format!("mod `{}`: item \"{}:{}\" isn't seen when worn: there's no {path}", made.owner, made.owner, made.name));
+        }
+    }
+    // Another mod's or vanilla's picture isn't looked for.
+    for (item, id) in wings(registered).filter(|(item, id)| item.namespace == id.namespace) {
+        let path = worn_picture(id, "wings");
+        if !has(&path) && !has(&format!("assets/{}/equipment/{}.json", id.namespace, id.path)) {
+            out.push(format!("mod `{}`: the wings of item \"{item}\" aren't seen: there's no {path}", item.namespace));
         }
     }
     out

@@ -441,7 +441,7 @@ pub mod weld_mod {
     /// Extra slots to wear things in: their builder, how an item is worn, and what its hooks get (`Registrar::extra_slot`, `ItemBuilder::extra_slot`).
     pub mod worn {
         pub use super::super::weld_api::worn::SlotBuilder;
-        pub use super::super::weld_api::worn_code::{Worn, WornBuilder, WornContext};
+        pub use super::super::weld_api::worn_code::{BodyPart, Worn, WornBuilder, WornContext};
     }
 
     /// Mobs: their builder and handle, and what one is, does and sounds like (`Registrar::mob`).
@@ -520,7 +520,7 @@ pub mod weld_mod {
         pub use super::events::Verdict;
         pub use super::attributes::{Change, ModAttribute, WornIn};
         pub use super::effects::{EffectContext, ModEffect, ModPotion};
-        pub use super::worn::{Worn, WornBuilder, WornContext};
+        pub use super::worn::{BodyPart, Worn, WornBuilder, WornContext};
         pub use super::mobs::{MobKind, MobSounds, ModMob, Spawn};
         pub use super::dimensions::{Land, ModDimension, Portal};
         pub use super::asking::{FoundEvent, GameMode, LookedAt, ModCarried, ModSearch, Vec3};

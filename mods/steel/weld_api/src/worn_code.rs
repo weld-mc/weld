@@ -46,7 +46,8 @@ use super::worn::{Slots, WornContainer, WornStore, slots, store};
 
 #[path = "worn_model.rs"]
 mod words;
-pub use words::WornSpec;
+pub use words::{BodyPart, WornSpec};
+pub(crate) use words::Drawn;
 
 /// A hook of something worn.
 pub type WornHook = dyn Fn(&WornContext<'_>) + Send + Sync;
@@ -134,6 +135,8 @@ pub(crate) struct WornDef {
     pub(crate) modifiers: Vec<(AttributeRef, AttributeModifierOperation, f64)>,
     /// With the game's level, from 0.
     pub(crate) effects: Vec<(MobEffectRef, i32)>,
+    /// What it's drawn as, folded or spread as an elytra.
+    pub(crate) wings: Option<Identifier>,
 }
 
 impl std::fmt::Debug for WornDef {
@@ -173,10 +176,21 @@ pub(crate) fn resolve(reg: &mut Registrar<'_>, item: ItemRef, slot: &str, worn: 
             effects.push((found, i32::try_from(level - 1).unwrap_or(0)));
         }
     }
+    if spec.drawn.iter().any(|d| !d.fits()) {
+        errors.push("drawn_on: a place is at most 4 blocks from its joint, and a scale more than 0 and at most 4; `.drawn_scale` and `.drawn_turned` come after a `.drawn_on`".to_owned());
+    }
+    let wings = spec.wings.as_ref().and_then(|name| {
+        let full = if name.contains(':') { name.clone() } else { format!("{}:{name}", reg.owner) };
+        let id = full.parse().ok();
+        if id.is_none() {
+            errors.push(format!("drawn_as_wings: \"{name}\" isn't a picture's name, as \"ruby_wings\""));
+        }
+        id
+    });
     for e in errors {
         reg.error(format_args!("item \"{}\": extra_slot(\"{slot}\"): {e}", item.key));
     }
-    WornDef { item: item.key.clone(), owner: ModRef::of(reg.owner), spec, hooks, modifiers, effects }
+    WornDef { item: item.key.clone(), owner: ModRef::of(reg.owner), spec, hooks, modifiers, effects, wings }
 }
 
 impl Registrar<'_> {
@@ -310,6 +324,38 @@ type Ended = Vec<(MobEffectRef, i32)>;
 
 fn def_of(slots: &Slots, place: usize, stack: &ItemStack) -> Option<Arc<WornDef>> {
     slots.at(place).and_then(|(def, _)| slots.parts(def, stack.item)).cloned()
+}
+
+impl WornSpec {
+    /// Whether others see it on who wears it.
+    pub(crate) fn is_drawn(&self) -> bool {
+        !self.drawn.is_empty() || self.wings.is_some()
+    }
+}
+
+impl Drawn {
+    fn fits(&self) -> bool {
+        self.at.iter().all(|n| n.abs() <= 4.0) && self.scale > 0.0 && self.scale <= 4.0 && self.turned.iter().all(|n| n.is_finite())
+    }
+}
+
+impl BodyPart {
+    /// As Weld Client reads it.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Head => "head",
+            Self::Torso => "torso",
+            Self::RightArm => "right_arm",
+            Self::LeftArm => "left_arm",
+            Self::RightLeg => "right_leg",
+            Self::LeftLeg => "left_leg",
+        }
+    }
+}
+
+/// Whether others see this item in this place.
+pub(crate) fn is_drawn(place: usize, stack: &ItemStack) -> bool {
+    slots().at(place).and_then(|(def, _)| slots().parts(def, stack.item)).is_some_and(|how| how.spec.is_drawn())
 }
 
 impl State {
@@ -488,6 +534,7 @@ pub(crate) fn tick(player: &Player) {
             super::hud::send_weld(player, "worn", &[u8::from(glides)]);
         }
         if gave {
+            super::seen::refresh(player);
             no_more_than_full(player);
         }
     }
@@ -516,6 +563,7 @@ pub(crate) fn dropped(player: &Player, before: Vec<ItemStack>, store: &WornStore
     for (effect, level) in ended {
         end(player, effect, level);
     }
+    super::seen::refresh(player);
     run(player, store, calls);
 }
 
@@ -658,15 +706,22 @@ fn from_hand(player: &Player, hand: InteractionHand, places: impl Iterator<Item 
 }
 
 /// Hook (`after` the `use_item` call in `Player::handle_use_item`): when nothing else came of the right-click, an item a mod made to be worn
-/// is put on.
+/// is put on, and a bag is opened.
 pub fn worn_by_use<P>(player: &Arc<Player>, packet: &P, result: &mut InteractionResult)
 where
     P: UsedHand,
 {
-    if !matches!(result, InteractionResult::Pass) || slots().defs.is_empty() || player.game_mode() == GameType::Spectator {
+    if !matches!(result, InteractionResult::Pass) || player.game_mode() == GameType::Spectator {
         return;
     }
     let hand = packet.hand();
+    if super::kept::bag::used(player, hand) {
+        *result = InteractionResult::Success;
+        return;
+    }
+    if slots().defs.is_empty() {
+        return;
+    }
     let stack = player.inventory.lock().get_item_in_hand(hand).clone();
     let places = slots().made_for(stack.item);
     if stack.is_empty() || places.is_empty() || player.is_item_on_cooldown(&stack) {
@@ -698,6 +753,11 @@ pub(crate) enum Move {
     New(ItemStack),
     TakeOff(u32),
     Remove(u32),
+}
+
+/// The places of the slots of this name.
+pub(crate) fn places(slot: &str) -> std::ops::Range<usize> {
+    named(slot).map_or(0..0, |def| slots().defs[def].first..slots().defs[def].first + slots().defs[def].count)
 }
 
 /// Does it, in the slots of this name.

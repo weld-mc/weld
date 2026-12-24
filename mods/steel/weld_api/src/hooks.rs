@@ -191,6 +191,12 @@ impl Held {
     pub fn in_tag(&self, tag: &str) -> bool {
         super::asking::tag(tag).is_some_and(|tag| REGISTRY.items.is_in_tag(self.stack.item, &tag))
     }
+
+    /// What's in it, for a bag (`ItemBuilder::keeps`) or a filled crate (`keeps_items_when_broken`): each slot with something in it.
+    #[must_use]
+    pub fn kept(&self) -> Vec<(String, Self)> {
+        super::kept::bag::inside(&self.stack).into_iter().map(|(slot, stack)| (slot, Self::new(stack))).collect()
+    }
 }
 
 /// A block state a hook looks at.

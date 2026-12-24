@@ -69,6 +69,7 @@ use super::menus::{Accepts, Layout, ModMenu, PLAYER, valid_name};
 use super::recipe_kinds::{KindRecipe, ModRecipeKind};
 use slots::{Cooked, Purse, same_stack};
 
+pub(crate) mod bag;
 pub(crate) mod moving;
 pub(crate) mod slots;
 
@@ -164,6 +165,8 @@ pub struct KeptBlock {
     pub(crate) layout: Arc<KeptLayout>,
     /// The screen it keeps (`.keeps`), by number.
     pub(crate) menu: Option<usize>,
+    /// Its item opens with a right-click in the air (`opens_in_hand`).
+    pub(crate) in_hand: bool,
     /// The name players see (its item's).
     name: TextComponent,
     owner: ModRef,
@@ -183,6 +186,8 @@ pub(crate) struct Keeps {
     /// How many slots the last `.slot` or `.slots` made, for the rules that follow it; 0 after another call.
     last_slots: usize,
     pub(crate) holds: bool,
+    /// Its item opens in the hand.
+    pub(crate) in_hand: bool,
     /// By the slot's name; its number comes with the layout.
     shows: Vec<(String, Shown)>,
     errors: Vec<String>,
@@ -243,12 +248,15 @@ impl Keeps {
     /// The block's layout and its screen; `None` when it keeps nothing and has no `on_block_tick` (`ticks`: it needs a
     /// block entity either way), `Err` with every mistake.
     pub(crate) fn plan(mut self, reg: &mut super::Registrar<'_>, key: &Identifier, ticks: bool) -> Result<Option<(KeptLayout, Option<usize>)>, Vec<String>> {
-        if !ticks && !self.holds && self.shows.is_empty() && self.menus.is_empty() && self.slots.is_empty() && self.numbers.is_empty() {
+        if !ticks && !self.holds && !self.in_hand && self.shows.is_empty() && self.menus.is_empty() && self.slots.is_empty() && self.numbers.is_empty() {
             return if self.errors.is_empty() { Ok(None) } else { Err(self.errors) };
         }
         let mut problems = std::mem::take(&mut self.errors);
         if self.holds && self.menus.is_empty() && self.slots.is_empty() && self.numbers.is_empty() {
             problems.push("keeps_items_when_broken needs something it keeps (`keeps`, `slot` or `number`)".to_owned());
+        }
+        if self.in_hand && !(self.holds && !self.menus.is_empty()) {
+            problems.push("opens_in_hand needs keeps_items_when_broken and a screen (`keeps`)".to_owned());
         }
         if self.menus.len() > 1 {
             problems.push("keeps more than one screen (a block has one)".to_owned());
@@ -331,8 +339,8 @@ impl std::fmt::Debug for KeptBlock {
 }
 
 impl KeptBlock {
-    pub(crate) fn new(key: Identifier, layout: KeptLayout, menu: Option<usize>, name: TextComponent, owner: ModRef, tick: Option<Hook<BlockTickHook>>) -> Self {
-        Self { key, layout: Arc::new(layout), menu, name, owner, tick }
+    pub(crate) fn new(key: Identifier, layout: KeptLayout, menu: Option<usize>, in_hand: bool, name: TextComponent, owner: ModRef, tick: Option<Hook<BlockTickHook>>) -> Self {
+        Self { key, layout: Arc::new(layout), menu, in_hand, name, owner, tick }
     }
 
     pub(crate) fn key(&self) -> &Identifier {
@@ -679,7 +687,7 @@ impl WeldBlockEntity {
 }
 
 /// Under this key an item's custom data has what a block kept, beside its items.
-const HELD_KEY: &str = "weld:kept";
+pub(crate) const HELD_KEY: &str = "weld:kept";
 
 impl Nameable for WeldBlockEntity {
     fn custom_name(&self) -> Option<TextComponent> {
@@ -793,27 +801,16 @@ impl BlockEntity for WeldBlockEntity {
         }
         let (contents, custom) = (components.get_or_default(CONTAINER, ItemContainerContents::empty()), components.get(CUSTOM_DATA));
         let _ = components.get(MAX_STACK_SIZE);
-        let data = custom.as_ref().and_then(|c| c.as_compound().compound(HELD_KEY));
-        // By name, where the item says (an item from a command doesn't): the mod may have reordered its slots since.
-        let names: Vec<String> = data.and_then(|d| d.list("slots")).and_then(|l| l.strings()).into_iter().flatten().map(|s| s.to_string()).collect();
-        let layout = &self.store.layout;
+        let found = bag::read(&self.store.layout, &contents, custom.as_ref());
         let mut container = self.store.items.lock();
         let mut leftovers = self.leftovers.lock();
-        container.items.fill(ItemStack::empty());
+        container.items = found.items;
         self.unseen.store(true, Ordering::Release);
-        leftovers.clear();
-        for (i, stack) in contents.items().iter().enumerate().filter_map(|(i, t)| Some((i, t.as_ref()?.create()))) {
-            let slot = names.get(i).map_or_else(|| layout.slots.get(i).map(|s| s.name.clone()).unwrap_or_default(), Clone::clone);
-            match layout.slots.iter().position(|s| s.name == slot) {
-                Some(at) if container.items[at].is_empty() => container.items[at] = stack,
-                _ => leftovers.push(Leftover { slot, at: 0, stack }),
-            }
+        *leftovers = found.leftovers.into_iter().map(|(slot, stack)| Leftover { slot, at: 0, stack }).collect();
+        for (value, n) in self.store.numbers.iter().zip(found.numbers) {
+            value.store(n, Ordering::Relaxed);
         }
-        let numbers = data.and_then(|d| d.compound("numbers"));
-        for (number, value) in layout.numbers.iter().zip(&*self.store.numbers) {
-            value.store(numbers.and_then(|c| c.int(&number.name)).unwrap_or(0).clamp(0, number.max), Ordering::Relaxed);
-        }
-        self.store.signal.store(data.and_then(|d| d.int("signal")).map_or(-1, |n| n.clamp(0, 15)), Ordering::Relaxed);
+        self.store.signal.store(found.signal, Ordering::Relaxed);
         self.store.wake();
     }
 
@@ -874,6 +871,8 @@ pub struct Kept {
     layout: Arc<KeptLayout>,
     /// The block, for a block's; `None` for a screen's own container.
     store: Option<Arc<KeptStore>>,
+    /// The bag, for a bag's screen: its stack is written with the last word of the hook.
+    bag: Option<Arc<bag::Bag>>,
     storage: ContainerId,
     /// Shared in a `Batch`.
     guard: Rc<RefCell<ContainerLockGuard>>,
@@ -908,12 +907,21 @@ impl Kept {
         let signal = Cell::new(store.as_ref().map_or(-1, |s| s.signal.load(Ordering::Relaxed)));
         let wakes = store.as_ref().map_or(0, |s| s.wakes.load(Ordering::SeqCst));
         let (changed, sleep) = (Cell::new(false), Cell::new(None));
-        Some(Self { layout, store, storage, guard, numbers, signal, changed, sleep, wakes, working: false, player: None, sends: RefCell::default() })
+        Some(Self { layout, store, bag: None, storage, guard, numbers, signal, changed, sleep, wakes, working: false, player: None, sends: RefCell::default() })
     }
 
     /// For a hook about a player: `put_held` and `give` work on their inventory, which must be locked with it.
     pub(crate) fn with_player(mut self, player: &Player, hand: Hand) -> Self {
         self.player = Some((ContainerRef::from(&player.inventory).container_id(), hand, player.has_infinite_materials()));
+        self
+    }
+
+    /// For a bag's screen.
+    pub(crate) fn with_bag(mut self, bag: Option<Arc<bag::Bag>>) -> Self {
+        if let Some(bag) = &bag {
+            self.signal.set(bag.signal());
+        }
+        self.bag = bag;
         self
     }
 
@@ -973,7 +981,10 @@ impl Kept {
     /// The hook is done (or failed: its slot changes stay, each is whole): writes the numbers, lets go of the locks,
     /// then tells the block. Returns the numbers.
     pub(crate) fn finish(self) -> Vec<i32> {
-        let numbers = self.numbers.iter().map(Cell::get).collect();
+        let numbers: Vec<i32> = self.numbers.iter().map(Cell::get).collect();
+        if let Some(bag) = &self.bag {
+            bag.write(&mut self.guard.borrow_mut(), &numbers, self.signal.get());
+        }
         if let Some(news) = self.settle() {
             news.tell();
         }

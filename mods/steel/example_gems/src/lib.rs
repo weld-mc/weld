@@ -279,6 +279,8 @@ pub fn register(reg: &mut Registrar) {
         .drops(Loot::itself())
         .keeps(inside)
         .keeps_items_when_broken()
+        // Step 9m-1: and a right-click in the air opens it without putting it down.
+        .opens_in_hand()
         .register();
     reg.block_item(ruby_crate);
     reg.block_tag("minecraft:mineable/axe", ruby_crate);
@@ -598,7 +600,18 @@ pub fn register(reg: &mut Registrar) {
         })
     }).register();
     reg.extra_slot("back").register();
-    reg.item("ruby_wings").copy_of("minecraft:gold_nugget").durability(300).repaired_with("example_gems:ruby").extra_slot("back", |w| w.glides()).register();
+    reg.item("ruby_wings").copy_of("minecraft:gold_nugget").durability(300).repaired_with("example_gems:ruby").extra_slot("back", |w| w.glides().drawn_as_wings("ruby_wings")).register();
+
+    // Step 9m-1: a bag. A right-click opens it, a sneaking one puts it on the back, where a key opens it (O).
+    let pouch = reg
+        .menu("ruby_pouch")
+        .slots("items", 8, 18, 9, 2)
+        .player_inventory(8, 66)
+        .shift_click("items", "player", Fill::Backward)
+        .shift_click("player", "items", Fill::Forward)
+        .register();
+    reg.item("ruby_pouch").copy_of("minecraft:leather").keeps(pouch).extra_slot("back", |w| w.drawn_on(BodyPart::Torso, 0.0, -0.35, -0.2)).register();
+    reg.key("pouch").name("Open the pouch on your back").default_key("key.keyboard.o").on_pressed(|ctx| ctx.player().open_worn("back")).register();
 
     // Step 9l-7: a crop. Ruby seeds grow on farmland as wheat does, in three steps, and give a ruby when ripe (its loot table asks for the age).
     let sprout = reg.block("ruby_sprout").copy_of("minecraft:wheat").crop(3).register();

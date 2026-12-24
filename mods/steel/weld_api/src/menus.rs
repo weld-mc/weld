@@ -35,6 +35,7 @@ use crate::world::World as SteelWorld;
 
 use super::hooks::{Held, Hook, Limits, ModRef, Pos, World};
 use super::worn_screen::{Shown, WornSlot};
+use super::kept::bag::Bag;
 use super::kept::{Kept, KeptBlock, KeptLayout, KeptStore, Viewer, slots};
 
 /// Button presses waiting in one menu; more are dropped (bug P1).
@@ -633,9 +634,8 @@ pub fn has_client(player: &Player) -> bool {
 
 // ---- Opening ----
 
-/// Whether a mod screen can open for the player: not without Weld Client, with its mod switched off, when it failed
-/// to register, or from another block than the one that keeps it. `from` is the block it's opened from.
-pub(crate) fn can_open(menu: ModMenu, player: &Player, from: Option<BlockRef>) -> bool {
+/// The same for a bag's own screen, opened by its item.
+pub(crate) fn can_open_bag(menu: ModMenu, player: &Player) -> bool {
     let Some(def) = menu.def() else { return false };
     if def.owner.is_off() {
         return false;
@@ -644,8 +644,33 @@ pub(crate) fn can_open(menu: ModMenu, player: &Player, from: Option<BlockRef>) -
         log::debug!("[Weld API] mod `{}`: menu {} not opened for {}: no Weld Client", def.owner.id(), def.layout.id, player.gameprofile.name());
         return false;
     }
+    true
+}
+
+/// Opens a bag's screen (`can_open_bag`); `bag` finds the bag once the screen before it has closed.
+pub(crate) fn open_bag(menu: ModMenu, title: TextComponent, player: &Player, bag: impl FnOnce(&Player) -> Arc<Bag> + Send + 'static) {
+    let Some(def) = menu.def().cloned() else { return };
+    player.open_menu(title, move |context| {
+        let bag = bag(context.player);
+        build_over(def, &context.player.inventory, context.container_id, None, None, None, Some(bag), context.player.gameprofile.id())
+    });
+}
+
+/// Whether a mod screen can open for the player: not without Weld Client, with its mod switched off, when it failed
+/// to register, or from another block than the one that keeps it. `from` is the block it's opened from.
+pub(crate) fn can_open(menu: ModMenu, player: &Player, from: Option<BlockRef>) -> bool {
+    let Some(def) = menu.def().filter(|_| can_open_bag(menu, player)) else { return false };
     let keeps = |b: &KeptBlock| b.menu == menu.0;
-    let kept_somewhere = super::registered().is_some_and(|r| r.kept.values().any(keeps));
+    let registered = super::registered();
+    if registered.is_some_and(|r| r.bags.values().any(|b| Some(b.menu) == menu.0)) && from.is_none() {
+        log::warn!(
+            "[Weld API] mod `{}`: menu {} not opened: an item keeps it, so it opens with `player.open_held(hand)` or `player.open_worn(slot)`",
+            def.owner.id(),
+            def.layout.id
+        );
+        return false;
+    }
+    let kept_somewhere = registered.is_some_and(|r| r.kept.values().any(keeps));
     if kept_somewhere && !from.and_then(KeptBlock::of).is_some_and(keeps) {
         log::warn!("[Weld API] mod `{}`: menu {} not opened: only the block that keeps it can open it", def.owner.id(), def.layout.id);
         return false;
@@ -682,14 +707,34 @@ pub(crate) fn build(
     worn: Option<Arc<Shown>>,
     player_id: Uuid,
 ) -> Menu {
+    build_over(def, inventory, container_id, from, kept, worn, None, player_id)
+}
+
+/// `build`, or over what a bag holds.
+#[expect(clippy::too_many_arguments, reason = "each is another thing a screen may be over")]
+pub(crate) fn build_over(
+    def: Arc<MenuDef>,
+    inventory: &steel_utils::locks::Shared<crate::player::player_inventory::PlayerInventory>,
+    container_id: u8,
+    from: Option<(BlockPos, BlockRef)>,
+    kept: Option<Arc<KeptStore>>,
+    worn: Option<Arc<Shown>>,
+    bag: Option<Arc<Bag>>,
+    player_id: Uuid,
+) -> Menu {
     let layout = &def.layout;
     // A block's container has the screen's slots first, in the same order (`KeptLayout`).
-    let backing = kept.as_ref().map(|k| k.container.clone()).or_else(|| worn.as_ref().map(|w| w.store.container.clone()));
+    let backing = kept.as_ref().map(|k| k.container.clone()).or_else(|| worn.as_ref().map(|w| w.store.container.clone())).or_else(|| bag.as_ref().map(|b| b.container.clone()));
     let container = backing.unwrap_or_else(|| ContainerRef::from(SimpleContainer::new(layout.slots.len()).into_shared()));
     let storage = container.container_id();
     let mut b = SteelMenuBuilder::new(def.menu_type, container_id);
+    if let Some(bag) = &bag {
+        // Its stack is written after a click under the menu's own locks, whether or not the screen shows the inventory.
+        b.register_container(bag.home.clone());
+        b.register_container(ContainerRef::from(inventory));
+    }
     // A grid is one section, so shift-clicks fill it as vanilla fills a chest (bug F14: the client does the same).
-    let holds = kept.as_ref().is_some_and(|k| k.layout.holds);
+    let holds = bag.is_some() || kept.as_ref().is_some_and(|k| k.layout.holds);
     let parts = layout.parts();
     let kind = |at: &std::ops::Range<usize>| match &worn {
         Some(shown) => {
@@ -700,7 +745,7 @@ pub(crate) fn build(
     };
     let sections: Vec<Section> = parts.iter().map(|(_, at)| b.section_at(&container, at.clone(), kind(at))).collect();
     let player = layout.player_inventory.map(|_| b.player_inventory(inventory));
-    let numbers = kept.as_ref().map(|k| k.numbers()).unwrap_or_default();
+    let numbers = kept.as_ref().map(|k| k.numbers()).or_else(|| bag.as_ref().map(|b| b.numbers())).unwrap_or_default();
     let bar = |i: usize| numbers.get(i).map_or(0, |&n| i16::try_from(n).unwrap_or(i16::MAX));
     let data: Vec<DataSlot> = (0..layout.progress.len()).map(|i| b.data_slot(bar(i))).collect();
     let section = |name: &str| sections[parts.iter().position(|(n, _)| *n == name).expect("checked at registration")];
@@ -731,12 +776,12 @@ pub(crate) fn build(
             b.route([p.main(), p.hotbar()], targets, fill(f));
         }
     }
-    // Everything in the screen's own slots goes back to the player on close; a block keeps its (bug F2), and what's worn stays on.
-    if kept.is_none() && worn.is_none() && !sections.is_empty() {
+    // Everything in the screen's own slots goes back to the player on close; a block or bag keeps its (bug F2), and what's worn stays on.
+    if kept.is_none() && worn.is_none() && bag.is_none() && !sections.is_empty() {
         b.drain(sections.clone());
     }
     let viewer = kept.as_ref().map(|k| Viewer::new(k, player_id));
-    b.build(WeldMenuKind { def, storage, data, pending: Vec::new(), from, kept, worn, _viewer: viewer })
+    b.build(WeldMenuKind { def, storage, data, pending: Vec::new(), from, kept, worn, bag, _viewer: viewer })
 }
 
 /// `holds`: the block's item holds its items, so shulker boxes and the like stay out (bug F13).
@@ -763,6 +808,8 @@ pub struct WeldMenuKind {
     kept: Option<Arc<KeptStore>>,
     /// For the screen of the extra slots: what the player wears.
     worn: Option<Arc<Shown>>,
+    /// The bag it shows the inside of.
+    bag: Option<Arc<Bag>>,
     /// Counts this screen as one looking at the block, while it's open.
     _viewer: Option<Viewer>,
 }
@@ -811,13 +858,17 @@ impl WeldMenuKind {
         if !self.valid(player) {
             return;
         }
-        let Ok(guard) = behavior.lock_all_containers_with(ContainerRef::from(&player.inventory)) else { return };
-        let (layout, numbers) = match &self.kept {
-            Some(store) => (Arc::clone(&store.layout), store.numbers()),
-            None => (Arc::clone(&self.def.kept), self.data.iter().map(|d| i32::from(d.get(behavior))).collect()),
+        let Ok(mut guard) = behavior.lock_all_containers_with(ContainerRef::from(&player.inventory)) else { return };
+        if self.bag.as_ref().is_some_and(|b| !b.look(&mut guard)) {
+            return;
+        }
+        let (layout, numbers) = match (&self.kept, &self.bag) {
+            (Some(store), _) => (Arc::clone(&store.layout), store.numbers()),
+            (None, Some(bag)) => (Arc::clone(bag.layout()), bag.numbers()),
+            (None, None) => (Arc::clone(&self.def.kept), self.data.iter().map(|d| i32::from(d.get(behavior))).collect()),
         };
         let Some(kept) = Kept::new(layout, self.kept.clone(), self.storage, guard, &numbers) else { return };
-        let kept = kept.with_player(player, super::hooks::Hand::Main);
+        let kept = kept.with_player(player, super::hooks::Hand::Main).with_bag(self.bag.clone());
         let world = player.get_world();
         let ctx = MenuContext { player, world: &world, def: &self.def, from: self.from, kept };
         let done = self.def.owner.enter_writing(hook, Limits::from_settings(), |live| f(live, &ctx));
@@ -848,6 +899,7 @@ impl WeldMenuKind {
     fn valid(&self, player: &Player) -> bool {
         !self.def.owner.is_off()
             && self.worn.as_ref().is_none_or(|w| w.valid(player))
+            && self.bag.as_ref().is_none_or(|b| b.valid(player))
             && match &self.kept {
                 Some(store) => store.container.still_valid(player),
                 None => self.from.is_none_or(|(pos, block)| still_valid_block(&player.get_world(), pos, block, player)),
@@ -876,6 +928,9 @@ impl MenuKind for WeldMenuKind {
         if let Some(store) = &self.kept {
             self.show(behavior, &store.numbers());
         }
+        if let Some(bag) = &self.bag {
+            self.show(behavior, &bag.numbers());
+        }
         if let Some(shown) = &self.worn
             && let Some(worn) = guard.get(self.storage)
         {
@@ -885,6 +940,12 @@ impl MenuKind for WeldMenuKind {
 
     fn still_valid(&self, _behavior: &MenuBehavior, player: &Player) -> bool {
         self.valid(player)
+    }
+
+    fn slots_changed(&mut self, _behavior: &mut MenuBehavior, guard: &mut ContainerLockGuard, _player: &Player) {
+        if let Some(bag) = &self.bag {
+            bag.clicked(guard);
+        }
     }
 }
 
@@ -910,6 +971,7 @@ pub fn menu_removed(menu: &mut Menu, player: &mut &Player) -> Option<()> {
         from: kind.from,
         kept: kind.kept.clone(),
         worn: kind.worn.clone(),
+        bag: kind.bag.clone(),
         _viewer: None,
     };
     runner.run(menu.behavior_mut(), player, false);

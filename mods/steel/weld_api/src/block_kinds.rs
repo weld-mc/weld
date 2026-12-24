@@ -5,10 +5,10 @@
 
 use steel_registry::blocks::BlockRef;
 use steel_registry::{Registry, TaggedRegistryExt as _};
-use steel_utils::Identifier;
+use steel_utils::{Direction, Identifier};
 
 use crate::behavior::ItemBehavior;
-use crate::behavior::items::{BlockItem, DoubleHighBlockItem, PlaceOnWaterBlockItem};
+use crate::behavior::items::{BlockItem, DoubleHighBlockItem, HangingSignItem, PlaceOnWaterBlockItem, StandingAndWallBlockItem};
 
 /// Vanilla's class of a vanilla block, and of its item.
 pub(crate) fn of(source: &Identifier) -> (&'static str, &'static str) {
@@ -19,8 +19,16 @@ pub(crate) fn of(source: &Identifier) -> (&'static str, &'static str) {
 /// vanilla's own. `BlockCopiesTest` in Weld Client has the same list.
 const ONE_OF_A_KIND: &[&str] = &["AmethystClusterBlock", "AttachedStemBlock", "CandleCakeBlock", "FlowerPotBlock", "InfestedBlock", "InfestedRotatedPillarBlock", "StemBlock"];
 
+/// Whether it's one of vanilla's signs, which only a set or a wood copies: their names, items and wall halves go together.
+pub(crate) fn is_sign(source: &Identifier) -> bool {
+    ["StandingSignBlock", "WallSignBlock", "CeilingHangingSignBlock", "WallHangingSignBlock"].contains(&of(source).0)
+}
+
 /// Why `source` can't be copied, if it can't.
 pub(crate) fn problem(registry: &Registry, source: BlockRef) -> Option<&'static str> {
+    if is_sign(&source.key) {
+        return Some("a sign is part of a set: `reg.block_set(..).sign()`, or a `reg.wood(..)`");
+    }
     if registry.block_entity_types.has_block_entity(source) {
         return Some("it needs a block entity, which modded blocks can't have; `.keeps(..)` gives a block of your own something to hold");
     }
@@ -41,11 +49,11 @@ pub(crate) fn can_show(source: &Identifier) -> bool {
 /// what's in `logs`. None that say what it's made of (`oak_logs`, `diamond_ores`, `c:..`): those choose recipes and other mods'
 /// rules. How it's mined is `mined_with`'s.
 const KIND_TAGS: &[&str] = &[
-    "bars", "beds", "buttons", "can_glide_through", "candles", "chains", "climbable", "combination_step_sound_blocks", "crops", "doors",
+    "all_hanging_signs", "all_signs", "bars", "beds", "buttons", "can_glide_through", "candles", "ceiling_hanging_signs", "chains", "climbable", "combination_step_sound_blocks", "crops", "doors",
     "fall_damage_resetting", "fence_gates", "fences", "flowers", "ice", "impermeable", "inside_step_sound_blocks", "lanterns", "leaves", "logs",
     "logs_that_burn", "maintains_farmland", "mob_interactable_doors", "overworld_natural_logs", "planks", "pressure_plates", "rails", "replaceable",
-    "replaceable_by_trees", "saplings", "slabs", "small_flowers", "stairs", "stone_buttons", "stone_pressure_plates", "sword_efficient",
-    "sword_instantly_mines", "trapdoors", "wall_post_override", "walls", "washed_away_by_fluids", "wooden_buttons", "wooden_doors", "wooden_fences",
+    "replaceable_by_trees", "saplings", "signs", "slabs", "small_flowers", "stairs", "standing_signs", "stone_buttons", "stone_pressure_plates", "sword_efficient",
+    "sword_instantly_mines", "trapdoors", "wall_hanging_signs", "wall_post_override", "wall_signs", "walls", "washed_away_by_fluids", "wooden_buttons", "wooden_doors", "wooden_fences",
     "wooden_pressure_plates", "wooden_slabs", "wooden_stairs", "wooden_trapdoors", "wool_carpets",
 ];
 
@@ -59,13 +67,20 @@ pub(crate) fn tags(registry: &Registry, source: BlockRef) -> Vec<&'static str> {
     KIND_TAGS.iter().copied().filter(has).collect()
 }
 
-/// Whether the registry has this tag for items too (`stairs`, but not `climbable`).
-pub(crate) fn for_items(registry: &Registry, tag: &str) -> bool {
-    registry.items.get_tag(&vanilla(tag)).is_some()
+/// The same tag for items, if there is one (`stairs`, but not `climbable`).
+pub(crate) fn for_items(registry: &Registry, tag: &'static str) -> Option<&'static str> {
+    // The one kind whose item tag, by which it burns, is called otherwise.
+    let tag = if tag == "ceiling_hanging_signs" { "hanging_signs" } else { tag };
+    registry.items.get_tag(&vanilla(tag)).map(|_| tag)
 }
 
-/// The item that places a block like `source`: a door's puts down both halves, a lily pad's goes on water.
-pub(crate) fn item(source: BlockRef, block: BlockRef) -> Box<dyn ItemBehavior> {
+/// The item that places a block like `source`: a door's puts down both halves, a lily pad's goes on water, a sign's stands or goes on a wall.
+pub(crate) fn item(source: BlockRef, block: BlockRef, wall: Option<BlockRef>) -> Box<dyn ItemBehavior> {
+    match (of(&source.key).1, wall) {
+        ("HangingSignItem", Some(wall)) => return Box::new(HangingSignItem::new(block, wall)),
+        (_, Some(wall)) => return Box::new(StandingAndWallBlockItem::new(block, wall, Direction::Down)),
+        _ => {}
+    }
     match of(&source.key).1 {
         "DoubleHighBlockItem" => Box::new(DoubleHighBlockItem::new(block)),
         "PlaceOnWaterBlockItem" => Box::new(PlaceOnWaterBlockItem::new(block)),
@@ -87,7 +102,7 @@ mod tests {
     use steel_registry::item_stack::ItemStack;
     use steel_registry::{REGISTRY, RegistryExt as _, vanilla_blocks as v, vanilla_items};
     use steel_utils::types::{GameType, InteractionHand, UpdateFlags};
-    use steel_utils::{BlockPos, ChunkPos, Direction, Downcast as _};
+    use steel_utils::{BlockPos, ChunkPos, Downcast as _};
 
     use super::*;
     use crate::behavior::{BlockHitResult, ITEM_BEHAVIORS, UseOnContext};
@@ -104,7 +119,7 @@ mod tests {
         assert_eq!(tags(&r, &v::OAK_LOG), ["logs", "logs_that_burn", "overworld_natural_logs"]);
         assert_eq!(tags(&r, &v::STONE_BRICK_STAIRS), ["stairs"]);
         assert!(tags(&r, &v::DIAMOND_ORE).is_empty());
-        assert!(for_items(&r, "stairs") && !for_items(&r, "climbable"));
+        assert_eq!((for_items(&r, "stairs"), for_items(&r, "climbable"), for_items(&r, "ceiling_hanging_signs")), (Some("stairs"), None, Some("hanging_signs")));
         for name in KIND_TAGS {
             assert!(r.blocks.get_tag(&vanilla(name)).is_some(), "vanilla has no {name}");
         }

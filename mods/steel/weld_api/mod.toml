@@ -2207,3 +2207,25 @@ target = "crop_block"
 file = "steel-core/src/behavior/blocks/vegetation/crop_block.rs"
 visibility = "crate"
 target = "crop_growth_speed"
+
+# What a player wears and carries is told to who starts to see them (src/seen.rs, step9m.md 2).
+[[inject]]
+file = "steel-core/src/entity/tracker/mod.rs"
+target = "EntityTracker::send_spawn_packets"
+at = "after"
+call = "send_to"
+count = 1
+fn_args = true
+hook = "crate::mods::weld_api::seen::seen_first"
+
+# Vanilla's signs' block entities also go with the mods' signs (step9m.md 3).
+[[inject]]
+file = "steel-registry/src/block_entity_type.rs"
+target = "BlockEntityType::is_valid"
+at = "head"
+hook = "steel_registry::weld::is_sign"
+
+[[widen]]
+file = "steel-registry/src/block_entity_type.rs"
+visibility = "crate"
+target = "BlockEntityTypeRegistry::blocks_with_block_entities"

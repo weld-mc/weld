@@ -104,6 +104,17 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.15.jar` (branch `holiday` t
 | 97 | 9l-9 | Click a ruby golem with an empty hand, walk about with it, up a hill, then sneak | You sit on its shoulders and steer it; it climbs whole blocks; you get off beside it |
 | 98 | 9l-9 | Click a grown ruby beetle, look up and walk, hold the jump key, then land from high up | It flies where you look and up with jump; the landing hurts neither of you |
 | 99 | 9l-9 | Hit a ruby golem and keep more than five blocks away from it | Now and then it throws a ruby dart at you |
+| 100 | 9m-1 | craft a Ruby Pouch (leather, string, a ruby), hold it and right-click; put things in, close, throw it, pick it up, open it | everything is still in it; its tooltip lists it |
+| 101 | 9m-1 | with the pouch open: pick up the pouch itself, press number keys over its slots, press F, throw it (Q) | it never goes into itself; once it left its place the screen closes, nothing doubled or lost |
+| 102 | 9m-1 | sneak and right-click with the pouch, then press O | it's on your back; O opens it there |
+| 103 | 9m-1 | right-click in the air with a Ruby Crate, put things in, then place it | the same things are in the placed crate |
+| 104 | 9m-2 | Put the Ruby Wings in the back slot, press F5 twice, then jump off something and jump again in the air | Red wings, folded; they spread while you glide |
+| 105 | 9m-2 | Wear the Ruby Pouch instead (sneak and right-click) and look at your back; take it off | The pouch is on your back, then it's gone |
+| 106 | 9m-2 | Carry a chest, then a pig, with F5 on (as in the carrying tests above) | It's before your chest with both arms around it, until you put it down |
+| 107 | 9m-2 | With a second player, if there is one: 104 to 106 again, also walking far away and back | They see the same |
+| 108 | 9m-3 | Craft gemwood signs (gemwood planks, a stick) and hanging signs (stripped gemwood logs, chains); put them on the ground, on a wall, under a block, and beside a block | Red signs in the way of the oak ones; the editing screen shows a red sign too |
+| 109 | 9m-3 | Write on one, dye it, use glow ink and then wax on it; leave and come back | The text stays as you made it; a waxed one can't be changed |
+| 110 | 9m-3 | Break each, also by taking the block it's on away | It drops the sign it was put up with |
 
 ## Decided by Claude meanwhile (easy to change)
 

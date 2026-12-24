@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "equipment",
+  "pattern": [
+    "sls",
+    "lRl",
+    "lll"
+  ],
+  "key": {
+    "s": "minecraft:string",
+    "l": "minecraft:leather",
+    "R": "#c:gems/ruby"
+  },
+  "result": {
+    "id": "example_gems:ruby_pouch"
+  }
+}

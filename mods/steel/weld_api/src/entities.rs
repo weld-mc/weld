@@ -54,6 +54,8 @@ pub(crate) enum Do {
     Worn { slot: String, what: Move },
     /// Items for a player.
     Give(ItemStack),
+    /// The same, into their bags first.
+    Stow(ItemStack),
     /// One of an item that's thrown, thrown by it, at somebody or where it looks (`thrown`).
     Throw(ItemStack, Option<Uuid>),
     /// Sits a player down on a block, or lays them down (`seats`), or gets them up.
@@ -85,6 +87,7 @@ pub(crate) enum Ask {
     Send { dimension: String, to: super::dimensions::To },
     WearOut { hand: Hand, n: i32 },
     Give(super::values::Item),
+    Stow(super::values::Item),
     Throw(super::values::Item, Option<String>),
     WearHeld { hand: Hand, slot: String },
     WearNew { slot: String, item: super::values::Item },
@@ -107,7 +110,7 @@ macro_rules! find {
     }};
 }
 
-const fn game_hand(hand: Hand) -> InteractionHand {
+pub(crate) const fn game_hand(hand: Hand) -> InteractionHand {
     match hand {
         Hand::Main => InteractionHand::MainHand,
         Hand::Off => InteractionHand::OffHand,
@@ -149,6 +152,7 @@ impl Ask {
             Self::WearNew { slot, item } => Do::Worn { slot, what: Move::New(item.stack()?) },
             Self::TakeOff { slot, n, destroy } => Do::Worn { slot, what: if destroy { Move::Remove(n) } else { Move::TakeOff(n) } },
             Self::Give(item) => Do::Give(item.stack()?),
+            Self::Stow(item) => Do::Stow(item.stack()?),
             Self::Throw(item, at) => {
                 let stack = item.stack()?;
                 super::thrown::check(&stack)?;
@@ -241,6 +245,15 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
         }
         return;
     }
+    if let Do::Stow(stack) = what {
+        if let Some(player) = entity.as_player() {
+            let rest = super::kept::bag::stow(player, stack);
+            if !rest.is_empty() {
+                player.add_item_or_drop(rest, crate::player::player_inventory::Prediction::ServerOnly);
+            }
+        }
+        return;
+    }
     if let Do::Throw(stack, at) = what {
         let at = at.and_then(|id| find_in(world, &id));
         if super::happenings::may_spawn()
@@ -326,7 +339,7 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
             entity.hurt(world, &source, amount);
         }
         Do::Attribute { attribute, name, to, lasting } => super::attributes::change(living, owner, attribute, &name, to, lasting),
-        Do::Value { .. } | Do::Worn { .. } | Do::WearOut { .. } | Do::Advancement { .. } | Do::Play { .. } | Do::Tell(_) | Do::Send { .. } | Do::Give(_) | Do::Throw(..) | Do::Sit(..) | Do::Sleep(_) | Do::StandUp | Do::Respawn(_) | Do::More(_) => {}
+        Do::Value { .. } | Do::Worn { .. } | Do::WearOut { .. } | Do::Advancement { .. } | Do::Play { .. } | Do::Tell(_) | Do::Send { .. } | Do::Give(_) | Do::Stow(_) | Do::Throw(..) | Do::Sit(..) | Do::Sleep(_) | Do::StandUp | Do::Respawn(_) | Do::More(_) => {}
     }
 }
 
@@ -427,6 +440,19 @@ impl EntityView<'_> {
     /// doesn't fit drops at their feet. Nothing for anyone else.
     pub fn give(&self, item: super::values::Item) {
         self.ask(Ask::Give(item));
+    }
+    /// Gives a player an item, into the first bags they carry or wear that take it (`ItemBuilder::keeps`), else as `give`: a magnet, a
+    /// miner's pouch.
+    pub fn stow(&self, item: super::values::Item) {
+        self.ask(Ask::Stow(item));
+    }
+    /// Opens the bag a player has in a hand, when the hook returns, as a right-click does.
+    pub fn open_held(&self, hand: Hand) {
+        self.more(super::asking::More::OpenHeld(hand));
+    }
+    /// Opens the bag a player wears in an extra slot, by the slot's name: `player.open_worn("back")` from a key.
+    pub fn open_worn(&self, slot: &str) {
+        self.more(super::asking::More::OpenWorn(slot.to_owned()));
     }
     /// Has it throw one of an item that's thrown (`ItemBuilder::throws`), where it looks, when the hook returns. None is taken from it.
     pub fn throw(&self, item: super::values::Item) {

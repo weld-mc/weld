@@ -475,6 +475,9 @@ pub(crate) enum More {
     Take(String, u32),
     /// Another entity's id.
     Ride(String),
+    /// A player's bag, in a hand or an extra slot by its name.
+    OpenHeld(super::hooks::Hand),
+    OpenWorn(String),
 }
 
 impl More {
@@ -515,7 +518,7 @@ pub(crate) fn change(owner: &str, entity: &SharedEntity, what: More) {
                 *mob.mob_base().persistence_required().lock() = stays;
             }
         }
-        More::Mode(_) | More::Feed(..) | More::Xp(_) | More::Take(..) => {
+        More::Mode(_) | More::Feed(..) | More::Xp(_) | More::Take(..) | More::OpenHeld(_) | More::OpenWorn(_) => {
             if let Some(player) = entity.as_player() {
                 change_player(player, what);
             }
@@ -530,6 +533,10 @@ fn change_player(player: &Player, what: More) {
         }
         More::Feed(food, saturation) => player.food_data.lock().add(food, saturation),
         More::Xp(points) => player.give_experience_points(points),
+        More::OpenHeld(hand) => {
+            super::kept::bag::open(player, super::kept::bag::Place::in_hand(player, super::entities::game_hand(hand)));
+        }
+        More::OpenWorn(slot) => super::kept::bag::open_worn(player, &slot),
         More::Take(name, n) if n > 0 => {
             if let Ok(which) = items(&name) {
                 player.clear_or_count_matching_items(&|stack| is_one(&which, stack), i32::try_from(n).unwrap_or(i32::MAX));

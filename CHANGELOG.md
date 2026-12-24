@@ -3,6 +3,21 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## Next (branch `holiday`): Phase 2 step 9m, bags, worn things seen, signs, vanilla blocks that keep
+
+Design: `docs/design/step9m.md`.
+- **Items that hold an inventory**: `reg.item("ruby_pouch").copy_of("minecraft:leather").keeps(menu)`: a right-click opens the screen, and what's in its
+  slots and bars stays in the item wherever it goes; its tooltip lists it. With an `extra_slot` too, a sneaking right-click wears it.
+- **Backpacks that can be put down**: a block that `keeps_items_when_broken` opens from the hand with `.opens_in_hand()`.
+- `player.open_held(hand)`, `player.open_worn("back")` (from a key), `player.stow(item)` into the first bag with room, `held.kept()` for what's in one.
+- **What's worn is seen**: `.extra_slot("back", |w| w.drawn_on(BodyPart::Torso, 0.0, -0.35, -0.2))` draws the item on its wearer for everyone, with
+  `.drawn_scale(..)` and `.drawn_turned(..)`; `.drawn_as_wings("ruby_wings")` draws wings, folded and spread as an elytra's.
+- **What's carried is seen**: a block or creature somebody carries is drawn before their chest, with both arms around it.
+- **Signs**: `reg.wood(..)` also makes a sign and a hanging sign, both also on a wall, with vanilla's text, dyes, glow and wax; any set has them with
+  `.sign()` and `.hanging_sign()`. The mod ships `textures/block/gemwood_sign.png`, `gemwood_hanging_sign.png` and the two items' pictures; the editing
+  screen's (`textures/gui/signs/gemwood.png`, `textures/gui/hanging_signs/gemwood.png`) are the copied wood's unless it ships them too.
+- Example Gems: a Ruby Pouch, worn on the back and opened with O; the Ruby Crate opens in the hand; the Ruby Wings are seen; gemwood has signs.
+
 ## Next (branch `holiday`): Phase 2 step 9l, what the top 100 mods still needed
 
 Design: `docs/design/step9l.md`.

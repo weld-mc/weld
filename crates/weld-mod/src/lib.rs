@@ -1005,6 +1005,10 @@ pub mod block_set {
             Piece::StrippedWood => host::Piece::StrippedWood,
             Piece::Leaves => host::Piece::Leaves,
             Piece::Sapling => host::Piece::Sapling,
+            Piece::Sign => host::Piece::Sign,
+            Piece::WallSign => host::Piece::WallSign,
+            Piece::HangingSign => host::Piece::HangingSign,
+            Piece::WallHangingSign => host::Piece::WallHangingSign,
         }
     }
 }
@@ -1639,6 +1643,19 @@ pub mod events_ii {
         /// as a mod's mob has seats (`.seat(..)`). Only a mod's `.rideable(..)` mob is steered.
         pub fn ride(&self, on: &Self) {
             self.ask(&host::EntityChange::Ride(on.0.uuid.clone()));
+        }
+        /// Gives a player an item, into the first bags they carry or wear that take it (`ItemBuilder::keeps`), else as `give`: a magnet, a
+        /// miner's pouch.
+        pub fn stow(&self, item: super::Item) {
+            self.ask(&host::EntityChange::Stow(item.0));
+        }
+        /// Opens the bag a player has in a hand, when the hook returns, as a right-click does.
+        pub fn open_held(&self, hand: Hand) {
+            self.ask(&host::EntityChange::OpenHeld(host_hand(hand)));
+        }
+        /// Opens the bag a player wears in an extra slot, by the slot's name: `player.open_worn("back")` from a key.
+        pub fn open_worn(&self, slot: &str) {
+            self.ask(&host::EntityChange::OpenWorn(slot.to_owned()));
         }
         /// What it rides, a boat and a mob alike; not a block's seat (`sitting_on`).
         #[must_use]
@@ -3748,7 +3765,7 @@ pub mod prelude {
     pub use super::recipe_kinds::{KindRecipe, ModRecipeKind};
     pub use super::attributes::{Change, ModAttribute, WornIn};
     pub use super::effects::{EffectContext, ModEffect, ModPotion};
-    pub use super::worn::{Worn, WornBuilder, WornContext};
+    pub use super::worn::{BodyPart, Worn, WornBuilder, WornContext};
     pub use super::mobs::{MobKind, MobSounds, ModMob, Spawn};
     pub use super::dimensions::{Land, ModDimension, Portal};
     pub use super::asking::{FoundEvent, GameMode, LookedAt, ModCarried, ModSearch, Vec3};
@@ -4588,7 +4605,7 @@ pub mod worn {
     /// The same file as woven mods'.
     #[path = "../../../../mods/steel/weld_api/src/worn_model.rs"]
     mod words;
-    pub use words::WornSpec;
+    pub use words::{BodyPart, WornSpec};
 
     type WornHook = Box<dyn Fn(&WornContext<'_>) + Send + Sync>;
     type CanWearHook = Box<dyn Fn(&WornContext<'_>) -> bool + Send + Sync>;
@@ -4683,7 +4700,20 @@ pub mod worn {
                 on_put_on: self.put_on,
                 on_taken_off: self.taken_off,
                 can_wear: self.can_wear,
+                drawn: s.drawn.into_iter().map(|d| host::DrawnPart { part: part(d.part), at: d.at.into(), scale: d.scale, turned: d.turned.into() }).collect(),
+                wings: s.wings,
             }
+        }
+    }
+
+    const fn part(p: BodyPart) -> host::BodyPart {
+        match p {
+            BodyPart::Head => host::BodyPart::Head,
+            BodyPart::Torso => host::BodyPart::Torso,
+            BodyPart::RightArm => host::BodyPart::RightArm,
+            BodyPart::LeftArm => host::BodyPart::LeftArm,
+            BodyPart::RightLeg => host::BodyPart::RightLeg,
+            BodyPart::LeftLeg => host::BodyPart::LeftLeg,
         }
     }
 
@@ -5184,6 +5214,11 @@ pub mod hooks {
         #[must_use]
         pub fn in_tag(&self, tag: &str) -> bool {
             self.0.in_tag(tag)
+        }
+        /// What's in it, for a bag (`ItemBuilder::keeps`) or a filled crate (`keeps_items_when_broken`): each slot with something in it.
+        #[must_use]
+        pub fn kept(&self) -> Vec<(String, Self)> {
+            self.0.kept().into_iter().map(|(slot, held)| (slot, Self(held))).collect()
         }
     }
 
@@ -6642,6 +6677,12 @@ impl BlockBuilder {
         self.inner.keeps_items_when_broken();
         self
     }
+    /// Its item opens the screen in the hand too, with a right-click in the air: a backpack that can be put down. Needs `keeps` and
+    /// `keeps_items_when_broken`.
+    pub fn opens_in_hand(self) -> Self {
+        self.inner.opens_in_hand();
+        self
+    }
     /// Shows this slot's item on the block, resting on the point `x`, `y`, `z` (in blocks from its lower north-west corner:
     /// `0.5, 1.0, 0.5` is on top, in the middle), standing and half a block big; `size`, `flat` and `spins` after it change
     /// that. Players see that slot's item, whether or not they may open the block.
@@ -7014,6 +7055,14 @@ impl ItemBuilder {
     /// the eight agreed names (see `Registrar::extra_slot`), one of the mod's own, or another mod's as `"gems:socket"`.
     pub fn extra_slot(self, slot: &str, how: impl FnOnce(worn::WornBuilder) -> worn::WornBuilder) -> Self {
         self.inner.extra_slot(slot, &how(worn::WornBuilder::default()).parts());
+        self
+    }
+    /// It holds an inventory, a bag: a right-click opens this screen, and what's put in its slots and bars stays in the item, wherever it
+    /// goes. `on_button` works as in a block's screen. Bags stack to 1, and don't go into each other, shulker boxes or bundles.
+    /// `player.open_held(hand)`, `.open_worn("back")` and `.stow(item)` work with it from code, and `held.kept()` tells what's in it. One
+    /// with an `extra_slot` too is put on by a right-click while sneaking.
+    pub fn keeps(self, menu: menus::ModMenu) -> Self {
+        self.inner.keeps(menu.0);
         self
     }
     /// A right-click throws it: `.throws(|t| t.speed(2.0).damage(4.0).on_hit(|ev| ..))`. It flies and falls as a snowball, looks like the

@@ -220,7 +220,7 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
         let menus = registered.menus.iter().enumerate().map(|(i, m)| {
             let mut json = menu_json(&m.layout);
             // Format 10: only when it has any, so older formats stay as they were.
-            if registered.kept.values().any(|k| k.menu == Some(i) && k.layout.holds) {
+            if registered.kept.values().any(|k| k.menu == Some(i) && k.layout.holds) || registered.bags.values().any(|b| b.menu == i) {
                 json["no_containers"] = true.into();
             }
             json
@@ -321,9 +321,10 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
         let places = e.places.as_ref().map_or_else(String::new, |block| format!(", \"places\": {}", json_text(&block.to_string())));
         let throws = if registered.thrown.contains_key(&e.id) { ", \"thrown\": true" } else { "" };
         let own = e.own.as_ref().map_or_else(String::new, |own| format!(", \"own\": {own}"));
+        let holds = if registered.bags.values().any(|b| b.own.as_ref() == Some(&e.id)) { ", \"holds_items\": true" } else { "" };
         let _ = writeln!(
             out,
-            "    {{ \"kind\": \"{kind}\", \"id\": {}, \"copy_of\": {}, \"looks_like\": {}, \"name\": {}{block}{light}{components}{egg}{places}{throws}{own} }}{comma}",
+            "    {{ \"kind\": \"{kind}\", \"id\": {}, \"copy_of\": {}, \"looks_like\": {}, \"name\": {}{block}{light}{components}{egg}{places}{throws}{own}{holds} }}{comma}",
             json_text(&e.id.to_string()),
             json_text(&e.copy_of.to_string()),
             json_text(&e.looks_like.to_string()),
@@ -442,7 +443,15 @@ fn worn_json(slots: &super::worn::Slots) -> serde_json::Value {
                 .map(|(a, how, amount)| serde_json::json!({ "attribute": a.key.to_string(), "how": how.name(), "amount": amount }))
                 .collect();
             let effects: Vec<_> = how.effects.iter().map(|(e, level)| serde_json::json!({ "effect": e.key.to_string(), "level": level + 1 })).collect();
-            serde_json::json!({ "item": how.item.to_string(), "slot": slots.defs[def].name, "only_one": how.spec.only_one, "glides": how.spec.glides, "modifiers": modifiers, "effects": effects })
+            let mut item = serde_json::json!({ "item": how.item.to_string(), "slot": slots.defs[def].name, "only_one": how.spec.only_one, "glides": how.spec.glides, "modifiers": modifiers, "effects": effects });
+            if !how.spec.drawn.is_empty() {
+                let drawn = how.spec.drawn.iter().map(|d| serde_json::json!({ "part": d.part.name(), "x": d.at[0], "y": d.at[1], "z": d.at[2], "size": d.scale, "turned": d.turned }));
+                item["drawn"] = drawn.collect();
+            }
+            if let Some(wings) = &how.wings {
+                item["wings"] = wings.to_string().into();
+            }
+            item
         })
         .collect();
     serde_json::json!({ "slots": defs, "items": items })

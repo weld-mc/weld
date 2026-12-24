@@ -43,6 +43,7 @@ pub(crate) fn register_test_items(reg: &mut Registrar<'_>) {
     reg.item("wings").copy_of("minecraft:gold_nugget").durability(4).extra_slot("charm", WornBuilder::glides).register();
     reg.item("only_ring").copy_of("minecraft:gold_nugget").extra_slot("ring", WornBuilder::only_one).register();
     reg.item("proud_ring").copy_of("minecraft:gold_nugget").extra_slot("ring", |w| w.can_wear(|ctx| ctx.player().health() == Some(20.0))).register();
+    reg.item("shown_charm").copy_of("minecraft:gold_nugget").extra_slot("charm", |w| w.drawn_on(BodyPart::Torso, 0.0, -0.3, 0.2)).register();
     reg.item("clock").copy_of("minecraft:gold_nugget").durability(3).extra_slot("charm", move |w| {
         w.on_tick(2, move |ctx| {
             uses.update(ctx.item(), |n| *n = Some(n.unwrap_or(0) + 1));

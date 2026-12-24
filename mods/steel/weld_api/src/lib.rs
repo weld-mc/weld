@@ -61,6 +61,7 @@ mod recipe_model;
 mod crops;
 pub mod carried;
 pub mod searches;
+pub mod seen;
 pub mod block_set;
 mod set_model;
 mod woodwork;
@@ -400,6 +401,8 @@ pub struct Registered {
     pub(crate) recipe_kinds: std::collections::HashMap<String, recipe_kinds::Recipes>,
     /// The things that are thrown, by their items' names (`ItemBuilder::throws`).
     pub(crate) thrown: std::collections::HashMap<Identifier, thrown::ThrowDef>,
+    /// The items that open in the hand, by item id (`kept::bag`).
+    pub(crate) bags: std::collections::HashMap<usize, kept::bag::BagDef>,
     /// The mods' client parts (8f), in load order, checked (`client_check`).
     pub code: Vec<ClientCode>,
 }
@@ -471,8 +474,8 @@ impl Registered {
             (16, items(|e| e.components.iter().any(|c| ["provides_trim_material", "jukebox_playable", "provides_banner_patterns"].contains(&&*c.path)))),
             (17, !self.mobs.is_empty()),
             (18, !self.slots.defs.is_empty()),
-            (20, !self.thrown.is_empty() || self.mobs.iter().any(|m| m.ride.is_some()) || self.slots.wearable().any(|(_, w)| w.spec.glides)),
-            (20, self.client.iter().any(|e| e.own.is_some() || e.places.is_some())),
+            (20, !self.thrown.is_empty() || !self.bags.is_empty() || self.mobs.iter().any(|m| m.ride.is_some()) || self.slots.wearable().any(|(_, w)| w.spec.glides)),
+            (20, self.client.iter().any(|e| e.own.is_some() || e.places.is_some() || e.kind == Kind::Block && block_kinds::is_sign(&e.copy_of))),
             (20, items(|e| e.components.iter().any(|c| ["tool", "enchantable", "repairable", "equippable", "use_remainder"].contains(&&*c.path)))),
             (19, self.client.iter().any(|e| e.kind == Kind::Block && !block_kinds::plain(&e.copy_of))),
         ])
@@ -898,6 +901,7 @@ impl<'a> Registrar<'a> {
             loot: None,
             mined: None,
             vanilla: false,
+            sign: false,
             hooks: hooks::HookSet::default(),
             light: None,
             sounds: None,
@@ -920,13 +924,24 @@ impl<'a> Registrar<'a> {
             worn: Vec::new(),
             places: None,
             throws: None,
+            keeps: None,
         }
     }
 
     /// Adds the item form of a block (what's held and placed). It copies the item of the block's
     /// `copy_of`, and is shown as the item of the block's look-alike.
     pub fn block_item(&mut self, block: ModBlock) -> ModItem {
+        self.item_of(block, None)
+    }
+
+    /// The item of a block, and for a sign's also of the one it puts on a wall.
+    pub(crate) fn item_of(&mut self, block: ModBlock, wall: Option<ModBlock>) -> ModItem {
         let Some(i) = block.0 else { return ModItem(None) };
+        let wall = match wall {
+            Some(ModBlock(None)) => return ModItem(None),
+            Some(ModBlock(Some(wall))) => Some(self.infos[wall].block),
+            None => None,
+        };
         let info = &self.infos[i];
         let (block, name, vanilla, copy_of) = (info.block, info.name.clone(), info.vanilla, info.copy_of);
         let source = self.registry.items.by_block(info.copy_of);
@@ -939,13 +954,15 @@ impl<'a> Registrar<'a> {
         Self::copy_components(&mut item, source, shown);
         let item: ItemRef = Box::leak(Box::new(item));
         self.registry.items.register(item);
-        self.registry.items.register_block_item(block, item);
+        for of in std::iter::once(block).chain(wall) {
+            self.registry.items.register_block_item(of, item);
+        }
         self.item_behaviors.push((self.owner, item, Box::new(move |item: ItemRef| -> Box<dyn ItemBehavior> {
             let block = item.block.expect("a block item has its block");
-            if vanilla { block_kinds::item(copy_of, block) } else { Box::new(BlockItem::new(block)) }
+            if vanilla { block_kinds::item(copy_of, block, wall) } else { Box::new(BlockItem::new(block)) }
         })));
         if vanilla {
-            for tag in block_kinds::tags(self.registry, copy_of).into_iter().filter(|t| block_kinds::for_items(self.registry, t)) {
+            for tag in block_kinds::tags(self.registry, copy_of).into_iter().filter_map(|t| block_kinds::for_items(self.registry, t)) {
                 self.tags.add("item", format!("minecraft:{tag}"), data::tags::Source::call(self.owner, &item.key));
             }
         }
@@ -1451,6 +1468,8 @@ pub struct BlockBuilder<'r, 'a> {
     loot: Option<loot::Loot>,
     mined: Option<(loot::Tool, loot::Tier)>,
     vanilla: bool,
+    /// One of a set's signs (`block_set`), which nothing else may copy.
+    sign: bool,
     hooks: hooks::HookSet,
     light: Option<settings::Light>,
     sounds: Option<sounds::BlockSounds>,
@@ -1496,6 +1515,13 @@ impl BlockBuilder<'_, '_> {
     /// and placed again it has them back. Shulker boxes and other such blocks can't go in it, nor it in them.
     pub fn keeps_items_when_broken(mut self) -> Self {
         self.keeps.holds = true;
+        self
+    }
+
+    /// Its item opens the screen in the hand too, with a right-click in the air: a backpack that can be put down. Needs `keeps` and
+    /// `keeps_items_when_broken`.
+    pub fn opens_in_hand(mut self) -> Self {
+        self.keeps.in_hand = true;
         self
     }
 
@@ -1564,6 +1590,11 @@ impl BlockBuilder<'_, '_> {
     /// The vanilla block clients without the mod are shown. Defaults to `copy_of`.
     pub fn looks_like(mut self, key: &str) -> Self {
         self.looks_like = Some(key.to_owned());
+        self
+    }
+
+    pub(crate) const fn sign(mut self) -> Self {
+        self.sign = true;
         self
     }
 
@@ -1744,7 +1775,7 @@ impl BlockBuilder<'_, '_> {
             reg.error(format_args!("block \"{key}\" is registered twice"));
             return ModBlock(None);
         }
-        if let Some(why) = block_kinds::problem(reg.registry, source) {
+        if let Some(why) = block_kinds::problem(reg.registry, source).filter(|_| !self.sign) {
             reg.error(format_args!("block \"{key}\" can't copy \"{copy_key}\": {why}"));
             return ModBlock(None);
         }
@@ -1788,6 +1819,7 @@ impl BlockBuilder<'_, '_> {
             reg.error(format_args!("block \"{key}\" can't show items: a copy of \"{copy_key}\" can't, one of a plain block, an ore or a lamp can"));
             return ModBlock(None);
         }
+        let in_hand = self.keeps.in_hand;
         let keeps = match self.keeps.plan(reg, &key, self.hooks.block_tick.is_some()) {
             Ok(keeps) => keeps,
             Err(problems) => {
@@ -1876,6 +1908,9 @@ impl BlockBuilder<'_, '_> {
             *tree = reg.full_name(tree);
             reg.asked_trees.push((block.key.clone(), tree.clone()));
         }
+        if self.sign {
+            steel_registry::weld::add_sign(&mut reg.registry.block_entity_types, block, block_kinds::of(&source.key).0.contains("Hanging"));
+        }
         reg.out.blocks.push(block);
         reg.out.drops.push(loot::Declared::new(self.loot, table, reg.owner));
         reg.out.look_alikes.push(LookAlike { kind: Kind::Block, modded: key.clone(), vanilla: looks_like.key.clone() });
@@ -1909,7 +1944,7 @@ impl BlockBuilder<'_, '_> {
         let hooks = hooks::BlockHooks { two_high: own.as_ref().is_some_and(|o| o.spec.two_high), owner: hooks::ModRef::of(reg.owner), on: self.hooks, keeps: keeps.is_some(), holds: keeps.as_ref().is_some_and(|(layout, _)| layout.holds) };
         if let Some((layout, menu)) = keeps {
             let name = translated_name("block", &block.key, &display);
-            reg.out.kept.insert(block.id(), kept::KeptBlock::new(block.key.clone(), layout, menu, name, hooks.owner, hooks.on.block_tick.clone()));
+            reg.out.kept.insert(block.id(), kept::KeptBlock::new(block.key.clone(), layout, menu, in_hand, name, hooks.owner, hooks.on.block_tick.clone()));
         }
         reg.infos.push(BlockInfo { block, vanilla: self.vanilla, hooks, name: display, copy_of: source, looks_like, own });
         ModBlock(Some(reg.infos.len() - 1))
@@ -1931,6 +1966,8 @@ pub struct ItemBuilder<'r, 'a> {
     /// The block it places.
     places: Option<ModBlock>,
     throws: Option<thrown::ThrowBuilder>,
+    /// The screen it keeps the slots of.
+    keeps: Option<menus::ModMenu>,
 }
 
 impl ItemBuilder<'_, '_> {
@@ -1945,6 +1982,16 @@ impl ItemBuilder<'_, '_> {
     /// or from anything that has no use of its own.
     pub fn throws(mut self, how: impl FnOnce(thrown::ThrowBuilder) -> thrown::ThrowBuilder) -> Self {
         self.throws = Some(how(thrown::ThrowBuilder::default()));
+        self
+    }
+
+    /// It holds an inventory, a bag: a right-click opens this screen, and what's put in its slots and bars stays in the item, wherever it
+    /// goes. `on_button` works as in a block's screen. Bags stack to 1, and don't go into each other, shulker boxes or bundles.
+    /// `player.open_held(hand)`, `.open_worn("back")` and `.stow(item)` work with it from code, and `held.kept()` tells what's in it. One
+    /// with an `extra_slot` too is put on by a right-click while sneaking.
+    pub fn keeps(mut self, menu: menus::ModMenu) -> Self {
+        self.keeps = Some(menu);
+        self.settings.stack_size = Some(1);
         self
     }
 
@@ -2119,8 +2166,14 @@ impl ItemBuilder<'_, '_> {
         }
         reg.out.items.push(item);
         gear::tag(reg, &spec, ModItem(Some(item)));
+        if self.keeps.is_some() && (self.throws.is_some() || placed.is_some()) {
+            reg.error(format_args!("item \"{key}\" both keeps a screen and is thrown or placed: a right-click does one of them"));
+        }
         if let Some(throws) = self.throws {
             thrown::register(reg, item, throws);
+        }
+        if let Some(menu) = self.keeps {
+            kept::bag::register(reg, item, menu, translated_name("item", &key, &display));
         }
         reg.wears(item, self.worn);
         reg.out.look_alikes.push(LookAlike { kind: Kind::Item, modded: key.clone(), vanilla: shown.key.clone() });
@@ -2266,6 +2319,8 @@ fn register_all(registry: &mut Registry) {
     #[cfg(test)]
     thrown::tests::register_test_items(&mut reg);
     #[cfg(test)]
+    kept::bag::tests::register_test_items(&mut reg);
+    #[cfg(test)]
     searches::tests::register_test_search(&mut reg);
     let woven: Vec<&str> = super::VERSIONS.iter().map(|(id, _)| *id).filter(|id| replaced.as_deref() != Some(*id)).collect();
     package::load_dir(&mut reg, std::path::Path::new(package::MODS_DIR), &woven, instead);
@@ -2274,6 +2329,7 @@ fn register_all(registry: &mut Registry) {
     loot::check_declared(&mut reg);
     own_states::check_names(&mut reg);
     kept::register_type(&mut reg);
+    kept::bag::add_blocks(&mut reg);
     worn::apply(&mut reg);
     mobs::check_start(&mut reg);
     reg.build_tabs();

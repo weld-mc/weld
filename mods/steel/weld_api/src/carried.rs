@@ -11,7 +11,7 @@ use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
-use steel_registry::{REGISTRY, RegistryExt as _, vanilla_blocks};
+use steel_registry::{REGISTRY, RegistryEntry as _, RegistryExt as _, vanilla_blocks};
 use steel_utils::types::UpdateFlags;
 use steel_utils::{BlockPos, BlockStateId, Direction, Identifier};
 use uuid::Uuid;
@@ -110,6 +110,22 @@ pub(crate) fn what(entity: &dyn Entity, key: &str) -> Option<String> {
     Some(load(entity.as_player()?, key)?.name)
 }
 
+/// What others see of it.
+pub(crate) enum Looks {
+    Block(BlockStateId),
+    /// Its kind's number.
+    Entity(usize),
+}
+
+/// How what the player carries in this place looks; `None` for nothing, or a thing this server no longer knows.
+pub(crate) fn looks(player: &Player, key: &str) -> Option<Looks> {
+    let load = load(player, key)?;
+    let id = load.name.parse::<Identifier>().ok()?;
+    let Some(states) = load.block else { return Some(Looks::Entity(REGISTRY.entity_types.by_key(&id)?.id())) };
+    let state = State { state: REGISTRY.blocks.by_key(&id)?.default_state() };
+    Some(Looks::Block(states.iter().fold(state, |s, (name, value)| s.with(name, value).unwrap_or(s)).state))
+}
+
 impl World<'_> {
     /// Has a player pick a block up, with all that's in it, when the hook returns. Nothing happens when they carry something there already,
     /// or it can't be taken: bedrock and the like, a liquid, a half of a door or a bed.
@@ -157,6 +173,7 @@ pub(crate) fn apply(world: &Arc<SteelWorld>, carry: &Carry) {
         What::Block(pos) => take_block(world, *pos).map(|load| keep(player, carry.key, &load)),
         What::Entity(id) => take_entity(world, id).map(|load| keep(player, carry.key, &load)),
     };
+    super::seen::refresh(player);
     if let Err(why) = done {
         log::debug!("[Weld API] `{}`: nothing is carried: {why}", carry.key);
     }
@@ -277,6 +294,7 @@ pub(crate) fn died(player: &Player) {
     for key in super::registered().map_or(&[][..], |r| r.carried.as_slice()) {
         let _ = near.iter().any(|pos| load(player, key).is_none() || put_down(&world, player, key, *pos).is_ok());
     }
+    super::seen::refresh(player);
 }
 
 #[cfg(test)]

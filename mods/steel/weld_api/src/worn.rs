@@ -86,6 +86,8 @@ pub struct Slots {
     pub(crate) defs: Vec<SlotDef>,
     /// By item id: which slots, and how it's worn there.
     items: HashMap<usize, Vec<(usize, Arc<WornDef>)>>,
+    /// Any of them is drawn on who wears it.
+    pub(crate) drawn: bool,
 }
 
 impl Slots {
@@ -270,6 +272,7 @@ pub(crate) fn apply(reg: &mut Registrar<'_>) {
     for (item, name, how) in goes {
         // Not there when the server's owner took it away.
         if let Some(def) = slots.defs.iter().position(|d| d.name == name) {
+            slots.drawn |= how.spec.is_drawn();
             slots.items.entry(item.id()).or_default().push((def, how));
         }
     }

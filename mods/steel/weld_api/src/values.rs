@@ -127,22 +127,24 @@ pub(crate) fn put(stack: &mut ItemStack, key: &str, value: Option<&[u8]>) -> Res
 }
 
 /// None at all rather than an empty one, so the item stacks with those that never had any.
-fn set_custom(stack: &mut ItemStack, custom: NbtCompound) {
+pub(crate) fn set_custom(stack: &mut ItemStack, custom: NbtCompound) {
     match CustomData::try_from_compound(custom).filter(|c| !c.is_empty()) {
         Some(custom) => stack.set(CUSTOM_DATA, custom),
         None => stack.remove(CUSTOM_DATA),
     }
 }
 
-/// Whether it's the same item as before, whatever its values, its wear and how many there are (bug K9).
+/// Whether it's the same item as before, whatever its values, its wear, what it holds (a bag) and how many there are (bug K9).
 pub(crate) fn same(a: &ItemStack, b: &ItemStack) -> bool {
     let bare = |s: &ItemStack| {
         let mut s = s.clone();
         s.clear(DAMAGE);
         if let Some(mut custom) = s.get(CUSTOM_DATA).map(CustomData::copy_tag) {
             custom.remove(ROOT);
+            custom.remove(super::kept::HELD_KEY);
             set_custom(&mut s, custom);
         }
+        super::kept::bag::without_contents(&mut s);
         s
     };
     ItemStack::is_same_item(a, b) && ItemStack::is_same_item_same_components(&bare(a), &bare(b))

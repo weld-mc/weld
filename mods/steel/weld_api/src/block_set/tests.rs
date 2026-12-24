@@ -6,7 +6,7 @@ use steel_registry::blocks::BlockRef;
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::items::item::BlockHitResult;
-use steel_registry::{REGISTRY, Registry, vanilla_blocks as v, vanilla_items};
+use steel_registry::{REGISTRY, Registry, TaggedRegistryExt as _, vanilla_blocks as v, vanilla_items};
 use steel_utils::types::{GameType, InteractionHand, UpdateFlags};
 use steel_utils::{BlockPos, BlockStateId, ChunkPos, Direction, Downcast as _, Identifier};
 
@@ -33,7 +33,14 @@ fn pieces_are_called_as_vanillas() {
     assert_eq!(name("slate", Piece::Button), "slate_button");
     let wood = SetSpec::wood("gemwood");
     let all: Vec<String> = wood.pieces.iter().map(|p| wood.name_of("gemwood", *p)).collect();
-    assert_eq!(all.join(" "), "gemwood_log gemwood_wood stripped_gemwood_log stripped_gemwood_wood gemwood_planks gemwood_stairs gemwood_slab gemwood_fence gemwood_fence_gate gemwood_door gemwood_trapdoor gemwood_pressure_plate gemwood_button gemwood_leaves gemwood_sapling");
+    assert_eq!(all.join(" "), "gemwood_log gemwood_wood stripped_gemwood_log stripped_gemwood_wood gemwood_planks gemwood_stairs gemwood_slab gemwood_fence gemwood_fence_gate gemwood_door gemwood_trapdoor gemwood_pressure_plate gemwood_button gemwood_leaves gemwood_sapling gemwood_sign gemwood_wall_sign gemwood_hanging_sign gemwood_wall_hanging_sign");
+    // The two that share an item come and go together.
+    let mut set = SetSpec::blocks("ruby_block");
+    set.with(Piece::HangingSign);
+    set.with(Piece::WallHangingSign);
+    assert_eq!(set.pieces, [Piece::Block, Piece::HangingSign, Piece::WallHangingSign]);
+    set.without(Piece::WallHangingSign);
+    assert_eq!(set.pieces, [Piece::Block]);
 }
 
 #[test]
@@ -125,7 +132,7 @@ fn a_package_makes_the_same_sets() {
     let names: Vec<_> = mine.out.client.iter().map(|e| e.id.clone()).collect();
     let tin = |reg: &Registrar<'_>| reg.out.client.iter().filter(|e| names.contains(&e.id)).map(|e| (e.id.to_string(), e.copy_of.to_string(), e.block_item)).collect::<Vec<_>>();
     assert_eq!(tin(&theirs), tin(&mine));
-    assert_eq!(tin(&mine).len(), 34);
+    assert_eq!(tin(&mine).len(), 40);
 }
 
 #[test]
@@ -217,4 +224,66 @@ fn a_sapling_grows_a_tree_of_its_wood_where_there_is_room() {
     player.block_breaking.lock().destroy_block(&player, world, leaf);
     let dropped: Vec<String> = dropped_items(world, leaf.get_center()).iter().filter_map(|e| e.downcast_ref::<ItemEntity>().map(|i| i.get_item().item().key.to_string())).collect();
     assert_eq!(dropped, ["example_gems:gemwood_leaves"]);
+}
+
+#[test]
+fn a_sign_stands_hangs_and_goes_on_a_wall_with_its_text() {
+    use steel_registry::vanilla_block_entity_types::{HANGING_SIGN, SIGN};
+
+    init_globals();
+    let t = fresh_test_world("weld_wood_sign");
+    let world = &t.world;
+    insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+    let player = TestPlayerBuilder::new(world.clone(), "Painter", 7803).build();
+    player.set_game_mode(GameType::Survival);
+    player.base().set_position_local(DVec3::new(5.5, 80.0, 9.5));
+    player.set_rotation((180.0, 0.0));
+    let stone = BlockPos::new(5, 81, 5);
+    assert!(world.set_block(stone, v::STONE.default_state(), UpdateFlags::UPDATE_ALL));
+    let item = |name: &str| ItemStack::new(REGISTRY.items.by_key(&Identifier::new("example_gems", name.to_owned())).unwrap());
+    let place = |name: &str, on: Direction| {
+        player.inventory.lock().set_selected_item(item(name));
+        let hit = BlockHitResult { location: stone.get_center(), direction: on, block_pos: stone, miss: false, inside: false, world_border_hit: false };
+        let _ = ITEM_BEHAVIORS.get_behavior(item(name).item()).use_on(&mut UseOnContext::new(&player, InteractionHand::MainHand, hit, world, Arc::clone(&player.inventory)));
+        world.get_block_state(on.relative(stone)).get_block().key.path.to_string()
+    };
+    for (name, on, becomes, kind) in [
+        ("gemwood_sign", Direction::Up, "gemwood_sign", &SIGN),
+        ("gemwood_sign", Direction::South, "gemwood_wall_sign", &SIGN),
+        ("gemwood_hanging_sign", Direction::Down, "gemwood_hanging_sign", &HANGING_SIGN),
+        ("gemwood_hanging_sign", Direction::East, "gemwood_wall_hanging_sign", &HANGING_SIGN),
+    ] {
+        assert_eq!(place(name, on), becomes);
+        let pos = on.relative(stone);
+        let state = world.get_block_state(pos);
+        let entity = world.get_block_entity(pos).unwrap_or_else(|| panic!("{becomes} holds no text"));
+        assert!(state.has_block_entity() && entity.get_type().key == kind.key && entity.is_valid_block_state(state), "{becomes}");
+        // By hand, it drops the one item both have.
+        player.block_breaking.lock().destroy_block(&player, world, pos);
+        let dropped: Vec<String> = dropped_items(world, pos.get_center())
+            .iter()
+            .filter_map(|e| e.downcast_ref::<ItemEntity>().map(|i| i.get_item().item().key.path.to_string()))
+            .collect();
+        assert!(dropped.contains(&name.to_owned()), "{becomes} drops {dropped:?}");
+        assert!(world.get_block_entity(pos).is_none());
+    }
+    // Vanilla's lists stay as they are, and nothing else of the mod's holds text.
+    assert!(!SIGN.is_valid(gems("gemwood_hanging_sign")) && !HANGING_SIGN.is_valid(gems("gemwood_sign")) && !SIGN.is_valid(gems("gemwood_planks")) && !SIGN.is_valid(&v::STONE));
+    assert!(!gems("gemwood_planks").default_state().has_block_entity());
+    for (tag, name) in [("signs", "gemwood_sign"), ("all_signs", "gemwood_wall_hanging_sign"), ("wall_hanging_signs", "gemwood_wall_hanging_sign"), ("standing_signs", "gemwood_sign")] {
+        assert!(REGISTRY.blocks.is_in_tag(gems(name), &Identifier::new("minecraft", tag.to_owned())), "{name} is in {tag}");
+    }
+    // By which they burn in a furnace.
+    for (tag, name) in [("signs", "gemwood_sign"), ("hanging_signs", "gemwood_hanging_sign")] {
+        assert!(REGISTRY.items.is_in_tag(item(name).item(), &Identifier::new("minecraft", tag.to_owned())), "{name} is in {tag}");
+    }
+}
+
+#[test]
+fn a_sign_alone_isnt_copied() {
+    let mut registry = Registry::new_vanilla();
+    let mut reg = Registrar::new(&mut registry);
+    reg.owner = "t";
+    let _ = reg.block("notice").copy_of("minecraft:oak_sign").drops(Loot::nothing()).register();
+    assert!(reg.errors[0].contains("reg.block_set(..).sign()"), "{:?}", reg.errors);
 }

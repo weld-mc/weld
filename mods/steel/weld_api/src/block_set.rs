@@ -116,7 +116,7 @@ impl<'a> Registrar<'a> {
     }
 
     /// A whole kind of wood: log, wood, both stripped by an axe, planks, stairs, slab, fence, gate, door, trapdoor, button, pressure
-    /// plate, leaves, and a sapling that grows. `reg.wood("gemwood").planks_like("minecraft:cherry_planks").register()`. The mod ships
+    /// plate, signs (standing, hanging, and both on a wall), leaves, and a sapling that grows. `reg.wood("gemwood").planks_like("minecraft:cherry_planks").register()`. The mod ships
     /// the pictures vanilla has for a wood, by the same names.
     pub fn wood(&mut self, name: &str) -> WoodBuilder<'_, 'a> {
         WoodBuilder { reg: self, spec: SetSpec::wood(name) }
@@ -143,6 +143,10 @@ fn vanillas(spec: &SetSpec, piece: Piece, root: &str) -> (Vec<String>, &'static 
         Piece::StrippedWood => (vec![format!("stripped_{root}_hyphae")], "stripped_oak_wood"),
         Piece::Leaves => (vec![], "oak_leaves"),
         Piece::Sapling => (vec![], "oak_sapling"),
+        Piece::Sign => (vec![], "oak_sign"),
+        Piece::WallSign => (vec![], "oak_wall_sign"),
+        Piece::HangingSign => (vec![], "oak_hanging_sign"),
+        Piece::WallHangingSign => (vec![], "oak_wall_hanging_sign"),
     };
     names.insert(0, wood.name_of(root, piece));
     (names, or)
@@ -157,7 +161,7 @@ fn vanilla_of(reg: &Registrar<'_>, spec: &SetSpec, piece: Piece) -> (String, boo
     let fits = |name: &String| {
         let key = Identifier::new("minecraft", name.clone());
         // Copper's rust, and would become vanilla's.
-        reg.registry.blocks.by_key(&key).is_some_and(|b| super::block_kinds::problem(reg.registry, b).is_none()) && !super::block_kinds::of(&key).0.starts_with("Weathering")
+        reg.registry.blocks.by_key(&key).is_some_and(|b| piece.partner().is_some() || super::block_kinds::problem(reg.registry, b).is_none()) && !super::block_kinds::of(&key).0.starts_with("Weathering")
     };
     match names.into_iter().find(fits) {
         Some(name) => (format!("minecraft:{name}"), true),
@@ -183,6 +187,11 @@ pub(crate) fn register(reg: &mut Registrar<'_>, spec: SetSpec) -> ModBlockSet {
         reg.error(format_args!("wood \"{}\": `.planks_like(\"{}\")` isn't planks, as \"minecraft:cherry_planks\"", spec.name, spec.copy_of));
         return none(spec);
     }
+    // A package says its pieces itself.
+    if spec.pieces.iter().enumerate().any(|(i, p)| matches!(p, Piece::WallSign | Piece::WallHangingSign) && (i == 0 || Some(spec.pieces[i - 1]) != p.partner())) {
+        reg.error(format_args!("{what} \"{}\": a sign on a wall comes right after the one that stands", spec.name));
+        return none(spec);
+    }
     let (hard, tough, sounds) = (base.config.destroy_time, base.config.explosion_resistance, base.config.sound_type);
     let has = |piece| spec.pieces.contains(&piece);
     let mut all = Vec::new();
@@ -190,7 +199,10 @@ pub(crate) fn register(reg: &mut Registrar<'_>, spec: SetSpec) -> ModBlockSet {
         let (vanilla, family) = vanilla_of(reg, &spec, piece);
         let loot = match piece {
             Piece::Leaves => leaves(has(Piece::Sapling).then(|| format!("{}:{}", reg.owner, name(Piece::Sapling)))),
-            Piece::Block => Loot::itself(),
+            Piece::Block | Piece::Sign | Piece::HangingSign => Loot::itself(),
+            // The one that stands, or hangs.
+            Piece::WallSign => Loot::new().item(&format!("{}:{}", reg.owner, name(Piece::Sign))),
+            Piece::WallHangingSign => Loot::new().item(&format!("{}:{}", reg.owner, name(Piece::HangingSign))),
             // A double slab's two, a door's one for two halves.
             _ => Loot::like(&vanilla),
         };
@@ -214,8 +226,20 @@ pub(crate) fn register(reg: &mut Registrar<'_>, spec: SetSpec) -> ModBlockSet {
             Piece::Sapling => b = spec.trees.iter().fold(b, |b, tree| b.grows_tree(tree)),
             _ => {}
         }
+        if piece.partner().is_some() {
+            b = b.sign();
+        }
         let block = b.register();
-        let item = reg.block_item(block);
+        let item = match piece {
+            // It places its partner too, which comes next.
+            Piece::Sign | Piece::HangingSign => ModItem(None),
+            Piece::WallSign | Piece::WallHangingSign => {
+                let (standing, item): &mut (ModBlock, ModItem) = all.last_mut().expect("a wall's sign comes after the one that stands");
+                *item = reg.item_of(*standing, Some(block));
+                *item
+            }
+            _ => reg.block_item(block),
+        };
         if spec.wood && spec.mined.is_none() {
             match piece {
                 Piece::Sapling => {}
@@ -283,6 +307,11 @@ fn recipes_of(set: &Made) -> Vec<(String, Value)> {
         }
         (name(piece), r)
     };
+    let hanging = |of: String| {
+        let (name, mut r) = shaped(Piece::HangingSign, 6, of, &["X X", "###", "###"], false, "wooden_hanging_sign", "misc");
+        r["key"]["X"] = json!("minecraft:iron_chain");
+        (name, r)
+    };
     let mut out = Vec::new();
     let planks = || id(Piece::Block);
     for &piece in &spec.pieces {
@@ -293,7 +322,10 @@ fn recipes_of(set: &Made) -> Vec<(String, Value)> {
             }
             Piece::Wood if has(Piece::Log) => shaped(piece, 3, id(Piece::Log), &["##", "##"], false, "bark", "building"),
             Piece::StrippedWood if has(Piece::StrippedLog) => shaped(piece, 3, id(Piece::StrippedLog), &["##", "##"], false, "bark", "building"),
+            Piece::HangingSign if has(Piece::StrippedLog) => hanging(id(Piece::StrippedLog)),
             _ if !has(Piece::Block) => continue,
+            Piece::Sign => shaped(piece, 3, planks(), &["###", "###", " / "], true, "wooden_sign", "misc"),
+            Piece::HangingSign => hanging(planks()),
             Piece::Stairs => shaped(piece, 4, planks(), &["#  ", "## ", "###"], false, "wooden_stairs", "building"),
             Piece::Slab => shaped(piece, 6, planks(), &["###"], false, "wooden_slab", "building"),
             Piece::Wall => shaped(piece, 6, planks(), &["###", "###"], false, "", "misc"),
@@ -414,6 +446,12 @@ impl<'s> Look<'s> {
         spec.texture.as_ref().map_or_else(|| self.picture(&spec.name_of(&spec.name, Piece::Block)), |t| self.picture(t))
     }
 
+    /// What flies off a sign that breaks: its planks, or the log it hangs by.
+    fn sign_bits(&self) -> String {
+        let hangs = matches!(self.piece, Piece::HangingSign | Piece::WallHangingSign);
+        if hangs && self.set.spec.pieces.contains(&Piece::StrippedLog) { self.bark(true) } else { self.main() }
+    }
+
     fn side(&self) -> String {
         self.set.spec.side_texture.as_ref().map_or_else(|| self.main(), |t| self.picture(t))
     }
@@ -424,6 +462,13 @@ impl<'s> Look<'s> {
         self.picture(&spec.name_of(&spec.name, if stripped { Piece::StrippedLog } else { Piece::Log }))
     }
 
+    /// The picture of a sign, also of the one on a wall.
+    fn sign(&self) -> String {
+        let spec = &self.set.spec;
+        let stands = if matches!(self.piece, Piece::WallHangingSign) { Piece::HangingSign } else { Piece::Sign };
+        self.picture(&spec.name_of(&spec.name, stands))
+    }
+
     fn pictures(&self) -> Vec<String> {
         let own = |end: &str| self.picture(&format!("{}{end}", self.name));
         match self.piece {
@@ -432,6 +477,8 @@ impl<'s> Look<'s> {
             Piece::Wood => vec![self.bark(false)],
             Piece::StrippedWood => vec![self.bark(true)],
             Piece::Trapdoor | Piece::Leaves | Piece::Sapling => vec![own("")],
+            Piece::Sign | Piece::HangingSign => vec![own(""), format!("{}:item/{}", self.set.owner, self.name)],
+            Piece::WallSign | Piece::WallHangingSign => vec![self.sign()],
             _ => vec![self.main(), self.side()],
         }
     }
@@ -505,10 +552,20 @@ impl<'s> Look<'s> {
                 model("", "pressure_plate_up", one("texture", self.main()));
                 model("_down", "pressure_plate_down", one("texture", self.main()));
             }
+            Piece::Sign | Piece::HangingSign => {
+                let hangs = self.piece == Piece::HangingSign;
+                for (end, parent) in if hangs { vec![("", "template_hanging_sign"), ("_attached", "template_attached_hanging_sign")] } else { vec![("", "template_sign")] } {
+                    for turn in 0..4 {
+                        model(&format!("{end}_rot_{turn}"), &format!("{parent}_rot_{turn}"), json!({ "all": own(""), "particle": self.sign_bits() }));
+                    }
+                }
+            }
+            Piece::WallSign => model("", "template_wall_sign", json!({ "all": self.sign(), "particle": self.sign_bits() })),
+            Piece::WallHangingSign => model("", "template_wall_hanging_sign", json!({ "all": self.sign(), "particle": self.sign_bits() })),
         }
         // A flat picture in the hand.
         let flat = match self.piece {
-            Piece::Door => Some(format!("{owner}:item/{name}")),
+            Piece::Door | Piece::Sign | Piece::HangingSign => Some(format!("{owner}:item/{name}")),
             Piece::Sapling => Some(own("")),
             _ => None,
         };
@@ -516,7 +573,10 @@ impl<'s> Look<'s> {
             held = format!("{owner}:item/{name}");
             out.push((format!("assets/{owner}/models/item/{name}.json"), json!({ "parent": "minecraft:item/generated", "textures": { "layer0": picture } })));
         }
-        out.push((self.path("items"), json!({ "model": { "type": "minecraft:model", "model": held } })));
+        // On a wall, a sign is the item of the one that stands.
+        if !matches!(self.piece, Piece::WallSign | Piece::WallHangingSign) {
+            out.push((self.path("items"), json!({ "model": { "type": "minecraft:model", "model": held } })));
+        }
         let whole = format!("{owner}:block/{}", self.set.spec.name_of(&self.set.spec.name, Piece::Block));
         out.push((self.path("blockstates"), blockstate(self.piece, &format!("{owner}:block/{name}"), &whole)));
         out
@@ -555,6 +615,24 @@ fn blockstate(piece: Piece, model: &str, whole: &str) -> Value {
         Piece::PressurePlate => {
             variants.insert("powered=false".into(), show("", 0, 0, false));
             variants.insert("powered=true".into(), show("_down", 0, 0, false));
+        }
+        Piece::Sign => {
+            for turn in 0..16 {
+                variants.insert(format!("rotation={turn}"), show(&format!("_rot_{}", turn % 4), 0, turn / 4 * 90, false));
+            }
+        }
+        Piece::HangingSign => {
+            for (attached, end) in [("false", ""), ("true", "_attached")] {
+                for turn in 0..16 {
+                    variants.insert(format!("attached={attached},rotation={turn}"), show(&format!("{end}_rot_{}", turn % 4), 0, turn / 4 * 90, false));
+                }
+            }
+        }
+        Piece::WallSign | Piece::WallHangingSign => {
+            // Its model faces south.
+            for (facing, turn) in FROM_NORTH {
+                variants.insert(format!("facing={facing}"), show("", 0, turn + 180, false));
+            }
         }
         Piece::Slab => {
             variants.insert("type=bottom".into(), show("", 0, 0, false));

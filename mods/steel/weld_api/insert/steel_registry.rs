@@ -285,3 +285,32 @@ pub fn compass_world(read: &mut Option<crate::data_components::components::Globa
         *read = read.take().map(|p| crate::data_components::components::GlobalPos::new(now, p.pos()));
     }
 }
+
+// ---- Signs (step9m.md 3) ----
+
+/// The mods' signs, and whether each hangs: vanilla's block entity types have a fixed list of blocks.
+static SIGNS: std::sync::RwLock<Vec<(crate::blocks::BlockRef, bool)>> = std::sync::RwLock::new(Vec::new());
+
+/// A mod's sign, once its block is registered: it has vanilla's block entity.
+pub fn add_sign(types: &mut crate::block_entity_type::BlockEntityTypeRegistry, block: crate::blocks::BlockRef, hangs: bool) {
+    let id = *block.id.get().expect("the block was just registered");
+    if types.blocks_with_block_entities.len() <= id {
+        types.blocks_with_block_entities.resize(id + 1, false);
+    }
+    types.blocks_with_block_entities[id] = true;
+    SIGNS.write().unwrap_or_else(std::sync::PoisonError::into_inner).push((block, hangs));
+}
+
+/// Hook (`head` on `BlockEntityType::is_valid`): vanilla's sign types accept the mods' signs.
+pub fn is_sign(entity: &crate::block_entity_type::BlockEntityType, block: &mut crate::blocks::BlockRef) -> Option<bool> {
+    if &*block.key.namespace == "minecraft" {
+        return None;
+    }
+    let hangs = match &*entity.key.path {
+        "sign" => false,
+        "hanging_sign" => true,
+        _ => return None,
+    };
+    let signs = SIGNS.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    signs.iter().any(|(sign, h)| std::ptr::eq(*sign, *block) && *h == hangs).then_some(true)
+}

@@ -278,7 +278,7 @@ pub fn register(reg: &mut Registrar) {
             ctx.put_held("items", 64);
         })
         .register();
-    let kept = reg.block("crate").copy_of("minecraft:stone").drops(Loot::itself()).keeps(grid).number("charge", 100).keeps_items_when_broken().register();
+    let kept = reg.block("crate").copy_of("minecraft:stone").drops(Loot::itself()).keeps(grid).number("charge", 100).keeps_items_when_broken().opens_in_hand().register();
     reg.block_item(kept);
     let charge = reg.item_data::<i32>("charge");
     let _ = reg
@@ -675,7 +675,17 @@ pub fn register(reg: &mut Registrar) {
         }
     };
     reg.item("tin_dart").copy_of("minecraft:stick").throws(|t| thrown(t).on_hit(landed)).register();
-    reg.item("tin_wings").copy_of("minecraft:stick").durability(9).extra_slot("pouch", |w| w.glides()).register();
+    reg.item("tin_wings").copy_of("minecraft:stick").durability(9).extra_slot("pouch", |w| w.glides().drawn_on(BodyPart::Head, 0.0, 0.5, 0.0).drawn_scale(0.25).drawn_turned(0.0, 90.0, 0.0)).register();
+    // Step 9m-1: a bag whose button gives one out, stows two and tells how many are left.
+    let pouch = reg.menu("tin_pouch").slots("items", 8, 18, 9, 1).player_inventory(8, 50).shift_click("player", "items", Fill::Forward).button("work", 20, 40, 20, 10).on_button(|ctx, _| {
+        ctx.give("items", 1);
+        let player = ctx.player();
+        player.stow(Item::new("minecraft:diamond").count(2));
+        player.open_held(Hand::Off);
+        player.open_worn("nowhere");
+        player.tell(&format!("{} left, with {} in it", ctx.count("items"), ctx.item("items").kept().len()));
+    }).register();
+    reg.item("tin_pouch").copy_of("minecraft:stick").keeps(pouch).register();
     let _ = reg.animal("tin_steed").size(1.0, 1.2).rideable(1.5).seat(1.2, 0.3).seat(1.2, -0.5).flies_ridden().register();
 }
 

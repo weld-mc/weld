@@ -23,10 +23,28 @@ pub enum Piece {
     StrippedWood,
     Leaves,
     Sapling,
+    /// Standing; it and the one on a wall share an item, and so do the two that hang.
+    Sign,
+    WallSign,
+    HangingSign,
+    WallHangingSign,
+}
+
+impl Piece {
+    /// The one it shares an item with: a sign's that's on a wall.
+    pub(crate) const fn partner(self) -> Option<Self> {
+        match self {
+            Self::Sign => Some(Self::WallSign),
+            Self::WallSign => Some(Self::Sign),
+            Self::HangingSign => Some(Self::WallHangingSign),
+            Self::WallHangingSign => Some(Self::HangingSign),
+            _ => None,
+        }
+    }
 }
 
 /// What a wood has, in the order its blocks are added.
-const WOOD: [Piece; 15] = [
+const WOOD: [Piece; 19] = [
     Piece::Log,
     Piece::Wood,
     Piece::StrippedLog,
@@ -42,6 +60,10 @@ const WOOD: [Piece; 15] = [
     Piece::Button,
     Piece::Leaves,
     Piece::Sapling,
+    Piece::Sign,
+    Piece::WallSign,
+    Piece::HangingSign,
+    Piece::WallHangingSign,
 ];
 
 /// A set being made, as both forms' builders collect it.
@@ -73,7 +95,11 @@ impl SetSpec {
     pub(crate) fn with(&mut self, piece: Piece) {
         if !self.pieces.contains(&piece) {
             self.pieces.push(piece);
+            self.pieces.extend(piece.partner());
         }
+    }
+    pub(crate) fn without(&mut self, piece: Piece) {
+        self.pieces.retain(|p| *p != piece && Some(*p) != piece.partner());
     }
     /// The place of a piece among the set's; for the handles.
     pub(crate) fn at(&self, piece: Piece) -> usize {
@@ -102,6 +128,10 @@ impl SetSpec {
             Piece::StrippedWood => format!("stripped_{root}_wood"),
             Piece::Leaves => format!("{root}_leaves"),
             Piece::Sapling => format!("{root}_sapling"),
+            Piece::Sign => format!("{root}_sign"),
+            Piece::WallSign => format!("{root}_wall_sign"),
+            Piece::HangingSign => format!("{root}_hanging_sign"),
+            Piece::WallHangingSign => format!("{root}_wall_hanging_sign"),
         }
     }
 }
@@ -150,7 +180,7 @@ macro_rules! set_words {
             self.spec.side_texture = Some(name.to_owned());
             self
         }
-        words::set_words!(pieces stairs Stairs, slab Slab, wall Wall, fence Fence, fence_gate FenceGate, door Door, trapdoor Trapdoor, button Button, pressure_plate PressurePlate);
+        words::set_words!(pieces stairs Stairs, slab Slab, wall Wall, fence Fence, fence_gate FenceGate, door Door, trapdoor Trapdoor, button Button, pressure_plate PressurePlate, sign Sign, hanging_sign HangingSign);
     };
     (wood) => {
         /// The vanilla planks it's like (oak's until set): its sounds, and what its blocks copy.
@@ -158,9 +188,9 @@ macro_rules! set_words {
             self.spec.copy_of = key.to_owned();
             self
         }
-        /// Leaves a block out.
+        /// Leaves a block out; of a sign, also the one on a wall.
         pub fn without(mut self, piece: words::Piece) -> Self {
-            self.spec.pieces.retain(|p| *p != piece);
+            self.spec.without(piece);
             self
         }
         /// What its sapling grows: a `minecraft:tree` of a feature file (`data/<mod>/worldgen/feature/ruby_tree.json`), again for
