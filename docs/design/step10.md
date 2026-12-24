@@ -109,7 +109,7 @@ Today each package is compiled to machine code at every start. `weld-cache/` bes
 
 ### Not in this step
 
-- **A load test with players, against Paper.** Paper needs Mojang's EULA accepted, which is Sjims's to do. Question 1.
+- **A load test with real players.** The one with made-up players against Paper is done: `docs/performance.md`.
 - **Woven mods as crates of their own** (shorter builds): it changes how the weaver lays everything out, and doesn't make a server faster. Question 2.
 
 ## 4. Bugs to expect
@@ -134,7 +134,7 @@ Each: build, measure, check, commit to `holiday`.
 
 ## 6. Questions for Sjims
 
-1. A load test with players (made-up ones) against Paper: is that wanted for the release? You would have to accept Mojang's EULA for the Paper server.
+1. A load test with players (made-up ones) against Paper: is that wanted for the release? *Yes; Sjims accepted Mojang's EULA. Done on 2026-12-24.*
 2. Woven mods as crates of their own, for shorter builds: its own step before Phase 3, or not at all? Recommended: wait until someone has a big pack that builds slowly.
 
 ## 7. What it gained

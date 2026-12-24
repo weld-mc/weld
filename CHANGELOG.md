@@ -7,6 +7,7 @@ here. Versions before 0.2.1 weren't tagged per step; their history is in git and
 
 Design and measurements: `docs/design/step10.md`.
 - **What Weld costs, measured against plain SteelMC**: `docs/performance.md`, with the programs to repeat it (`bench/compare.py`) and a check that nothing got slower (`bench/costs.py`).
+- **And against Paper**, in the same place: `bench/compare.py` runs it too.
 - **Packages start from a cache**: the server compiles each `.weld` once and keeps the result in `weld-cache/` beside `mods/`. The folder can be deleted at any
   time; never copy one from somebody else, as what's in it runs without the sandbox.
 - **Calls into packages cost much less**, and a tick brings the block's position and state along instead of having the package ask. What a state is

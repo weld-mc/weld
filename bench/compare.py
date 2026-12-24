@@ -4,11 +4,14 @@
 
 For each: how long until it takes players (its second start or later, so packages come from the cache), how much new land it makes a second, what a tick costs with animals around, and with 20
 players far apart. Each round starts every program once in a new folder with the same seed, in another order, so a busy moment of the
-computer doesn't hit one of them alone. Leave the computer alone while it runs. See docs/performance.md.
+computer doesn't hit one of them alone. A program ending in .jar is run as a Paper server: start it once yourself in the folder it's
+in, which is where you accept Mojang's EULA, too. Java comes from JAVA_HOME.
+Everything a player waits for or a tick costs has warm-up runs that don't count, which Java needs. Leave the computer alone while it runs. See docs/performance.md.
 """
 
 import argparse
 import asyncio
+import os
 import pathlib
 import re
 import shutil
@@ -24,9 +27,16 @@ PORT = 26680
 VIEW = 8
 ANIMALS = 200
 WORLDS_SEED = "weld"
+WARM_UPS = 4
 
 
 class Server:
+    STARTED = "Started Steel Server"
+    STOPS_IN = 8
+
+    def command(self):
+        return [self.program]
+
     def __init__(self, program, folder, packages):
         self.folder = folder
         self.program = program
@@ -36,7 +46,7 @@ class Server:
     def start(self):
         self.log = open(self.folder / "server.out", "ab")
         self.began = time.perf_counter()
-        self.process = subprocess.Popen([self.program], cwd=self.folder, stdin=subprocess.PIPE, stdout=self.log, stderr=subprocess.STDOUT)
+        self.process = subprocess.Popen(self.command(), cwd=self.folder, stdin=subprocess.PIPE, stdout=self.log, stderr=subprocess.STDOUT)
 
     def output(self):
         return re.sub(r"\x1b\[[0-9;]*m", "", (self.folder / "server.out").read_text("utf-8", "replace"))
@@ -84,7 +94,7 @@ class Server:
 
     async def ready(self):
         # From its log: Windows takes half a second or more to say that a port isn't open yet.
-        await self.wait_for("Started Steel Server", 120)
+        await self.wait_for(self.STARTED, 120)
         return time.perf_counter() - self.began
 
     def stop(self):
@@ -93,11 +103,55 @@ class Server:
         if self.process.poll() is None:
             try:
                 self.say("stop")
-                self.process.wait(8)
+                self.process.wait(self.STOPS_IN)
             except (subprocess.TimeoutExpired, OSError):
                 self.process.kill()
                 self.process.wait()
         self.log.close()
+
+
+class Paper(Server):
+    STARTED = r"Done \("
+    STOPS_IN = 90
+    # What Paper's download page recommends for this version.
+    FLAGS = (
+        "-Xms4G -Xmx4G -XX:+UseCompactObjectHeaders -XX:+AlwaysPreTouch -XX:+DisableExplicitGC -XX:+PerfDisableSharedMem "
+        "-XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1HeapRegionSize=8M -XX:G1MaxNewSizePercent=40 -XX:G1MixedGCCountTarget=4 "
+        "-XX:G1MixedGCLiveThresholdPercent=90 -XX:G1NewSizePercent=30 -XX:G1RSetUpdatingPauseTimePercent=5 -XX:G1ReservePercent=20 "
+        "-XX:InitiatingHeapOccupancyPercent=15 -XX:MaxTenuringThreshold=1 -XX:SurvivorRatio=32"
+    )
+
+    def command(self):
+        java = pathlib.Path(os.environ["JAVA_HOME"]) / "bin/java" if "JAVA_HOME" in os.environ else "java"
+        return [str(java), *self.FLAGS.split(), "-jar", self.program, "--nogui"]
+
+    def run_once_for_the_settings(self):
+        """Its files from the folder the jar is in, without the world."""
+        home = pathlib.Path(self.program).parent
+        if not (home / "eula.txt").exists() or "eula=true" not in (home / "eula.txt").read_text("utf-8"):
+            raise SystemExit(f"start {self.program} once yourself first, and read and accept Mojang's EULA in {home / 'eula.txt'}")
+        self.folder.mkdir(parents=True)
+        for name in ("eula.txt", "bukkit.yml", "spigot.yml"):
+            shutil.copy(home / name, self.folder)
+        for name in ("config", "libraries", "versions", "cache"):
+            shutil.copytree(home / name, self.folder / name)
+        settings = {
+            "server-port": PORT, "online-mode": "false", "level-seed": WORLDS_SEED, "view-distance": VIEW, "simulation-distance": VIEW,
+            "max-players": 100, "allow-flight": "true", "enforce-secure-profile": "false", "spawn-protection": 0, "white-list": "false",
+        }
+        (self.folder / "server.properties").write_text("".join(f"{k}={v}\n" for k, v in settings.items()), "utf-8")
+        # Limits that would hide what it can do: chunks a second for each player, and one join in four seconds from one address.
+        self.lift(self.folder / "config/paper-global.yml", "player-max-chunk-generate-rate", "player-max-chunk-load-rate", "player-max-chunk-send-rate")
+        self.lift(self.folder / "bukkit.yml", "connection-throttle")
+
+    @staticmethod
+    def lift(file, *keys):
+        words = file.read_text("utf-8")
+        for key in keys:
+            words, n = re.subn(rf"(?m)^( *{key}): .*$", r"\1: -1", words)
+            if n != 1:
+                raise RuntimeError(f"{file.name} has no `{key}`")
+        file.write_text(words, "utf-8")
 
 
 async def quiet(players, since, still=1.5, most=90):
@@ -114,9 +168,9 @@ async def quiet(players, since, still=1.5, most=90):
 
 
 async def tick_cost(server, players, ticks):
-    """The middle of three sprints, after one that doesn't count."""
+    """The middle of three sprints, after some that don't count."""
     costs = []
-    for _ in range(4):
+    for _ in range(WARM_UPS + 3):
         after = len(server.output())
         server.say(f"tick sprint {ticks}t")
         # The time is told in hundredths of a ms, so for a quick tick the ticks a second say more.
@@ -124,7 +178,9 @@ async def tick_cost(server, players, ticks):
         costs.append(1000 / int(report[1]) if int(report[1]) > 100 else float(report[2]))
         for p in players:
             p.check()
-    return statistics.median(costs[1:])
+    if os.environ.get('SHOW'):
+        print('   ', [round(c, 2) for c in costs], flush=True)
+    return statistics.median(costs[WARM_UPS:])
 
 
 async def clear(server):
@@ -147,12 +203,12 @@ async def work(server, packets):
     server.say("time set noon")
 
     speeds = []
-    for i in range(4):
+    for i in range(7):
         had, since = one.chunks, time.perf_counter()
         server.say(f"tp Bench0 {4000 * (i + 1)} 200 {-3000 * i}")
         last = await quiet([one], since)
         speeds.append((one.chunks - had) / (last - since))
-    result["new land, chunks/s"] = statistics.median(speeds)
+    result["new land, chunks/s"] = statistics.median(speeds[3:])
 
     since = time.perf_counter()
     server.say("tp Bench0 0 200 0")
@@ -179,8 +235,8 @@ async def work(server, packets):
     had, since = [p.chunks for p in crowd], time.perf_counter()
     for i, p in enumerate(crowd):
         server.say(f"tp {p.name} {800 * (i % 5)} 200 {800 * (i // 5 + 1)}")
-    await quiet(crowd, since, most=180)
-    if short := [p.name for p, before in zip(crowd, had) if p.chunks - before < VIEW * VIEW * 3]:
+    await quiet(crowd, since, still=6, most=240)
+    if short := [f"{p.name} {p.chunks - before} at {p.pos}" for p, before in zip(crowd, had) if p.chunks - before < VIEW * VIEW * 3]:
         raise RuntimeError(f"didn't get their land: {short}")
     await asyncio.sleep(10)
     result["a tick, 20 players apart, ms"] = await tick_cost(server, everybody, 500)
@@ -205,10 +261,10 @@ async def main():
         for n in range(asked.rounds):
             for name, program in programs[n % len(programs):] + programs[: n % len(programs)]:
                 program = str(pathlib.Path(program).resolve())
-                server = Server(program, pathlib.Path(root) / f"{n}-{name.replace('+', '-packages')}", asked.packages if name.endswith("+") else None)
+                server = (Paper if program.endswith(".jar") else Server)(program, pathlib.Path(root) / f"{n}-{name.replace('+', '-packages')}", asked.packages if name.endswith("+") else None)
                 try:
                     found[name].append(await work(server, packets))
-                except RuntimeError as e:
+                except (RuntimeError, OSError, EOFError) as e:
                     print(f"round {n + 1}, {name}: left out, {e}", flush=True)
                     continue
                 finally:
