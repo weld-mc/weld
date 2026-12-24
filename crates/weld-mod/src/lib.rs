@@ -583,6 +583,16 @@ pub mod events_ii {
         pub fn walk_to(&self, pos: Pos, speed: f64) {
             self.ask(&host::EntityChange::WalkTo((super::hooks::host_pos(pos), speed)));
         }
+        /// Sends it to a place in a dimension, a mod's (`Registrar::dimension`) or `"minecraft:the_nether"`, when the hook returns and the land
+        /// there is made: a player sees "loading" for a moment, any other entity goes with what it carries. It stands on the block's floor, in
+        /// whatever is there. Not between domains.
+        pub fn send(&self, dimension: impl AsRef<str>, pos: Pos) {
+            self.ask(&host::EntityChange::Send((dimension.as_ref().to_owned(), super::hooks::host_pos(pos))));
+        }
+        /// The same to the highest free ground at `x`, `z`, or up to 16 blocks beside it; where there's none, on a small platform of stone.
+        pub fn send_to_ground(&self, dimension: impl AsRef<str>, x: i32, z: i32) {
+            self.ask(&host::EntityChange::SendToGround((dimension.as_ref().to_owned(), x, z)));
+        }
         /// How its last `walk_to` goes; `None` without one, or after `stop`.
         #[must_use]
         pub fn order(&self) -> Option<Order> {
@@ -1023,6 +1033,33 @@ pub mod events_ii {
         }
     }
 
+    /// What `on_dimension_changed` handlers get: a player has come into another dimension, by a portal, a command or a mod. Everything of
+    /// `PlayerEvent` works too (`ev.player()`, `ev.pos()`, `ev.tell_player(..)`).
+    pub struct DimensionEvent<'a> {
+        on: PlayerEvent<'a>,
+        from: String,
+        to: String,
+    }
+    impl DimensionEvent<'_> {
+        /// Where they were, `"minecraft:overworld"` or a mod's, `"example_gems:ruby_depths"`.
+        #[must_use]
+        pub fn from(&self) -> &str {
+            &self.from
+        }
+        /// Where they are now.
+        #[must_use]
+        pub fn to(&self) -> &str {
+            &self.to
+        }
+    }
+    impl<'a> std::ops::Deref for DimensionEvent<'a> {
+        type Target = PlayerEvent<'a>;
+        fn deref(&self) -> &PlayerEvent<'a> {
+            &self.on
+        }
+    }
+
+    type DimensionHandler = Box<dyn Fn(&DimensionEvent<'_>) + Send + Sync>;
     type AdvancementHandler = Box<dyn Fn(&AdvancementEvent<'_>) + Send + Sync>;
     type UseHandler = Box<dyn Fn(&UseEvent<'_>) -> UseVerdict + Send + Sync>;
     type ChatHandler = Box<dyn Fn(&ChatEvent<'_>) -> Verdict + Send + Sync>;
@@ -1044,6 +1081,7 @@ pub mod events_ii {
         static PLAYER_TICK: RefCell<Vec<PlayerHandler>> = const { RefCell::new(Vec::new()) };
         static RESPAWNED: RefCell<Vec<PlayerHandler>> = const { RefCell::new(Vec::new()) };
         static ADVANCEMENT: RefCell<Vec<AdvancementHandler>> = const { RefCell::new(Vec::new()) };
+        static DIMENSION: RefCell<Vec<DimensionHandler>> = const { RefCell::new(Vec::new()) };
     }
 
     fn add<H>(list: &'static std::thread::LocalKey<RefCell<Vec<H>>>, handler: H) -> u32 {
@@ -1075,6 +1113,13 @@ pub mod events_ii {
     }
     pub(super) fn add_player(respawn: bool, h: PlayerHandler) -> u32 {
         if respawn { add(&RESPAWNED, h) } else { add(&PLAYER_TICK, h) }
+    }
+    pub(super) fn add_dimension(h: DimensionHandler) -> u32 {
+        add(&DIMENSION, h)
+    }
+    #[doc(hidden)]
+    pub fn __call_dimension(n: u32, ev: &host::PlayerEvent, from: String, to: String) {
+        run(&DIMENSION, n, "dimension", |h| h(&DimensionEvent { on: PlayerEvent(ev), from, to }));
     }
     pub(super) fn add_advancement(h: AdvancementHandler) -> u32 {
         add(&ADVANCEMENT, h)
@@ -2516,6 +2561,7 @@ pub mod prelude {
     pub use super::attributes::{Change, ModAttribute, WornIn};
     pub use super::effects::{EffectContext, ModEffect, ModPotion};
     pub use super::mobs::{MobKind, MobSounds, ModMob, Spawn};
+    pub use super::dimensions::{Land, ModDimension, Portal};
     pub use super::features::Step;
     pub use super::commands::{Arg, CommandError, CommandEvent, SuggestContext, argument, literal};
     pub use super::events::Verdict;
@@ -2671,6 +2717,7 @@ pub mod biomes {
                 tags: s.tags,
                 instead_of: s.instead_of,
                 in_caves: s.in_caves,
+                in_caves_of: s.in_caves_of,
                 surface_of: s.surface_of,
                 replaces: s.replaces,
                 ground: s.ground,
@@ -2678,6 +2725,79 @@ pub mod biomes {
                 size: s.size,
             };
             ModBiome(Box::leak(host::biome(&self.name, &parts).into_boxed_str()))
+        }
+    }
+}
+
+/// Dimensions (step9j.md): `reg.dimension("ruby_depths").land(Land::Overworld).biome("ruby_grove", 3).night().register()`.
+pub mod dimensions {
+    use super::host;
+
+    /// The same file as woven mods'.
+    #[path = "../../../../mods/steel/weld_api/src/dimension.rs"]
+    mod words;
+    pub use words::{Always, DimensionSpec, Land, Portal};
+
+    /// The mod's dimension, for `entity.send(..)` and `cmd.world(..)`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ModDimension(&'static str);
+    impl ModDimension {
+        /// Its full name, `example_gems:ruby_depths`.
+        #[must_use]
+        pub const fn name(&self) -> &'static str {
+            self.0
+        }
+    }
+    impl AsRef<str> for ModDimension {
+        fn as_ref(&self) -> &str {
+            self.0
+        }
+    }
+
+    /// A dimension being added (`Registrar::dimension`).
+    #[must_use = "finish the dimension with .register()"]
+    pub struct DimensionBuilder {
+        name: String,
+        spec: DimensionSpec,
+    }
+    impl DimensionBuilder {
+        pub(crate) fn new(name: &str) -> Self {
+            Self { name: name.to_owned(), spec: DimensionSpec::default() }
+        }
+
+        words::dimension_words!();
+
+        /// Adds the dimension, `<mod id>:<name>`.
+        pub fn register(self) -> ModDimension {
+            let s = self.spec;
+            let parts = host::DimensionParts {
+                land: s.land.map(|l| match l {
+                    Land::Overworld => host::Land::Overworld,
+                    Land::Nether => host::Land::Nether,
+                    Land::End => host::Land::End,
+                }),
+                biomes: s.biomes,
+                if_there: s.if_there,
+                everywhere: s.everywhere,
+                size: s.size,
+                replaces: s.replaces,
+                sky: s.sky,
+                fog: s.fog,
+                light: s.light,
+                always: s.always.map(|a| match a {
+                    Always::Day => host::Always::Day,
+                    Always::Night => host::Always::Night,
+                }),
+                no_sky: s.no_sky,
+                clouds: s.clouds,
+                beds: s.beds,
+                anchors: s.anchors,
+                water_evaporates: s.water_evaporates,
+                scale: s.scale,
+                no_structures: s.no_structures,
+                portal: s.portal.map(|p| (p.frame, p.lit_with, p.color)),
+            };
+            ModDimension(Box::leak(host::dimension(&self.name, &parts).into_boxed_str()))
         }
     }
 }
@@ -4259,6 +4379,13 @@ impl Renamed for biomes::ModBiome {
     }
 }
 
+/// Its land goes along, and players, beds and compasses in it.
+impl Renamed for dimensions::ModDimension {
+    fn rename(self, old_name: &str) {
+        host::migrate_entry("dimension", old_name, self.name());
+    }
+}
+
 impl Renamed for attributes::ModAttribute {
     fn rename(self, old_name: &str) {
         host::migrate_entry("attribute", old_name, self.name());
@@ -4372,6 +4499,10 @@ impl Registrar {
     /// A player is back in the world after dying (`ev.after_death()`) or leaving the End.
     pub fn on_player_respawned(&mut self, handler: impl Fn(&events_ii::RespawnEvent<'_>) + Send + Sync + 'static) {
         host::on_player_respawned(events_ii::add_player(true, Box::new(handler)));
+    }
+    /// A player is in another dimension than a tick ago: `ev.from()`, `ev.to()`. Not for a respawn (`on_player_respawned`).
+    pub fn on_dimension_changed(&mut self, handler: impl Fn(&events_ii::DimensionEvent<'_>) + Send + Sync + 'static) {
+        host::on_dimension_changed(events_ii::add_dimension(Box::new(handler)));
     }
     /// A player has completed an advancement, any mod's or vanilla's, by playing or by a command: `ev.name()`. It runs at
     /// their next tick, after its rewards.
@@ -4506,6 +4637,14 @@ impl Registrar {
     /// Its ground is the copied biome's until `.ground(..)`, `.replaces(..)` or `.surface_of(..)` say otherwise.
     pub fn biome(&mut self, name: &str) -> biomes::BiomeBuilder {
         biomes::BiomeBuilder::new(name)
+    }
+
+    /// Starts a dimension (step9j.md): one of the lands the server can make, with its own hills, biomes, blocks and sky.
+    /// `reg.dimension("ruby_depths").land(Land::Overworld).biome("ruby_grove", 3).biome("minecraft:dark_forest", 1).night().register()`.
+    /// Its world is made at the next start, in the default domain, unless `worlds.toml` lists it (`generator = "<mod id>:<name>"`). Get
+    /// there with `/weld go <mod id>:<name>` or `entity.send(..)`.
+    pub fn dimension(&mut self, name: &str) -> dimensions::DimensionBuilder {
+        dimensions::DimensionBuilder::new(name)
     }
 
     /// Starts a building the world generates (step9h.md), from a structure file, what a structure block saves:
@@ -5421,6 +5560,9 @@ macro_rules! export {
             }
             fn call_player_respawned(hook: u32, ev: &$crate::bindings::weld::api::hooks::PlayerEvent) {
                 $crate::events_ii::__call_player(true, hook, ev)
+            }
+            fn call_dimension_changed(hook: u32, ev: &$crate::bindings::weld::api::hooks::PlayerEvent, from: ::std::string::String, to: ::std::string::String) {
+                $crate::events_ii::__call_dimension(hook, ev, from, to)
             }
             fn call_advancement(hook: u32, ev: &$crate::bindings::weld::api::hooks::PlayerEvent, name: ::std::string::String) {
                 $crate::events_ii::__call_advancement(hook, ev, name)

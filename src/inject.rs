@@ -600,6 +600,8 @@ fn landmark_edits(text: &str, lines: &LineIndex, f: &FnRef, h: &Hook, has_self: 
         let mut around = |start, end, open: &str, close: &str| {
             edits.extend(Edit::around(start, end, open, close, h.rank, &h.owner));
         };
+        // `let Some(x) = call() else { .. }` can't have a `}` right before its `else`.
+        let (paren, close_paren) = if text[end..].trim_start().starts_with("else") { ("(", ")") } else { ("", "") };
         match (inj.at, &s.kind) {
             (At::Before, _) => {
                 if s.in_closure {
@@ -608,12 +610,12 @@ fn landmark_edits(text: &str, lines: &LineIndex, f: &FnRef, h: &Hook, has_self: 
                 let awaited = if inj.is_async { ".await" } else { "" };
                 let args = format!("{self_first}{extra}");
                 let args = if args.is_empty() { self_only.to_owned() } else { args.trim_end_matches(", ").to_owned() };
-                let open = format!("{{ {lets}if let Some(__weld_ret) = {hook}({args}){awaited} {{ return __weld_ret; }} ");
-                around(s.start, end, &open, " }");
+                let open = format!("{paren}{{ {lets}if let Some(__weld_ret) = {hook}({args}){awaited} {{ return __weld_ret; }} ");
+                around(s.start, end, &open, &format!(" }}{close_paren}"));
             }
             (At::After, _) => {
-                let close = format!("; {hook}({self_first}{extra}&mut __weld_v); __weld_v }}");
-                around(s.start, end, &format!("{{ {lets}let mut __weld_v = "), &close);
+                let close = format!("; {hook}({self_first}{extra}&mut __weld_v); __weld_v }}{close_paren}");
+                around(s.start, end, &format!("{paren}{{ {lets}let mut __weld_v = "), &close);
             }
             (At::Wrap, _) => around(s.start, s.end, &format!("{hook}(|| "), ")"),
             (At::Arg, SiteKind::Call { args, .. }) => {
@@ -675,6 +677,7 @@ trait Living {
     }
 }
 impl Tick for Food { fn tick(&mut self, amount: f32) -> i32 { 0 } }
+impl Id { fn found(&self) -> u32 { let Some(id) = find(self) else { return 0 }; id } }
 impl Id { fn chain(&self) -> u32 { self.raw().max(1) } }
 impl Id { fn shared(self: &Arc<Self>, n: i32) -> bool { n > 0 } }
 pub static FOODS: LazyLock<Foods> = LazyLock::new(|| {
@@ -694,6 +697,14 @@ pub static FOODS: LazyLock<Foods> = LazyLock::new(|| {
 
     fn base(at: &str, extra: &str) -> String {
         format!("file = \"f.rs\"\ntarget = \"Food::tick\"\nat = \"{at}\"\nhook = \"hook\"\n{extra}")
+    }
+
+    #[test]
+    fn a_call_before_an_else_keeps_its_parentheses() {
+        let on = |at| weave(&format!("file = \"f.rs\"\ntarget = \"Id::found\"\nat = \"{at}\"\ncall = \"find\"\nhook = \"hook\"")).unwrap();
+        let (after, before) = (on("after"), on("before"));
+        assert!(after.contains("= ({ let mut __weld_v = find(self); m::hook(self, &mut __weld_v); __weld_v }) else {"), "{after}");
+        assert!(before.contains("return __weld_ret; } find(self) }) else {"), "{before}");
     }
 
     #[test]

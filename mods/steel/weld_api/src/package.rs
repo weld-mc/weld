@@ -164,6 +164,9 @@ struct Manifest {
     /// For the woven form of a `mode = "api"` mod (the same `mod.toml`); a package always registers.
     #[serde(default, rename = "register")]
     _register: bool,
+    /// For the woven form too: SteelMC's tests it changes on purpose.
+    #[serde(default, rename = "changes_tests")]
+    _changes_tests: Vec<String>,
     /// Its client part (8f): the package then holds `client.wasm`.
     client: Option<ClientManifest>,
 }
@@ -431,6 +434,7 @@ enum Op {
     /// An ore (0.1.19).
     Ore(String, super::features::OreSpec),
     Biome(String, super::biomes::BiomeSpec),
+    Dimension(String, super::dimensions::DimensionSpec),
     Building(String, super::structures::BuildingSpec),
     AddToPool(String, String, u32),
     AddToSet(String, String, u32),
@@ -563,6 +567,7 @@ enum EventKind {
     Chat,
     PlayerTick,
     PlayerRespawned,
+    DimensionChanged,
     Advancement,
 }
 
@@ -1462,6 +1467,7 @@ impl weld::api::registrar::Host for State {
             tags: p.tags,
             instead_of: p.instead_of,
             in_caves: p.in_caves,
+            in_caves_of: p.in_caves_of,
             surface_of: p.surface_of,
             replaces: p.replaces,
             ground: p.ground,
@@ -1470,6 +1476,43 @@ impl weld::api::registrar::Host for State {
         };
         let full = format!("{}:{name}", self.owner);
         self.ops.push(Op::Biome(name, spec));
+        full
+    }
+    fn dimension(&mut self, name: String, p: weld::api::registrar::DimensionParts) -> String {
+        use super::dimensions::{Always, DimensionSpec, Land};
+        use weld::api::registrar::{Always as A, Land as L};
+        let land = |l| match l {
+            L::Overworld => Land::Overworld,
+            L::Nether => Land::Nether,
+            L::End => Land::End,
+        };
+        let always = |a| match a {
+            A::Day => Always::Day,
+            A::Night => Always::Night,
+        };
+        let spec = DimensionSpec {
+            land: p.land.map(land),
+            biomes: p.biomes,
+            if_there: p.if_there,
+            named: Vec::new(),
+            everywhere: p.everywhere,
+            size: p.size,
+            replaces: p.replaces,
+            sky: p.sky,
+            fog: p.fog,
+            light: p.light,
+            always: p.always.map(always),
+            no_sky: p.no_sky,
+            clouds: p.clouds,
+            beds: p.beds,
+            anchors: p.anchors,
+            water_evaporates: p.water_evaporates,
+            scale: p.scale,
+            no_structures: p.no_structures,
+            portal: p.portal.map(|(frame, lit_with, color)| super::dimensions::Portal { frame, lit_with, color }),
+        };
+        let full = format!("{}:{name}", self.owner);
+        self.ops.push(Op::Dimension(name, spec));
         full
     }
     fn generate(&mut self, feature: String, step: Option<weld::api::registrar::Step>, biomes: String) {
@@ -1674,6 +1717,9 @@ impl weld::api::registrar::Host for State {
     }
     fn on_player_respawned(&mut self, hook: u32) {
         self.ops.push(Op::Event(EventKind::PlayerRespawned, hook));
+    }
+    fn on_dimension_changed(&mut self, hook: u32) {
+        self.ops.push(Op::Event(EventKind::DimensionChanged, hook));
     }
     fn on_advancement(&mut self, hook: u32) {
         self.ops.push(Op::Event(EventKind::Advancement, hook));
@@ -2428,6 +2474,7 @@ impl weld::api::hooks::Host for State {
         super::saved::wasm_set_mob(self.owner, &id, &key, value);
     }
     fn change_entity(&mut self, id: String, what: weld::api::hooks::EntityChange) {
+        use super::dimensions::To;
         use super::entities::Ask;
         use weld::api::hooks::EntityChange as W;
         let Some(entity) = super::entities::find(&id) else { return };
@@ -2442,6 +2489,8 @@ impl weld::api::hooks::Host for State {
             W::LookAtPos(pos) => Ask::LookAtPos(hook_wire::from_pos(pos)),
             W::Attack(id) => Ask::Attack(id),
             W::Stop => Ask::Stop,
+            W::Send((dimension, pos)) => Ask::Send { dimension, to: To::Pos(hook_wire::from_pos(pos).into()) },
+            W::SendToGround((dimension, x, z)) => Ask::Send { dimension, to: To::Ground(x, z) },
             W::Hurt((kind, amount, by)) => Ask::Hurt { kind, amount, by },
             W::Change((attribute, name, how, amount, lasting)) => {
                 Ask::Attribute { attribute, name, to: Some((hook_wire::change_how(how), amount)), lasting }
@@ -3751,10 +3800,7 @@ impl weld::api::hooks::HostServerEvent for State {
         self.lent(&r).map_or(0, |c| c.tick)
     }
     fn world(&mut self, r: Resource<ServerCall>, dimension: String) -> Option<Resource<WorldCall>> {
-        let world = self.lent(&r).and_then(|c| {
-            let key: steel_utils::Identifier = dimension.parse().ok()?;
-            c.server.worlds.get(&key).map(|w| WorldCall::event(w, c.owner))
-        })?;
+        let world = self.lent(&r).and_then(|c| super::dimensions::find(&c.server, &dimension, None).map(|w| WorldCall::event(&w, c.owner)))?;
         Some(self.lend(world))
     }
     fn players(&mut self, r: Resource<ServerCall>) -> Vec<weld::api::hooks::OnlinePlayer> {
@@ -3819,6 +3865,15 @@ pub(crate) fn call_player_event(live: Option<&mut Live>, n: u32, ev: &super::eve
     let export = if respawn { "call-player-respawned" } else { "call-player-tick" };
     let ((), PlayerCall(call)): ((), PlayerCall) = call_hook(live, export, PlayerCall(call), |c| (n, c))?;
     deliver(ev.player, ev.owner, call, &ev.asked);
+    Ok(())
+}
+
+/// A WebAssembly mod's `on_dimension_changed` handler number `n`.
+pub(crate) fn call_dimension_changed(live: Option<&mut Live>, n: u32, ev: &super::dimensions::went::DimensionEvent<'_>) -> Result<(), String> {
+    let call = EventCall::new(ev.on.world, ev.on.owner, ev.on.player, ev.on.pos());
+    let names = (ev.from().to_owned(), ev.to().to_owned());
+    let ((), PlayerCall(call)): ((), PlayerCall) = call_hook(live, "call-dimension-changed", PlayerCall(call), |c| (n, c, names.0, names.1))?;
+    deliver(ev.on.player, ev.on.owner, call, &ev.on.asked);
     Ok(())
 }
 
@@ -3930,16 +3985,14 @@ impl weld::api::hooks::HostCommandEvent for State {
         self.lend(world.unwrap_or(WorldCall(None)))
     }
     fn dimension(&mut self, r: Resource<CommandCall>) -> String {
-        self.lent(&r).map(|c| c.world.key.to_string()).unwrap_or_default()
+        self.lent(&r).map(|c| super::dimensions::name_of(&c.world)).unwrap_or_default()
     }
     fn source_pos(&mut self, r: Resource<CommandCall>) -> weld::api::hooks::Pos {
         hook_wire::pos(self.lent(&r).map_or(super::hooks::Pos { x: 0, y: 0, z: 0 }, |c| c.pos))
     }
     fn world(&mut self, r: Resource<CommandCall>, dimension: String) -> Option<Resource<WorldCall>> {
-        let world = self.lent(&r).and_then(|c| {
-            let key: steel_utils::Identifier = dimension.parse().ok()?;
-            c.server.worlds.get(&key).map(|w| WorldCall::event(w, c.owner))
-        })?;
+        let world =
+            self.lent(&r).and_then(|c| super::dimensions::find(&c.server, &dimension, Some(c.world.domain())).map(|w| WorldCall::event(&w, c.owner)))?;
         Some(self.lend(world))
     }
     fn online_players(&mut self, r: Resource<CommandCall>) -> Vec<weld::api::hooks::OnlinePlayer> {
@@ -4308,6 +4361,7 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 let i = item(reg, &items, h);
                 reg.migrate_rename(&old, i);
             }
+            Op::MigrateEntry(kind, old, name) if kind == "dimension" => reg.rename_dimension(&old, &name),
             Op::MigrateEntry(kind, old, name) => match steel_registry::weld_names::Of::by_word(&kind) {
                 Some(of) => reg.rename_entry(of, &old, &name),
                 None => reg.error(format_args!("migrate_rename: this server can't rename a \"{kind}\"")),
@@ -4341,6 +4395,7 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                     EventKind::Chat => e.chat.push((owner, Hook::Wasm(n))),
                     EventKind::PlayerTick => e.player_tick.push((owner, Hook::Wasm(n))),
                     EventKind::PlayerRespawned => e.player_respawned.push((owner, Hook::Wasm(n))),
+                    EventKind::DimensionChanged => e.dimension_changed.push((owner, Hook::Wasm(n))),
                     EventKind::Advancement => e.advancement.push((owner, Hook::Wasm(n))),
                 }
             }
@@ -4364,6 +4419,9 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             Op::Ore(name, spec) => reg.ore(&name).spec(spec).register(),
             Op::Biome(name, spec) => {
                 let _ = reg.biome(&name).spec(spec).register();
+            }
+            Op::Dimension(name, spec) => {
+                let _ = reg.dimension(&name).spec(spec).register();
             }
             Op::Building(name, spec) => reg.building(&name).spec(spec).register(),
             Op::AddToPool(pool, building, weight) => reg.add_to_pool(&pool, &building, weight),
@@ -4659,6 +4717,7 @@ mod tests {
             requires: requires.iter().map(|s| (*s).to_owned()).collect(),
             license: None,
             _register: false,
+            _changes_tests: Vec::new(),
             client: None,
         };
         Package { file: format!("{id}.weld"), manifest, wasm: Some(Vec::new()), assets: Vec::new(), data: Vec::new(), client: None }
@@ -4752,7 +4811,7 @@ mod tests {
         load_packages(&mut reg, vec![package], &[]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         let keys: Vec<_> = reg.out.client.iter().map(|c| c.id.to_string()).collect();
-        assert_eq!(keys, ["hello_wasm:glow_bug_spawn_egg", "hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal"]);
+        assert_eq!(keys, ["hello_wasm:glow_bug_spawn_egg", "hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal", "hello_wasm:tin_isles_portal"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         // its sound and particle, and the block that uses the sound (0.1.19)
         let ring = crate::mods::weld_api::sounds::ModSound { id: steel_utils::Identifier::new_static("hello_wasm", "ring"), subtitle: Some("Glow rings".to_owned()), range: Some(12.0) };
@@ -5766,12 +5825,20 @@ mod tests {
         biomes::place(&mut reg, false);
         reg.resolve_tags(false);
         biomes::place(&mut reg, true);
+        crate::mods::weld_api::dimensions::apply(&mut reg);
         features::biomes(&mut reg);
         assert!(reg.errors.iter().all(|e| !e.contains("generate") && !e.contains("worldgen")), "{:?}", reg.errors);
         let plains = reg.registry.biomes.id_from_key(&Identifier::vanilla_static("plains")).unwrap();
         let allowed = |name: &str| reg.out.features.allowed(plains, &name.parse().unwrap());
         assert_eq!((allowed("hello_wasm:tin"), allowed("hello_wasm:lamp_post"), allowed("minecraft:ore_dirt")), (Some(true), Some(true), Some(false)));
 
+        // Its dimension (step 9j-4), as its calls say.
+        let isles = reg.out.dimensions.first().expect("the package's dimension");
+        assert_eq!((isles.key.to_string().as_str(), isles.land), ("hello_wasm:tin_isles", crate::mods::weld_api::dimensions::Land::End));
+        assert!(isles.kind.water_evaporates && isles.kind.respawn_anchor_works && isles.kind.coordinate_scale == 2.0 && isles.kind.ambient_light == 0.2);
+        assert_eq!(isles.kind.timelines, Some("hello_wasm:tin_isles"), "always day");
+        assert!(isles.ground.is_some());
+        assert_eq!(isles.portal.as_ref().map(|p| p.block.key.to_string()).as_deref(), Some("hello_wasm:tin_isles_portal"));
         // Its biome (step 9j), said in calls, a file and a rename.
         assert!(reg.errors.iter().all(|e| !e.contains("biome")), "{:?}", reg.errors);
         let meadow = reg.registry.biomes.by_key(&"hello_wasm:tin_meadow".parse().unwrap()).expect("the package's biome");
@@ -5901,6 +5968,10 @@ mod tests {
         }
         crate::mods::weld_api::events_ii::player_respawned(&(), &(), &(), &(), &(), &Kind::Death, &&player, &mut ());
         assert_eq!(bread(), 1, "the respawn kit");
+        // In another dimension than a tick ago (step 9j-6).
+        crate::mods::weld_api::dimensions::went::changed(&player, world, &steel_utils::Identifier::vanilla_static("the_nether"));
+        let maps: i32 = (0..36).map(|n| player.inventory.lock().get_item(n).clone()).filter(|s| s.is(&steel_registry::vanilla_items::MAP)).map(|s| s.count).sum();
+        assert_eq!(maps, 2, "a map from on_dimension_changed");
         let health = player.get_health();
         let fall = crate::entity::damage::DamageSource::environment(&steel_registry::vanilla_damage_types::FALL);
         player.hurt_server(world, &fall, 6.0);

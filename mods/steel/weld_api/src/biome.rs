@@ -35,6 +35,8 @@ pub struct BiomeSpec {
     /// Vanilla biomes (or a `#tag`) and the share of them it takes.
     pub(crate) instead_of: Vec<(String, f32)>,
     pub(crate) in_caves: Option<f32>,
+    /// A mod's dimension, and the share of its land under which it is.
+    pub(crate) in_caves_of: Vec<(String, f32)>,
     pub(crate) surface_of: Option<String>,
     /// A block or `#tag`, and what is there instead.
     pub(crate) replaces: Vec<(String, String)>,
@@ -62,6 +64,7 @@ impl Default for BiomeSpec {
             tags: Vec::new(),
             instead_of: Vec::new(),
             in_caves: None,
+            in_caves_of: Vec::new(),
             surface_of: None,
             replaces: Vec::new(),
             ground: None,
@@ -96,6 +99,11 @@ macro_rules! biome_words {
         /// Where it is: in the overworld's caves, under this share of the land, 0.0 to 1.0. Vanilla's own cave biomes stay.
         pub const fn in_caves(mut self, share: f32) -> Self {
             self.spec.in_caves = Some(share);
+            self
+        }
+        /// The same in a mod's dimension of the overworld's land: `.in_caves_of("ruby_depths", 0.3)`.
+        pub fn in_caves_of(mut self, dimension: &str, share: f32) -> Self {
+            self.spec.in_caves_of.push((dimension.to_owned(), share));
             self
         }
         /// About how many blocks one patch of it is wide, 64 to 4000 (400 until set).

@@ -392,6 +392,11 @@ pub mod weld_mod {
         pub use super::super::weld_api::biomes::{BiomeBuilder, ModBiome};
     }
 
+    /// Dimensions: the builder, the handle and the shapes of land (`Registrar::dimension`).
+    pub mod dimensions {
+        pub use super::super::weld_api::dimensions::{DimensionBuilder, Land, ModDimension, Portal};
+    }
+
     /// Enchantments' behaviour (`Registrar::enchantment_code`); the enchantments themselves are data files.
     pub mod enchantments {
         pub use super::super::weld_api::enchantment_code::EnchantmentCode;
@@ -449,6 +454,7 @@ pub mod weld_mod {
         };
         pub use super::super::weld_api::entities::EffectLeft;
         pub use super::super::weld_api::advancements::AdvancementEvent;
+        pub use super::super::weld_api::dimensions::went::DimensionEvent;
     }
 
     /// Commands (api.md 9d): `reg.command("gems").executes(..).then(literal("reset")..).register()`.
@@ -475,6 +481,7 @@ pub mod weld_mod {
         pub use super::attributes::{Change, ModAttribute, WornIn};
         pub use super::effects::{EffectContext, ModEffect, ModPotion};
         pub use super::mobs::{MobKind, MobSounds, ModMob, Spawn};
+        pub use super::dimensions::{Land, ModDimension, Portal};
         pub use super::features::Step;
         pub use super::events_ii::{EntityView, UseVerdict};
         pub use super::hooks::{Drops, Pos, State, Used};

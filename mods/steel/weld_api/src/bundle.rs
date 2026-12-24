@@ -121,6 +121,7 @@ pub fn build(registered: &Registered, patches: &Patches, assets: &[(&str, &[u8])
     super::attributes::add_files(registered, &mut files);
     super::effects::add_files(registered, &mut files);
     super::mobs::add_files(registered, &mut files);
+    super::dimensions::portal::add_files(registered, &mut files);
     super::data::entries::add_files(&registered.data, &mut files);
     let bytes = zip_stored(&files);
     let sha256 = Sha256::digest(&bytes).into();

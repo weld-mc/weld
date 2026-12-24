@@ -57,6 +57,7 @@ pub mod adapter;
 pub mod advancements;
 pub mod attributes;
 pub mod biomes;
+pub mod dimensions;
 mod biome_command;
 pub mod content;
 pub mod changes;
@@ -132,6 +133,11 @@ pub(crate) use advancements::{advancement_completed, advancements_flushed, advan
 pub use effects::{effect_behaviors, effects_changed, effects_loaded, effects_tick, player_effects_restored, respawning};
 pub use features::{biome_allows, replaced_kind, replaced_placed};
 pub(crate) use biomes::{creatures, surface_biome, ground_borders, lay_ground, surface_under};
+pub(crate) use dimensions::portal::{
+    build as portal_build, find_portal as portal_find, floor as portal_floor, journey as portal_journey, light as portal_light, near as portal_near, target as portal_target,
+};
+pub(crate) use dimensions::gone::{renamed_worlds, resolve as known_worlds};
+pub(crate) use dimensions::{create as dimension_generator, kind_of as dimension_kind, validate as dimension_config, weather as dimension_weather, worlds as dimension_worlds};
 pub(crate) use features::more_features;
 pub(crate) use structures::{feature_gone, mods_template, processors_gone};
 #[cfg(test)]
@@ -326,6 +332,8 @@ pub struct Registered {
     pub features: features::Features,
     /// The mods' biomes (`Registrar::biome`), and where they are, until the generators' crate has it.
     pub biomes: biomes::Biomes,
+    /// The mods' dimensions (`Registrar::dimension`).
+    pub dimensions: Vec<dimensions::Dimension>,
     pub(crate) places: steel_worldgen::weld::Rows,
     /// The blocks that sound different from the block they copy.
     pub block_sounds: Vec<(Identifier, SoundType)>,
@@ -490,6 +498,8 @@ pub struct Registrar<'a> {
     asked: features::Asked,
     /// The biomes, until the files are read, and whether they have been.
     asked_biomes: Vec<biomes::Asked>,
+    /// The dimensions, until the biomes are in their places.
+    asked_dimensions: Vec<dimensions::Asked>,
     biomes_read: bool,
     /// The buildings, and what's added to pools and sets (`structures`).
     asked_structures: structures::Asked,
@@ -542,6 +552,7 @@ impl<'a> Registrar<'a> {
             settings: settings_file::Settings::new(),
             asked: features::Asked::default(),
             asked_biomes: Vec::new(),
+            asked_dimensions: Vec::new(),
             biomes_read: false,
             asked_structures: structures::Asked::default(),
             _registering: setting::Registering::start(),
@@ -652,6 +663,11 @@ impl<'a> Registrar<'a> {
     /// A player is back in the world after dying (`ev.after_death()`) or leaving the End.
     pub fn on_player_respawned(&mut self, handler: impl Fn(&events_ii::RespawnEvent<'_>) + Send + Sync + 'static) {
         self.events.player_respawned.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
+    }
+
+    /// A player is in another dimension than a tick ago: `ev.from()`, `ev.to()`. Not for a respawn (`on_player_respawned`).
+    pub fn on_dimension_changed(&mut self, handler: impl Fn(&dimensions::went::DimensionEvent<'_>) + Send + Sync + 'static) {
+        self.events.dimension_changed.push((hooks::ModRef::of(self.owner), hooks::Hook::Native(std::sync::Arc::new(handler))));
     }
 
     /// A player has completed an advancement, any mod's or vanilla's, by playing or by a command: `ev.name()`. It runs at
@@ -937,6 +953,13 @@ impl<'a> Registrar<'a> {
         }
     }
 
+    pub(crate) fn rename_dimension(&mut self, old_name: &str, new: &str) {
+        let Ok(new) = new.parse::<Identifier>() else { return };
+        let Some(old) = self.own_key(old_name) else { return };
+        // It may be registered after this.
+        self.out.migrations.dimensions.push((old, new));
+    }
+
     /// Code written for an enchantment: it must be there once the files are read.
     pub(crate) fn needs_enchantment(&mut self, name: &str) {
         self.enchantments.push((self.owner, name.to_owned()));
@@ -1054,6 +1077,14 @@ impl<'a> Registrar<'a> {
     /// Its ground is the copied biome's.
     pub fn biome(&mut self, name: &str) -> biomes::BiomeBuilder<'_, 'a> {
         biomes::BiomeBuilder::new(self, name)
+    }
+
+    /// Starts a dimension (step9j.md): one of the lands the server can make, with its own hills, biomes, blocks and sky.
+    /// `reg.dimension("ruby_depths").land(Land::Overworld).biome("ruby_grove", 3).biome("minecraft:dark_forest", 1).night().register()`.
+    /// Its world is made at the next start, in the default domain, unless `worlds.toml` lists it (`generator = "<mod id>:<name>"`). Get
+    /// there with `/weld go <mod id>:<name>` or `entity.send(..)`.
+    pub fn dimension(&mut self, name: &str) -> dimensions::DimensionBuilder<'_, 'a> {
+        dimensions::DimensionBuilder::new(self, name)
     }
 
     /// Starts a building the world generates (step9h.md), from a structure file, what a structure block saves:
@@ -1932,6 +1963,7 @@ pub(crate) fn data_and_late_pass(reg: &mut Registrar<'_>, woven: &[&str]) {
     changes::run_late(reg);
     reg.resolve_tags(true);
     biomes::place(reg, true);
+    dimensions::apply(reg);
     features::biomes(reg);
     spawning::look_up(reg);
     // Recipes last: they may name any item, and their tag ingredients and conditions need the resolved tags.
@@ -2027,7 +2059,7 @@ pub fn start_check(
     let Ok(outputs) = result.as_ref() else { return };
     let outcome = match registered() {
         // the whole removal path (resume, the question, the removal), then the content list (see `question`)
-        Some(registered) => question::start_server(&root, outputs, registered),
+        Some(registered) => question::start_server(&root, outputs, registered).and_then(|()| dimensions::gone::settle(&root)),
         None => Err("Weld: the registry wasn't built through Weld's hook, so the start check can't run".to_owned()),
     };
     // The bundle's component values, encoded now so a failure stops the start (not the first join).

@@ -3,7 +3,7 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
-## Next (branch `holiday`): Phase 2 step 9j, biomes
+## Next (branch `holiday`): Phase 2 step 9j, biomes and dimensions
 
 Design: `docs/design/step9j.md`. Nothing new in Weld Client; players without it see the biomes too.
 - **Biomes**: `reg.biome("ruby_grove").copy_of("minecraft:forest").instead_of("#minecraft:is_forest", 0.1).grass(0xb04060).register()`: like a vanilla
@@ -19,7 +19,21 @@ Design: `docs/design/step9j.md`. Nothing new in Weld Client; players without it 
 - **A file** says more, field by field, in vanilla's format: `data/<mod>/worldgen/biome/<name>.json`.
 - **A removed mod's biomes** become the vanilla ones they were copies of. `reg.migrate_rename("old_grove", grove)` for a renamed one.
 - `/weld locate biome <name or #tag>` finds the nearest, for operators (SteelMC's `/locate` knows structures only).
-- Example Gems: a **ruby grove** in a tenth of the forests, on packed mud, and **ruby caves** of tuff with red water and much more ruby ore.
+- **Dimensions**: `reg.dimension("ruby_depths").land(Land::Overworld).biome("ruby_grove", 3).biome("minecraft:dark_forest", 1).night().register()`:
+  the overworld's, the Nether's or the End's land, with hills of its own. `.replaces("minecraft:stone", ..)` everywhere in it, `.sky(..)`, `.fog(..)`,
+  `.light(..)`, `.day()`, `.night()`, `.no_sky()`, `.clouds(..)`, `.beds(..)`, `.anchors(..)`, `.water_evaporates()`, `.scale(..)`, `.no_structures()`.
+  Its world is made by itself in the default domain; a `worlds.toml` that lists it decides instead (`generator = "example_gems:ruby_depths"`).
+- **Going there**: `/weld go <dimension>` for operators; in code `player.send(depths, pos)` or `player.send_to_ground(depths, x, z)`, for any entity.
+  `.in_caves_of("ruby_depths", 0.6)` puts a biome in its caves.
+- **Portals**: `.portal(Portal::frame("ruby_block").lit_with("ruby").color(0xd02040))` on a dimension. A frame as the Nether's, 2 to 21 wide and
+  3 to 21 high inside, lit by using the item in it. Going through and waiting are as in the Nether's; on the other side one of the same blocks is
+  found or built, and the way back leads to the overworld. The swirl comes in the mod's colour by itself.
+- `reg.on_dimension_changed(|ev| ..)`: a player is in another dimension, `ev.from()` and `ev.to()`.
+- **A dimension whose mod is gone** doesn't stop the start: its world stays on the disk, unloaded, and is there again when the mod is. Who was in
+  it starts in the overworld, and a copy of their file is kept in `backups/`. `reg.migrate_rename("old_depths", depths)` for a renamed one.
+  `weld steel world delete <saves> <dimension>` and `reset <saves> <dimension> [--new-seed]` take its land away, to `backups/`.
+- `.if_there()` after `.biome(..)` or `.replaces(..)` in a dimension: another mod's, which may be missing.
+- Example Gems: **Ruby Depths**, a red night over groves and dark forests on granite, behind a portal of ruby blocks lit with a ruby. A **ruby grove** in a tenth of the forests, on packed mud, and **ruby caves** of tuff with red water and much more ruby ore.
 - WebAssembly mods: the same calls (`weld:api@0.1.19`).
 
 ## Next (branch `holiday`): Phase 2 step 9i, mobs of a mod's own

@@ -128,8 +128,8 @@ fn unexpected(stmt: &str) -> ! {
 
 /// The folders of vanilla's data that `weld_api` reads (api.md 9a): the tags, for the tag graph, and the
 /// predicates loot tables name (`minecraft:tool/can_silk_touch`), the loot tables that aren't a block's (9h-2), the structures, for
-/// which tag their biomes come from (9h-3), and the biomes, for what a mod's copies (9j).
-const VANILLA_FOLDERS: &[&str] = &["tags", "predicate", "loot_table", "worldgen/structure", "worldgen/biome"];
+/// which tag their biomes come from (9h-3), and the biomes, dimension types and the day, for what a mod's copies (9j).
+const VANILLA_FOLDERS: &[&str] = &["tags", "predicate", "loot_table", "worldgen/structure", "worldgen/biome", "dimension_type", "timeline"];
 
 /// Hook (`after` the `loot_tables::build` call in `main`): writes `weld_vanilla_data.rs` to `OUT_DIR`, vanilla's
 /// data files as `("data/minecraft/...", include_bytes!(...))`, sorted by path, for `weld_api::data`. Done here,

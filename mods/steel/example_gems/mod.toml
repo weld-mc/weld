@@ -8,6 +8,8 @@ register = true
 requires = ["weld_api"]
 mode = "api"
 weld_api = "0.1"
+# Its dimension's endless night is a timeline, which SteelMC's test counts among vanilla's.
+changes_tests = ["command::execution::argument_tests::selector_time::timeline_suggestions_use_the_preceding_clock_argument"]
 
 # Its client part (step 8f): code that runs in players' games, in Weld Client, once they say it may.
 [client]

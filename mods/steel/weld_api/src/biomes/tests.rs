@@ -20,7 +20,7 @@ fn file(path: &str, json: &Value) -> DataFile {
 }
 
 /// Registers `code` and `files` as the mod `gems`, as `data_and_late_pass` does; the registrar with what came of it.
-pub(super) fn registered<'a>(registry: &'a mut Registry, files: &[DataFile], code: impl FnOnce(&mut Registrar<'_>)) -> Registrar<'a> {
+pub(in crate::mods::weld_api) fn registered<'a>(registry: &'a mut Registry, files: &[DataFile], code: impl FnOnce(&mut Registrar<'_>)) -> Registrar<'a> {
     init_globals();
     let mut reg = Registrar::new(registry);
     reg.owner = "gems";
@@ -214,8 +214,8 @@ fn the_worlds_other_land_stays() {
     assert!(source.possible_biomes().contains(&grove));
     let mut random = steel_utils::random::legacy_random::LegacyRandom::from_seed(1);
     assert_eq!(source.find_biome_horizontal(0, 0, 6400, &|b: BiomeRef| b.key == grove, &mut random), None, "strongholds don't see it");
-    assert!(row(Land::Overworld).is_some(), "and the mark is gone again");
-    assert!(row(Land::Nether).is_none());
+    assert!(row(Land::Overworld, 0).is_some(), "and the mark is gone again");
+    assert!(row(Land::Nether, 0).is_none());
 }
 
 /// Its trees, ores and animals: it isn't a stranger to what decorates a chunk.

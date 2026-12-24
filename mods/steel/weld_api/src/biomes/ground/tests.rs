@@ -1,5 +1,6 @@
 //! Tests of what a mod's biome is made of.
 
+use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::vanilla_blocks;
 use steel_worldgen::biomes::BiomeSourceKind;
 
@@ -119,7 +120,7 @@ fn the_ground_of_a_real_chunk() {
     let heights = || (0..256).map(|i| chunk.generation_height_at(HeightmapType::WorldSurfaceWg, i & 15, i >> 4)).collect::<Vec<_>>();
     let high = heights();
     let borders = BORDERS.take().expect("left by the hook on build_surface");
-    lay_chunk(biomes, borders, work, (cx, cz), &near);
+    lay_chunk(biomes, None, borders, work, (cx, cz), &near);
     let after = blocks(&chunk);
     assert_eq!(high, heights());
     let mut changed = 0;
@@ -136,7 +137,7 @@ fn the_ground_of_a_real_chunk() {
     assert!(changed > 0, "chunk {cx} {cz}");
     println!("chunk {cx} {cz}: {changed} blocks changed");
     // Once more gives the same.
-    lay_chunk(biomes, borders, work, (cx, cz), &near);
+    lay_chunk(biomes, None, borders, work, (cx, cz), &near);
     assert_eq!(after, blocks(&chunk));
 }
 
@@ -159,10 +160,10 @@ fn ground_timing() {
             }
         }
         let work = GenerationChunk::<TerrainPhase>::for_test(&chunk);
-        lay_chunk(biomes, 5, work, (0, 0), &|_| biome);
+        lay_chunk(biomes, None, 5, work, (0, 0), &|_| biome);
         let start = std::time::Instant::now();
         for _ in 0..200 {
-            lay_chunk(biomes, 5, work, (0, 0), &|_| biome);
+            lay_chunk(biomes, None, 5, work, (0, 0), &|_| biome);
         }
         println!("{what}: {:.0} µs a chunk", start.elapsed().as_secs_f64() * 1e6 / 200.0);
     }

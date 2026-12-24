@@ -61,11 +61,28 @@ pub fn register(reg: &mut Registrar) {
     reg.biome("ruby_caves")
         .copy_of("minecraft:dripstone_caves")
         .in_caves(0.15)
+        .in_caves_of("ruby_depths", 0.6)
         .fog(0x3a_0a_18)
         .water(0xc0_30_4a)
         .generate("ruby_ore_rich", Step::UndergroundOres)
         .replaces("minecraft:stone", "minecraft:tuff")
         .register();
+    // And a dimension with both. It has hills of its own under a red night. A frame of ruby blocks lit with a ruby leads there.
+    reg.dimension("ruby_depths")
+        .land(Land::Overworld)
+        .biome("ruby_grove", 3)
+        .biome("minecraft:dark_forest", 1)
+        .replaces("minecraft:stone", "minecraft:granite")
+        .sky(0x20_00_08)
+        .fog(0x40_10_18)
+        .night()
+        .portal(Portal::frame("ruby_block").lit_with("ruby").color(0xd0_20_40))
+        .register();
+    reg.on_dimension_changed(|ev| {
+        if ev.to() == "example_gems:ruby_depths" {
+            ev.tell_player("It is always night in the Ruby Depths.");
+        }
+    });
     reg.ore("ruby_ore_rich")
         .replaces("#minecraft:stone_ore_replaceables", "ruby_ore")
         .replaces("#minecraft:deepslate_ore_replaceables", "ruby_ore")
@@ -620,8 +637,9 @@ mod tests {
             REGISTRY.blocks.state_id_from_properties(&id, props).unwrap().0
         };
         assert_eq!(state("ruby_ore", &[]), r.vanilla_states);
-        assert_eq!(state("ruby_lamp", &[("lit", "true")]), r.vanilla_states + 1);
-        assert_eq!(state("ruby_lamp", &[("lit", "false")]), r.vanilla_states + 2);
+        assert_eq!(state("ruby_depths_portal", &[("axis", "x")]), r.vanilla_states + 1);
+        assert_eq!(state("ruby_lamp", &[("lit", "true")]), r.vanilla_states + 3);
+        assert_eq!(state("ruby_lamp", &[("lit", "false")]), r.vanilla_states + 4);
         let item = |name: &'static str| REGISTRY.items.id_from_key(&Identifier::new("example_gems", name)).unwrap();
         assert_eq!([item("ruby_ore"), item("ruby"), item("ruby_lamp")], [1658, 1659, 1660].map(|i| i - 1658 + r.vanilla_items));
     }

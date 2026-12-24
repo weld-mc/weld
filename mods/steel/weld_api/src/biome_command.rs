@@ -1,4 +1,4 @@
-//! `/weld locate biome <name or #tag>` (step9j.md): SteelMC's `/locate` knows structures only. The search asks the world's generator, so
+//! `/weld go <dimension>` and `/weld locate biome <name or #tag>` (step9j.md): SteelMC's `/locate` knows structures only. The search asks the world's generator, so
 //! no land is made for it, on a thread of its own.
 
 use std::sync::Arc;
@@ -19,6 +19,7 @@ use crate::world::World;
 use crate::worldgen::generator::ChunkGenerator as _;
 
 use super::commands::red;
+use super::dimensions;
 use super::features::full;
 use super::settings_command::say;
 use super::sounds::did_you_mean;
@@ -34,6 +35,27 @@ pub(super) fn locate() -> CommandNodeBuilder<CommandSource, SteelCommandRuntime>
         })
         .executes_suspended(|ctx: &SteelCommandContext<CommandSource>| start(ctx.string("biome")?.trim(), ctx.source()));
     literal("locate").then(literal("biome").then(name))
+}
+
+/// `/weld go <dimension>`: to that world's spawn, or the ground nearest to it.
+pub(super) fn go() -> CommandNodeBuilder<CommandSource, SteelCommandRuntime> {
+    let name = argument("dimension", ArgumentType::greedy_string())
+        .suggests(|ctx: &SteelSuggestionContext<'_, CommandSource>, builder: &mut SuggestionsBuilder<'_>| {
+            let source = ctx.source();
+            suggest_list(builder, dimensions::names(source.server(), source.world().domain()).iter().map(ToString::to_string).collect::<Vec<_>>());
+        })
+        .executes(|ctx: &SteelCommandContext<CommandSource>| {
+            let (source, name) = (ctx.source(), ctx.string("dimension")?.trim());
+            let player = source.player().ok_or_else(|| red("Only a player can go somewhere".to_owned()))?;
+            let domain = source.world().domain();
+            let world = dimensions::find(source.server(), name, Some(domain)).ok_or_else(|| red(dimensions::no_world(source.server(), name, domain)))?;
+            let spawn = world.level_data.read().data().spawn_pos();
+            let entity = Arc::clone(player) as crate::entity::SharedEntity;
+            dimensions::send(source.server(), &entity, name, dimensions::To::Ground(spawn.x(), spawn.z())).map_err(red)?;
+            say(source, &format!("To {}", dimensions::name_of(&world)));
+            Ok(1)
+        });
+    literal("go").then(name)
 }
 
 /// The biomes of a name or a `#tag`, by number.

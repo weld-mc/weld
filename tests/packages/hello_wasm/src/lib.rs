@@ -477,6 +477,25 @@ pub fn register(reg: &mut Registrar) {
         .replaces("#minecraft:base_stone_overworld", "minecraft:calcite")
         .register();
     reg.migrate_rename("old_meadow", meadow);
+    // A dimension (step 9j-4) with every word a package can say.
+    reg.dimension("tin_isles")
+        .land(Land::End)
+        .biome("minecraft:end_highlands", 2)
+        .everywhere()
+        .size(300)
+        .replaces("minecraft:end_stone", "minecraft:calcite")
+        .sky(0x102030)
+        .fog(0x405060)
+        .light(0.2)
+        .day()
+        .clouds(true)
+        .beds(true)
+        .anchors(true)
+        .water_evaporates()
+        .scale(2.0)
+        .no_structures()
+        .portal(Portal::frame("minecraft:quartz_block").lit_with("minecraft:feather").color(0x80a0c0))
+        .register();
     // A building of its own, which villages may have too, and which stands where a witch's hut would.
     reg.building("hut").in_biomes("minecraft:plains").every(40).sunk(1).register();
     reg.add_to_pool("minecraft:village/plains/houses", "hut", 1);
@@ -491,6 +510,12 @@ pub fn register(reg: &mut Registrar) {
             ev.player().award("minecraft:story/mine_stone");
             ev.player().revoke("minecraft:story/root");
             ev.player().award_part("minecraft:story/smelt_iron", "iron");
+        }
+    });
+    // Another dimension (step 9j-6).
+    reg.on_dimension_changed(|ev| {
+        if ev.from() != ev.to() {
+            ev.give("minecraft:map", 2);
         }
     });
 }

@@ -7,7 +7,7 @@
 //! - **The ground** follows SteelMC's rules for the copied biome (or `surface_of`'s): they know biomes by their numbers, so ours is asked for
 //!   as that one. `ground.rs` lays the mod's own over it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 use serde_json::{Map, Value, json};
@@ -20,7 +20,7 @@ use steel_registry::sound_event::SoundEventRef;
 use steel_registry::weld_names::Of;
 use steel_registry::{REGISTRY, Registry, RegistryEntry as _, RegistryExt as _, TaggedRegistryExt as _};
 use steel_utils::{DowncastType as _, Identifier};
-use steel_worldgen::weld::{Land, Place, Row, Rows};
+use steel_worldgen::weld::{Land, Mixed, Place, Row, Rows};
 
 use crate::entity::EntityRegistry;
 use crate::worldgen::spawn::{SpawnCount, WorldgenCreatureSpawn};
@@ -30,7 +30,7 @@ use super::data::{DataFile, World, tags};
 use super::features::{Step, collect, full};
 use super::sounds::did_you_mean;
 
-mod ground;
+pub(super) mod ground;
 pub(crate) use ground::{borders as ground_borders, lay as lay_ground};
 #[path = "biome.rs"]
 mod words;
@@ -102,7 +102,7 @@ pub struct Biomes {
     /// The land of each of vanilla's, by number.
     lands: Vec<Option<Land>>,
     /// Whether any has ground of its own.
-    any_ground: bool,
+    pub(super) any_ground: bool,
 }
 
 /// A biome being added (`Registrar::biome`).
@@ -158,6 +158,9 @@ fn wrong(spec: &BiomeSpec) -> Vec<String> {
     }
     if let Some(share) = spec.in_caves.filter(|s| !whole(*s)) {
         out.push(format!("in_caves: a share of {share} isn't 0.0 to 1.0"));
+    }
+    for (dimension, share) in spec.in_caves_of.iter().filter(|(_, s)| !whole(*s)) {
+        out.push(format!("in_caves_of \"{dimension}\": a share of {share} isn't 0.0 to 1.0"));
     }
     if !(64..=4000).contains(&spec.size) {
         out.push(format!("size: {} blocks isn't 64 to 4000", spec.size));
@@ -583,6 +586,7 @@ pub(crate) fn place(reg: &mut Registrar<'_>, last: bool) {
     let lands = reg.out.biomes.lands.clone();
     let vanilla = lands.len();
     let mut rows: BTreeMap<Land, Vec<Place>> = BTreeMap::new();
+    let listed = super::dimensions::lands_of(&reg.asked_dimensions);
     for m in &mut made {
         let whose = format!("mod `{}`: biome \"{}\"", m.owner, m.key);
         let mut instead: BTreeMap<Land, Vec<f32>> = BTreeMap::new();
@@ -608,14 +612,27 @@ pub(crate) fn place(reg: &mut Registrar<'_>, last: bool) {
         if m.spec.in_caves.is_some() {
             instead.entry(Land::Overworld).or_default();
         }
-        m.lands = instead.keys().copied().collect();
+        let mut everywhere: BTreeSet<Land> = instead.keys().copied().collect();
+        everywhere.extend(listed.get(&m.key.to_string()).into_iter().flatten());
+        for (dimension, _) in &m.spec.in_caves_of {
+            let known = reg.asked_dimensions.iter().find(|d| full(m.owner, dimension).as_ref() == Some(&d.key));
+            match known.map(|d| d.spec.land) {
+                Some(Some(land)) if Land::from(land) == Land::Overworld => _ = everywhere.insert(Land::Overworld),
+                Some(Some(_)) if last => reg.errors.push(format!("{whose}: in_caves_of \"{dimension}\": only the overworld's land has caves apart from its biomes")),
+                None if last => {
+                    let near = did_you_mean(dimension, reg.asked_dimensions.iter().map(|d| &d.key));
+                    reg.errors.push(format!("{whose}: in_caves_of: there's no dimension \"{dimension}\"{near}"));
+                }
+                _ => {}
+            }
+        }
+        m.lands = everywhere.into_iter().collect();
         if last {
             if m.lands.is_empty() && reg.errors.is_empty() {
-                log::warn!("[Weld API] {whose} is nowhere: say where with `.instead_of(\"minecraft:forest\", 0.1)` or `.in_caves(0.1)`");
+                log::warn!("[Weld API] {whose} is nowhere: say where with `.instead_of(\"minecraft:forest\", 0.1)`, `.in_caves(0.1)` or a dimension's `.biome(..)`");
             }
             // The oldest name: one that was renamed twice is `a`, `b`, now `c`, told in that order.
-            let oldest = reg.out.migrations.entries.iter().find(|(of, _, new)| *of == Of::Biome && *new == m.key).map_or(&m.key, |(_, old, _)| old);
-            let name = oldest.to_string().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+            let name = oldest_number(reg, &m.key);
             let Some(biome) = reg.registry.biomes.by_id(m.id) else { continue };
             if let Some(name) = &m.spec.surface_of {
                 let biomes = &reg.registry.biomes;
@@ -665,10 +682,66 @@ pub(crate) fn place(reg: &mut Registrar<'_>, last: bool) {
     reg.out.biomes.made = made;
 }
 
+/// A name as a number, for the patches' places and a dimension's seed.
+pub(crate) fn number_of(key: &Identifier) -> u64 {
+    key.to_string().bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The number of a biome's oldest name.
+fn oldest_number(reg: &Registrar<'_>, key: &Identifier) -> u64 {
+    number_of(reg.out.migrations.entries.iter().find(|(of, _, new)| *of == Of::Biome && *new == *key).map_or(key, |(_, old, _)| old))
+}
+
+/// Where a dimension's biomes don't go, unless it says `everywhere`.
+fn stays_wet(path: &str) -> bool {
+    path.contains("ocean") || path.contains("river") || path.contains("beach") || path.contains("shore") || CAVES.contains(&path)
+}
+
+/// A mod's dimension's biomes, for the generators' crate. Mistakes are named.
+pub(crate) fn row_of(reg: &mut Registrar<'_>, whose: &str, owner: &str, key: &Identifier, land: Land, spec: &super::dimensions::DimensionSpec) -> &'static Row {
+    let biomes = &reg.registry.biomes;
+    let lands = &reg.out.biomes.lands;
+    let mut errors = Vec::new();
+    let all = spec.biomes.iter().map(|(_, w)| f64::from(*w)).sum::<f64>().max(1.0);
+    let mut so_far = 0.0;
+    let mut mixed = Vec::new();
+    for (name, weight) in &spec.biomes {
+        so_far += f64::from(*weight) / all;
+        let id = full(owner, name).and_then(|k| biomes.id_from_key(&k));
+        let Some((id, biome)) = id.and_then(|id| Some((id, biomes.by_id(id)?))) else {
+            errors.push(format!("{whose}: biome: there's no biome \"{name}\"{}", did_you_mean(name, biomes.iter().map(|(_, b)| &b.key))));
+            continue;
+        };
+        let ours = reg.out.biomes.made.iter().find(|m| m.id == id);
+        // SteelMC's rules for the ground know one land's biomes only.
+        if lands.get(ours.map_or(id, |m| m.surface)).copied().flatten() != Some(land) {
+            errors.push(match ours {
+                Some(_) => format!("{whose}: biome \"{name}\" is a copy of one from another land; `.surface_of(..)` says which of this land's its ground is like"),
+                None => format!("{whose}: biome \"{name}\" isn't one of this land's; make a copy of it, `reg.biome(\"..\").copy_of(\"{name}\").surface_of(..)`"),
+            });
+        }
+        mixed.push((biome, so_far as f32));
+    }
+    let instead = |id: usize, b: BiomeRef| lands[id] == Some(land) && (spec.everywhere || !stays_wet(&b.key.path) && b.key.path != "the_end");
+    let vanillas = || biomes.iter().take(lands.len());
+    let mixed = (!mixed.is_empty()).then(|| Mixed { biomes: mixed, name: number_of(key), size: spec.size.unwrap_or(400), instead: vanillas().map(|(id, b)| instead(id, b)).collect() });
+    let mut places = Vec::new();
+    for m in &reg.out.biomes.made {
+        let share = m.spec.in_caves_of.iter().filter(|(d, _)| full(m.owner, d).as_ref() == Some(key)).map(|(_, s)| *s).fold(0.0, f32::max);
+        if let Some(biome) = biomes.by_id(m.id).filter(|_| share > 0.0) {
+            places.push(Place { biome, name: oldest_number(reg, &m.key), size: m.spec.size, instead: Vec::new(), caves: share });
+        }
+    }
+    let caves = vanillas().map(|(_, b)| CAVES.contains(&&*b.key.path)).collect();
+    let row = Row::mixed(mixed, places, caves);
+    reg.errors.append(&mut errors);
+    Box::leak(Box::new(row))
+}
+
 // ---- While a chunk is made ----
 
 fn biomes() -> Option<&'static Biomes> {
-    super::registered().map(|r| &r.biomes).filter(|b| !b.made.is_empty())
+    super::registered().map(|r| &r.biomes).filter(|b| !b.made.is_empty() || b.any_ground)
 }
 
 impl Biomes {
@@ -733,4 +806,4 @@ fn list(entities: &EntityRegistry, biomes: &Biomes, m: &Made) -> &'static [World
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

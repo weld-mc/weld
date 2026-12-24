@@ -121,6 +121,10 @@ interface hooks {
         look-at-pos(pos),
         attack(string),
         stop,
+        /// To a place in a dimension, by its name, once the land there is made (0.1.19).
+        send(tuple<string, pos>),
+        /// The same, to the highest free ground near a column.
+        send-to-ground(tuple<string, s32, s32>),
     }
 
     /// How a mob's `walk-to` goes (0.1.19).
@@ -791,6 +795,8 @@ interface registrar {
         tags: list<string>,
         instead-of: list<tuple<string, f32>>,
         in-caves: option<f32>,
+        /// Mods' dimensions, and the share of their land under which it is.
+        in-caves-of: list<tuple<string, f32>>,
         size: u32,
         /// The vanilla biome whose ground it has, blocks that are others there, and its own layers: the uppermost, the one under it, how deep.
         surface-of: option<string>,
@@ -800,6 +806,35 @@ interface registrar {
     }
     /// Returns its full name.
     biome: func(name: string, parts: biome-parts) -> string;
+    /// A shape of land the server can make.
+    enum land { overworld, nether, end }
+    enum always { day, night }
+    /// A dimension (0.1.19): its land, its biomes with their weights, blocks that are others there, and what its sky and rules are
+    /// like. None: as the land's own.
+    record dimension-parts {
+        land: option<land>,
+        biomes: list<tuple<string, u32>>,
+        /// Which of the biomes and blocks may be missing, as another mod's.
+        if-there: list<string>,
+        everywhere: bool,
+        size: option<u32>,
+        replaces: list<tuple<string, string>>,
+        sky: option<u32>,
+        fog: option<u32>,
+        light: option<f32>,
+        always: option<always>,
+        no-sky: bool,
+        clouds: option<bool>,
+        beds: option<bool>,
+        anchors: option<bool>,
+        water-evaporates: bool,
+        scale: option<f64>,
+        no-structures: bool,
+        /// Its portal's frame block, the item (or #tag) that lights it, and its colour.
+        portal: option<tuple<string, string, u32>>,
+    }
+    /// Returns its full name.
+    dimension: func(name: string, parts: dimension-parts) -> string;
     /// A building the world generates (0.1.19), from the package's `structure/<name>.nbt`: its biomes (none: the overworld's),
     /// about how many chunks from one to the next, between which heights it lies underground (none: on the ground), how many
     /// layers are below the ground, and a processor list.
@@ -1131,6 +1166,8 @@ interface registrar {
     on-chat: func(hook: u32);
     on-player-tick: func(hook: u32);
     on-player-respawned: func(hook: u32);
+    /// A player is in another dimension (0.1.19).
+    on-dimension-changed: func(hook: u32);
     /// A player has completed an advancement, any mod's or vanilla's (0.1.19).
     on-advancement: func(hook: u32);
 
@@ -1253,6 +1290,8 @@ world weld-mod {
     export call-chat: func(hook: u32, ev: borrow<chat-event>) -> verdict;
     export call-player-tick: func(hook: u32, ev: borrow<player-event>);
     export call-player-respawned: func(hook: u32, ev: borrow<player-event>);
+    /// The dimensions' names: where they were, and where they are.
+    export call-dimension-changed: func(hook: u32, ev: borrow<player-event>, came-from: string, to: string);
     /// The advancement's name is the last one.
     export call-advancement: func(hook: u32, ev: borrow<player-event>, advancement: string);
     /// A command's executor (0.1.16): its result (what `/execute store` sees), or its red reply. A trap is the

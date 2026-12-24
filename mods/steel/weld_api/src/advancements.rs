@@ -142,6 +142,12 @@ fn with_state<R>(id: Uuid, f: impl FnOnce(&mut State) -> R) -> R {
     f(lock(&STATES).get_or_insert_default().entry(id).or_default())
 }
 
+/// Has a player known, as joining does.
+#[cfg(test)]
+pub(crate) fn known(player: &Player) {
+    with_state(player.gameprofile.id(), |_| ());
+}
+
 fn push(id: Uuid, job: Job) {
     with_state(id, |s| s.jobs.push(job));
 }
@@ -316,7 +322,8 @@ pub(crate) fn tick(player: &Player) {
     let id = player.gameprofile.id();
     let alive = !player.is_dead_or_dying();
     let world = player.get_world();
-    let (jobs, open, items, second, came_from) = {
+    let mut went = None;
+    let found = {
         let mut states = lock(&STATES);
         let Some(s) = states.as_mut().and_then(|s| s.get_mut(&id)) else { return };
         s.ticks = s.ticks.wrapping_add(1);
@@ -333,13 +340,20 @@ pub(crate) fn tick(player: &Player) {
             // Another group of worlds has advancements of its own: what they have there is copied when it's sent.
             (s.ready, s.done, s.open, s.items) = (false, HashSet::new(), Arc::default(), Vec::new());
         }
-        let came_from = came_from.map(|(key, _)| key).filter(|_| !s.open[8].is_empty());
+        let came_from = came_from.map(|(key, _)| key);
+        went.clone_from(&came_from);
+        let came_from = came_from.filter(|_| !s.open[8].is_empty());
         let looks = alive && !s.open[2].is_empty();
         if s.jobs.is_empty() && s.open[0].is_empty() && s.open[1].is_empty() && s.open[9].is_empty() && came_from.is_none() && !looks {
-            return;
+            None
+        } else {
+            Some((std::mem::take(&mut s.jobs), Arc::clone(&s.open), looks.then(|| std::mem::take(&mut s.items)), s.ticks % 20 == 0, came_from))
         }
-        (std::mem::take(&mut s.jobs), Arc::clone(&s.open), looks.then(|| std::mem::take(&mut s.items)), s.ticks % 20 == 0, came_from)
     };
+    if let Some(from) = went {
+        super::dimensions::went::changed(player, &world, &from);
+    }
+    let Some((jobs, open, items, second, came_from)) = found else { return };
     let listeners = watched();
     let mut met: Vec<usize> = Vec::new();
     if alive {

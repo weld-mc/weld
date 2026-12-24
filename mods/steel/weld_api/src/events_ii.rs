@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use steel_registry::items::ItemRef;
 use steel_registry::items::item::BlockHitResult;
 use steel_utils::types::InteractionHand;
-use steel_utils::{BlockPos, BlockStateId, Direction, Identifier};
+use steel_utils::{BlockPos, BlockStateId, Direction};
 
 use crate::behavior::InteractionResult;
 use crate::command::CommandQueueFull;
@@ -308,8 +308,8 @@ impl ServerEvent<'_> {
     /// returns, at once: every world is idle).
     #[must_use]
     pub fn world(&self, dimension: &str) -> Option<World<'_>> {
-        let key: Identifier = dimension.parse().ok()?;
-        self.server.worlds.get(&key).map(|world| World { world, owner: self.owner, block: None })
+        let world = super::dimensions::find(self.server, dimension, None)?;
+        self.server.worlds.get(&world.key).map(|world| World { world, owner: self.owner, block: None })
     }
     /// The players online.
     #[must_use]
@@ -320,7 +320,7 @@ impl ServerEvent<'_> {
             .map(|p| OnlinePlayer {
                 name: Who(p).name(),
                 id: Who(p).id(),
-                dimension: p.get_world().key.to_string(),
+                dimension: super::dimensions::name_of(&p.get_world()),
                 pos: p.block_position().into(),
             })
             .collect()

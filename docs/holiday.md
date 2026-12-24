@@ -58,11 +58,22 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.14.jar` (branch `holiday` t
 | 51 | 9j-1 | Walk out of the grove on all sides | The colours change softly; an uneven border, no straight lines or cliffs |
 | 52 | 9j-3 | Dig in the grove; look at the bottom of a pond there | Packed mud under the grass, red sand under water |
 | 53 | 9j-2 | `/weld locate biome example_gems:ruby_caves`, go there in spectator | Dripstone caves with red water and dark red fog, tuff where stone was, and ruby ore everywhere |
+| 54 | 9j-4 | `/weld go example_gems:ruby_depths` | A short "loading", then a land of groves and dark forests under a dark red sky, always night, monsters about, granite where stone was |
+| 55 | 9j-4 | There: dig down or go to its caves in spectator | Ruby caves in more than half of them |
+| 56 | 9j-4 | There: put a block down, `/weld go minecraft:overworld`, restart the server, go back | The block is still there; the overworld is as it was |
+| 57 | 9j-4 | Disconnect in Ruby Depths and join again | You're where you left, in Ruby Depths |
+| 58 | 9j-6 | Build a Nether portal's frame of ruby blocks, right-click its inside with a ruby | A chime, and a red swirl fills it; the ruby stays |
+| 59 | 9j-6 | Break one block of the frame, mend it, light it again | The swirl goes at once, and comes back |
+| 60 | 9j-6 | Stand in it (4 seconds; at once in Creative) | You're in Ruby Depths, in a portal of ruby blocks, with "It is always night in the Ruby Depths." in the chat |
+| 61 | 9j-6 | Step out, and in again | You're back at the portal you built, not at a new one |
+| 62 | 9j-6 | Light an obsidian frame with flint and steel | The Nether's portal, as ever |
 
 ## Decided by Claude meanwhile (easy to change)
 
 - A mod's biome has all of the copied biome's tags. Two mods wanting the same place: the biome first in the alphabet has it. In caves,
   `in_caves` goes before `instead_of`.
+- A dimension's sky and fog colours win over its biomes' own. It can't be always day or night on the Nether's land. A mod's world is only in the
+  default domain unless `worlds.toml` lists it.
 - A biome has no caves of its own (it would make every chunk of the world slower to make).
 
 - Example Gems' polisher polishes one ruby per press, as the design has it.

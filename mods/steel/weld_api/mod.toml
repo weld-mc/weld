@@ -1650,3 +1650,142 @@ target = "Placement::entity_type"
 file = "steel-registry/src/biome.rs"
 visibility = "crate"
 target = "BiomeRegistry::biomes_by_key"
+
+# Mods' dimensions (step 9j-4): their worlds beside those of worlds.toml, and their generators and dimension types.
+[[inject]]
+file = "steel-core/src/server/mod.rs"
+target = "Server::new_with_commands"
+at = "after"
+call = "validate_and_resolve"
+count = 1
+hook = "dimension_worlds"
+
+[[inject]]
+file = "steel-core/src/worldgen/generator/registry.rs"
+target = "WorldGeneratorRegistry::validate_config"
+at = "head"
+hook = "dimension_config"
+
+[[inject]]
+file = "steel-core/src/worldgen/generator/registry.rs"
+target = "WorldGeneratorRegistry::create"
+at = "head"
+hook = "dimension_generator"
+
+[[inject]]
+file = "steel-core/src/worldgen/generator/registry.rs"
+target = "fixed_generator_dimension_type"
+at = "head"
+hook = "dimension_kind"
+
+[[inject]]
+file = "steel-core/src/world/weather.rs"
+target = "World::can_have_weather"
+at = "tail"
+hook = "dimension_weather"
+
+[[widen]]
+file = "steel-core/src/worldgen/generator/registry.rs"
+visibility = "crate"
+target = "ValidatedWorldGeneratorConfig::generator"
+
+[[widen]]
+file = "steel-core/src/worldgen/generator/generation_chunk.rs"
+visibility = "crate"
+target = "GenerationChunk::read_column_prefix_into"
+
+# Portals to mods' dimensions (step 9j-6, `dimensions/portal.rs`): lighting one, and SteelMC's journey to the Nether with another end.
+[[inject]]
+file = "steel-core/src/player/game_mode/item_interaction.rs"
+target = "use_item_on"
+at = "before"
+call = "UseOnContext::new"
+count = 1
+fn_args = true
+hook = "portal_light"
+
+[[inject]]
+file = "steel-core/src/server/world_changes.rs"
+target = "Server::queue_nether_portal_change"
+at = "after"
+call = "resolve_nether_portal_target"
+count = 1
+fn_args = true
+hook = "portal_target"
+
+[[inject]]
+file = "steel-core/src/server/world_changes.rs"
+target = "Server::queue_nether_portal_change"
+at = "after"
+call = "is_nether_dimension_type"
+count = 1
+fn_args = true
+hook = "portal_near"
+
+[[inject]]
+file = "steel-core/src/portal/nether_portal.rs"
+target = "calculate_transition"
+at = "head"
+hook = "portal_journey"
+
+[[inject]]
+file = "steel-core/src/world/portals.rs"
+target = "World::find_closest_nether_portal_position"
+at = "head"
+hook = "portal_find"
+
+[[inject]]
+file = "steel-core/src/world/portals.rs"
+target = "World::clear_nether_portal_fallback_box"
+at = "head"
+hook = "portal_floor"
+
+[[inject]]
+file = "steel-core/src/world/portals.rs"
+target = "World::place_nether_portal_frame_and_blocks"
+at = "head"
+hook = "portal_build"
+
+# Dimensions whose mod is gone, and renamed ones (step 9j-5).
+[[inject]]
+file = "steel-core/src/config.rs"
+target = "WorldsConfig::validate_and_resolve"
+at = "head"
+hook = "known_worlds"
+
+[[inject]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+target = "decode_player_file"
+at = "tail"
+hook = "renamed_worlds"
+
+[[inject]]
+file = "steel-registry/src/data_components/components/lodestone_tracker.rs"
+target = "GlobalPos::from_owned_nbt"
+at = "tail"
+hook = "steel_registry::weld::compass_world"
+
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "PlayerDataFile::world"
+
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "PlayerDataFile::respawn_config"
+
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "RespawnConfigFile"
+
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "RespawnConfigFile::dimension"
+
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "EnderPearlFile::world"

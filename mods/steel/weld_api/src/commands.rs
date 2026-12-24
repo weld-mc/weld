@@ -1053,7 +1053,7 @@ fn resolve(ctx: &SteelCommandContext<CommandSource>, source: &CommandSource, nam
         ArgKind::EntityAnchor => Value::Text(snake(&format!("{:?}", ctx.entity_anchor(name)?))),
         ArgKind::SwingAnimation => Value::Text(snake(&format!("{:?}", ctx.swing_animation(name)?))),
         ArgKind::GameMode => Value::Text(ctx.game_mode(name)?.name().to_owned()),
-        ArgKind::World => Value::Text(ctx.world_argument(name)?.resolve(source)?.key.to_string()),
+        ArgKind::World => Value::Text(super::dimensions::name_of(&*ctx.world_argument(name)?.resolve(source)?)),
         ArgKind::Domain | ArgKind::Objective => {
             Value::Text(if kind == ArgKind::Domain { ctx.domain(name)? } else { ctx.objective_name(name)? }.to_owned())
         }
@@ -1104,7 +1104,7 @@ fn snake(camel: &str) -> String {
 }
 
 pub(crate) fn online(p: &Player) -> OnlinePlayer {
-    OnlinePlayer { name: Who(p).name(), id: Who(p).id(), dimension: p.get_world().key.to_string(), pos: p.block_position().into() }
+    OnlinePlayer { name: Who(p).name(), id: Who(p).id(), dimension: super::dimensions::name_of(&p.get_world()), pos: p.block_position().into() }
 }
 
 /// Players by name or id: selected online players, or the one typed (with its id when they're online; SteelMC
@@ -1343,7 +1343,7 @@ impl CommandEvent<'_> {
     /// The world's dimension, `"minecraft:overworld"`.
     #[must_use]
     pub fn dimension(&self) -> String {
-        self.source.world().key.to_string()
+        super::dimensions::name_of(self.source.world())
     }
     /// Where it runs (the block), as `~ ~ ~` means.
     #[must_use]
@@ -1354,8 +1354,8 @@ impl CommandEvent<'_> {
     /// A world by its dimension, to read and change it (applied when the hook returns).
     #[must_use]
     pub fn world(&self, dimension: &str) -> Option<World<'_>> {
-        let key: steel_utils::Identifier = dimension.parse().ok()?;
-        self.source.server().worlds.get(&key).map(|world| World { world, owner: self.owner, block: None })
+        let world = super::dimensions::find(self.source.server(), dimension, Some(self.source.world().domain()))?;
+        self.source.server().worlds.get(&world.key).map(|world| World { world, owner: self.owner, block: None })
     }
     /// The players online.
     #[must_use]

@@ -5,10 +5,10 @@
 //! through again. Which biome a block is in is asked as SteelMC does: borders are uneven, and one is up to two blocks into the next chunk.
 
 use std::cell::Cell;
+use std::sync::LazyLock;
 
 use glam::IVec3;
 use steel_registry::blocks::BlockRef;
-use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_utils::{BlockPos, BlockStateId};
 use steel_worldgen::density::DimensionNoises;
 use steel_worldgen::noise::Beardifier;
@@ -119,7 +119,12 @@ pub(super) fn made_of(reg: &mut Registrar<'_>, whose: &str, owner: &str, spec: &
     for w in warnings {
         log::warn!("[Weld API] {w}");
     }
-    Some(Ground { replaces, ground, sea_floor, every_floor: spec.in_caves.is_some() })
+    Some(Ground { replaces, ground, sea_floor, every_floor: spec.in_caves.is_some() || !spec.in_caves_of.is_empty() })
+}
+
+/// What a whole dimension's ground is made of.
+pub(crate) fn everywhere(reg: &mut Registrar<'_>, whose: &str, owner: &str, replaces: &[(String, String)]) -> Option<Ground> {
+    made_of(reg, whose, owner, &BiomeSpec { replaces: replaces.to_vec(), ..BiomeSpec::default() })
 }
 
 fn stays(block: BlockRef) -> bool {
@@ -140,20 +145,27 @@ impl Ground {
         if self.ground.is_none() && self.sea_floor.is_none() {
             return;
         }
+        let kinds = &**KINDS;
+        let kind = |state: BlockStateId| kinds.get(usize::from(state.0)).copied().unwrap_or(Kind::Solid);
         // From the top: what's above the block being looked at.
         let mut above = Above::Air;
         let mut y = column.len();
         while y > 0 {
             y -= 1;
-            let state = column[y];
-            if state.is_air() {
-                above = Above::Air;
-                continue;
-            }
-            let block = state.get_block();
-            if block.config.liquid {
-                above = if block.key.path == "water" { Above::Water } else { Above::Other };
-                continue;
+            match kind(column[y]) {
+                Kind::Air => {
+                    above = Above::Air;
+                    continue;
+                }
+                Kind::Water => {
+                    above = Above::Water;
+                    continue;
+                }
+                Kind::Liquid => {
+                    above = Above::Other;
+                    continue;
+                }
+                Kind::Solid | Kind::Stays => {}
             }
             let layer = match above {
                 Above::Air => self.ground,
@@ -163,12 +175,14 @@ impl Ground {
             if let Some(layer) = layer.filter(|_| ours(y)) {
                 for (depth, at) in (0..=y).rev().take(layer.deep as usize + 1).enumerate() {
                     let old = column[at];
-                    if old.is_air() || old.get_block().config.liquid || stays(old.get_block()) {
+                    if kind(old) != Kind::Solid {
                         break;
                     }
                     let to = if depth == 0 { layer.top } else { layer.under };
-                    column[at] = to;
-                    writes.push((at, to));
+                    if old != to {
+                        column[at] = to;
+                        writes.push((at, to));
+                    }
                 }
             }
             above = Above::Other;
@@ -177,6 +191,32 @@ impl Ground {
             }
         }
     }
+}
+
+/// What laying ground asks of a block, for every state: a look-up for each block of a column would cost most of the time.
+static KINDS: LazyLock<Box<[Kind]>> = LazyLock::new(|| {
+    let kind = |(_, block): (usize, BlockRef)| {
+        let kind = match &*block.key.path {
+            _ if block.config.is_air => Kind::Air,
+            "water" if block.config.liquid => Kind::Water,
+            _ if block.config.liquid => Kind::Liquid,
+            _ if stays(block) => Kind::Stays,
+            _ => Kind::Solid,
+        };
+        std::iter::repeat_n(kind, block.state_count().into())
+    };
+    REGISTRY.blocks.iter().flat_map(kind).collect()
+});
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Air,
+    Water,
+    /// Lava, or a mod's.
+    Liquid,
+    /// Bedrock and the like.
+    Stays,
+    Solid,
 }
 
 #[derive(Clone, Copy)]
@@ -205,13 +245,14 @@ pub(crate) fn lay<G: ChunkGenerator + ?Sized>(_: &G, chunk: &GenerationChunk<'_,
         return;
     }
     let pos = chunk.pos();
-    lay_chunk(biomes, borders, *chunk, (pos.0.x, pos.0.y), *near);
+    lay_chunk(biomes, super::super::dimensions::ground_of(borders), borders, *chunk, (pos.0.x, pos.0.y), *near);
 }
 
 /// Four blocks on a side, and one more all around: the biomes a block near a border may be in.
 const WIDE: usize = 6;
 
-fn lay_chunk(biomes: &Biomes, borders: i64, chunk: GenerationChunk<'_, TerrainPhase>, (cx, cz): (i32, i32), near: &dyn Fn(IVec3) -> u16) {
+/// `everywhere`: a dimension's own ground, before that of its biomes.
+fn lay_chunk(biomes: &Biomes, everywhere: Option<&Ground>, borders: i64, chunk: GenerationChunk<'_, TerrainPhase>, (cx, cz): (i32, i32), near: &dyn Fn(IVec3) -> u16) {
     let vanilla = biomes.lands.len();
     let ground_of = |id: u16| if usize::from(id) < vanilla { None } else { biomes.one(usize::from(id)).and_then(|m| m.ground.as_ref()) };
     let own = chunk.read_all_biomes();
@@ -237,24 +278,28 @@ fn lay_chunk(biomes: &Biomes, borders: i64, chunk: GenerationChunk<'_, TerrainPh
             }
         }
     }
-    if !any {
+    if !any && everywhere.is_none() {
         return;
     }
     let at = |x: i32, y: i32, z: i32| {
         let y = (y - bottom).clamp(0, tall as i32 - 1) as usize;
         all[(y * WIDE + (z - front + 1) as usize) * WIDE + (x - left + 1) as usize]
     };
-    let height = tall * 4;
-    let mut column: Vec<BlockStateId> = Vec::new();
+    let mut scratch = vec![BlockStateId::default(); tall * 4];
     let mut writes = Vec::new();
     // Each block's biome in this column, asked four at a time where all around is one.
-    let mut ids = vec![0_u16; height];
+    let mut all_ids = vec![0_u16; tall * 4];
+    let mut here_too: Vec<&Made> = Vec::new();
     for z in 0..16_i32 {
         for x in 0..16_i32 {
             let (wx, wz) = (cx * 16 + x, cz * 16 + z);
             let (px, pz) = ((wx - 2) >> 2, (wz - 2) >> 2);
+            // Above the ground there's nothing to lay.
+            let high = (chunk.world_surface_height_at(x as usize, z as usize) - chunk.min_y()).clamp(0, tall as i32 * 4) as usize;
+            let ids = &mut all_ids[..high];
+            here_too.clear();
+            let mut last = None;
             let mut here: Option<u16> = None;
-            let mut mixed = false;
             let mut below = [0_u16; 4];
             for (y, id) in ids.iter_mut().enumerate() {
                 let wy = chunk.min_y() + y as i32;
@@ -269,16 +314,27 @@ fn lay_chunk(biomes: &Biomes, borders: i64, chunk: GenerationChunk<'_, TerrainPh
                     below = above;
                 }
                 *id = here.unwrap_or_else(|| fuzzed_biome_at_block(borders, BlockPos::new(wx, wy, wz), |q| at(q.x, q.y, q.z)));
-                mixed |= usize::from(*id) >= vanilla;
+                if last != Some(*id) {
+                    last = Some(*id);
+                    if let Some(made) = Some(usize::from(*id)).filter(|id| *id >= vanilla).and_then(|id| biomes.one(id))
+                        && !here_too.iter().any(|m| m.id == made.id)
+                    {
+                        here_too.push(made);
+                    }
+                }
             }
-            if !mixed {
+            if here_too.is_empty() && everywhere.is_none() {
                 continue;
             }
-            chunk.read_column_into(x as usize, z as usize, &mut column);
+            let column = &mut *chunk.read_column_prefix_into(x as usize, z as usize, high.div_ceil(16), &mut scratch);
+            let column = &mut column[..high];
             writes.clear();
-            for made in biomes.made.iter().filter(|m| ids.iter().any(|id| usize::from(*id) == m.id)) {
+            if let Some(ground) = everywhere {
+                ground.lay(column, |_| true, &mut writes);
+            }
+            for made in &here_too {
                 if let Some(ground) = &made.ground {
-                    ground.lay(&mut column, |y| usize::from(ids[y]) == made.id, &mut writes);
+                    ground.lay(column, |y| usize::from(ids[y]) == made.id, &mut writes);
                 }
             }
             if !writes.is_empty() {

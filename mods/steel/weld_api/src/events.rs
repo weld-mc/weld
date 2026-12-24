@@ -467,6 +467,7 @@ pub(crate) struct Events {
     pub(crate) chat: Vec<(ModRef, Hook<super::events_ii::ChatHandler>)>,
     pub(crate) player_tick: Vec<(ModRef, Hook<super::events_ii::PlayerHandler>)>,
     pub(crate) player_respawned: Vec<(ModRef, Hook<super::events_ii::PlayerHandler>)>,
+    pub(crate) dimension_changed: Vec<(ModRef, Hook<super::dimensions::went::DimensionHandler>)>,
     pub(crate) advancement: Vec<(ModRef, Hook<super::advancements::AdvancementHandler>)>,
 }
 

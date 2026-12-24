@@ -60,6 +60,11 @@ const USAGE: &str = "usage: weld <server> [patch [--full] | cargo <args> | test 
   world discard-chunk <world folder> <x> <z>
                back up the chunk's region file, then delete the chunk so it's generated again
                (stop the server first)
+  world delete <saves folder> <dimension>
+               move the land of a removed mod's dimension to the backups (stop the server first)
+  world reset <saves folder> <dimension> [--new-seed]
+               the same for a mod's dimension that starts over at the next start, with the same
+               hills or others
   world content <file>
                write the content bundle Weld Client installs (the modded blocks and items in
                registration order, and the mods' assets)";
@@ -151,6 +156,8 @@ fn world(server: &Server, root: &Path, work: &Path, args: &[String]) -> Result<(
         Some("check") if tool.len() == 2 => {}
         Some("forget") if tool.len() == 3 => {}
         Some("discard-chunk") if tool.len() == 4 => {}
+        Some("delete") if tool.len() == 3 => {}
+        Some("reset") if tool.len() == 3 || (tool.len() == 4 && tool[3] == "--new-seed") => {}
         Some("content") if tool.len() == 2 => {}
         _ => bail!("{USAGE}"),
     }

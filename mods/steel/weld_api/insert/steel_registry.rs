@@ -240,3 +240,24 @@ fn pending<'r>() -> Option<&'r Registry> {
     // entry up and keep that (a `&'static` of its own), not the registry.
     unsafe { FILLING.get().as_ref() }
 }
+
+/// Worlds that have another name now, as saves may still name them: old name, new name.
+static RENAMED_WORLDS: std::sync::RwLock<Vec<(Identifier, Identifier)>> = std::sync::RwLock::new(Vec::new());
+
+/// Set when a server reads its worlds, before it opens any.
+pub fn rename_worlds(moved: Vec<(Identifier, Identifier)>) {
+    *RENAMED_WORLDS.write().unwrap_or_else(std::sync::PoisonError::into_inner) = moved;
+}
+
+/// What a saved world is called now, when it's called something else.
+pub fn world_now(old: &Identifier) -> Option<Identifier> {
+    let moved = RENAMED_WORLDS.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    moved.iter().find(|(o, _)| o == old).map(|(_, now)| now.clone())
+}
+
+/// Hook (`tail` on `GlobalPos::from_owned_nbt`): a compass's lodestone in a renamed world.
+pub fn compass_world(read: &mut Option<crate::data_components::components::GlobalPos>) {
+    if let Some(now) = read.as_ref().and_then(|p| world_now(p.dimension())) {
+        *read = read.take().map(|p| crate::data_components::components::GlobalPos::new(now, p.pos()));
+    }
+}

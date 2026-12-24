@@ -36,6 +36,9 @@ pub fn each(entries: &Entries) -> impl Iterator<Item = (&str, &str)> {
 pub struct ContentList {
     #[serde(default)]
     pub mods: BTreeMap<String, ModContent>,
+    /// Every mod's dimension that ever had a world in it (`dimensions::gone`): it stays when its mod goes, as its land does.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dimensions: BTreeMap<String, super::dimensions::gone::Lived>,
 }
 
 /// One mod's content.

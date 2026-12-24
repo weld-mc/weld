@@ -35,6 +35,8 @@ pub struct Migrations {
     pub entries: Vec<(Of, Identifier, Identifier)>,
     /// The same for items: an item's own rename, a renamed block's item, a renamed mob's egg.
     pub items: Vec<(Identifier, Identifier)>,
+    /// Old name → the dimension it is now.
+    pub dimensions: Vec<(Identifier, Identifier)>,
 }
 
 /// What `migrate_rename` takes: a handle from registering a block, an item, a mob, an attribute, an effect, a potion or a sound.
@@ -66,6 +68,13 @@ impl Renamed for super::mobs::ModMob {
 impl Renamed for super::biomes::ModBiome {
     fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str) {
         reg.rename_entry(Of::Biome, old_name, self.name());
+    }
+}
+
+/// Its land goes along, and players, beds and compasses in it.
+impl Renamed for super::dimensions::ModDimension {
+    fn rename(self, reg: &mut super::Registrar<'_>, old_name: &str) {
+        reg.rename_dimension(old_name, self.name());
     }
 }
 

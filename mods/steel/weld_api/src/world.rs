@@ -12,6 +12,8 @@
 //!                                                               and each mod's saved data
 //! weld steel world forget <saves folder> <mod>                 delete a removed mod's saved data (backed up)
 //! weld steel world discard-chunk <world folder> <x> <z>        back up its region file, then delete the chunk
+//! weld steel world delete <saves folder> <dimension>           move a removed dimension's land to the backups
+//! weld steel world reset <saves folder> <dimension> [--new-seed]  the same, and it starts over at the next start
 //! weld steel world content <file>                              write the content bundle Weld Client installs
 //! ```
 //!
@@ -63,7 +65,7 @@ pub fn run_tool<R>() -> Option<R> {
 fn tool(args: &[String]) -> io::Result<i32> {
     let usage = || {
         io::Error::other(
-            "usage: check <saves folder> | forget <saves folder> <mod> | discard-chunk <world folder> <x> <z> | content <file>",
+            "usage: check <saves folder> | forget <saves folder> <mod> | discard-chunk <world folder> <x> <z> | delete <saves folder> <dimension> | reset <saves folder> <dimension> [--new-seed] | content <file>",
         )
     };
     match args {
@@ -117,6 +119,15 @@ fn tool(args: &[String]) -> io::Result<i32> {
                 pos.0.y,
                 backup.display()
             );
+            Ok(0)
+        }
+        [cmd, saves, dimension, seed @ ..] if (cmd == "delete" && seed.is_empty()) || (cmd == "reset" && (seed.is_empty() || seed == ["--new-seed"])) => {
+            let saves = &in_server_folder(saves)?;
+            // As for `forget`: only the installed mods' names count.
+            super::settings_file::mistakes_are_warnings();
+            init_globals();
+            let new_seed = (!seed.is_empty()).then(|| rand::random::<i64>() | 1);
+            println!("{}", super::dimensions::gone::clear(saves, dimension, cmd == "reset", new_seed).map_err(io::Error::other)?);
             Ok(0)
         }
         [cmd, file] if cmd == "content" => {

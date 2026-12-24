@@ -250,7 +250,7 @@ deletes a dimension, whatever the settings say.
 | Features of our biome don't appear: the "biome" rule doesn't know them | the rule reads the biome's own list, which has them; test with a feature only ours has | 2 |
 | No mineshafts under our biome | the base's structure tags; test | 2 |
 | The client is thrown out by a biome's data | our entry is compared field by field with the game's own JSON for a plain copy of it | 1 |
-| Biome numbers over 255 or a palette too small | the size is asked at run time (`paletted_container.rs:663`); test with 200 more biomes | 1 |
+| Biome numbers over 255 or a palette too small | settled by reading: the width comes from the number of registered biomes at run time (`paletted_container.rs:661`), and one that doesn't fit is refused, with a test of SteelMC's | 1 |
 | Strongholds move | test: `find_biome_horizontal` doesn't see ours; `/weld locate biome` has a search of its own, a little per tick | 1 |
 | Ours missing under mods' `.in_biomes("#…")` of 9h and 9i | tags are final before those are looked up; test | 1 |
 | A cave under grass shows the wrong ground | `top_material` translated too; test | 3 |
@@ -271,9 +271,9 @@ Each part in both forms, woven and package, as in 9h and 9i.
    biome`. Example Gems: `ruby_grove`.
 2. 🧪 **9j-2 What grows and lives there**: `in_caves`, features, creatures, structures, caves. Example Gems: `ruby_caves`.
 3. 🧪 **9j-3 The ground**: `surface_of`, `ground`, `sea_floor`, `replaces`.
-4. ⬜ **9j-4 Dimensions**: type, world, generator, `send`, `/weld go`, `worlds.toml`.
-5. ⬜ **9j-5 Dimensions taken out**: missing generators, renaming, `world delete` and `reset`.
-6. ⬜ **9j-6 Portals**, and `on_dimension_changed`.
+4. 🧪 **9j-4 Dimensions**: type, world, generator, `send`, `/weld go`, `worlds.toml`.
+5. 🧪 **9j-5 Dimensions taken out**: missing generators, renaming, `world delete` and `reset`.
+6. 🧪 **9j-6 Portals**, and `on_dimension_changed`.
 
 **As built, 9j-1 and 9j-2** (together, as they share the reader and the table):
 - One `head` hook on `ChunkBiomeSampler::sample` for all three lands, in place of one on each. It asks Nether's and End's own samplers.
@@ -286,6 +286,42 @@ Each part in both forms, woven and package, as in 9h and 9i.
 
 **As built, 9j-3**: a block of `top` and `deep` of `under` below it (up to 32). The borders are SteelMC's own, one block at a time, also into the
 next chunk. What can't be stood on (air, water, plants) is refused, and bedrock stays. `surface_of` takes a biome of the same land only.
+
+
+**Measured, 9j-1 to 9j-3** (one thread): asking for biomes costs 24 µs a chunk with one biome of a mod and 77 µs with 20, so 53 µs for 19 more
+(budget 60). Laying ground takes 0.19 ms for a chunk that is all grove and 0.21 ms for one that is all ruby caves (0.88 and 0.77 before the
+kind of every block was kept in a table), against a budget of 0.1: twice as much, but only where a mod's biome lies. Other chunks: 13 µs. SteelMC's
+comparison of vanilla land still matches in all 100 chunks. Seen in the game: the grove with its pink sky and uneven borders, the caves with their purple fog.
+
+**As built, 9j-4** *(Claude's, all of these)*:
+- `entity.send(dimension, pos)` and `entity.send_to_ground(dimension, x, z)` in place of `w.send(entity, ..)`: every other thing done to an
+  entity is a call on it.
+- A dimension's own sky and fog win over its biomes': that's the game's order for a day that never ends, which carries them.
+- `day()` and `night()` are refused on the Nether's land, which has a roof. On the End's, a sky colour or either of them gives an open sky in
+  place of the End's picture.
+- In commands, events and calls the world is named by its dimension, `example_gems:ruby_depths`. Its folder is `example_gems.ruby_depths`.
+- `.if_there()` comes with 9j-5.
+
+**As built, 9j-5** *(Claude's, all of these)*:
+- The content list keeps every dimension with its land, height and worlds. That's how a start knows a generator that's gone from a typing mistake.
+- A world whose dimension is gone is left out before SteelMC opens it. If it's a domain's default world, the start stops and says so. Players who
+  were there start in the default world; a copy of their files goes to `backups/`.
+- A dimension whose land has another height than its saved world stops the start; another land of the same height is only a warning.
+- `delete` and `reset` move the land to `backups/`, they don't erase it.
+- A rename moves the world's folder, and players, beds, pearls and lodestone compasses follow. So do its portals.
+
+**Seen in the game, 9j-6**: a portal of ruby blocks on a real server carries a player there and back, and builds its other side. The first join
+failed: Weld Client couldn't make a portal block. The sparks are still the Nether's purple, whatever the portal's colour.
+
+**As built, 9j-6** *(Claude's, all of these)*:
+- The journey is SteelMC's own to the Nether, with another end: waiting, cooling down, tickets, who may go, finding room. So a portal isn't in saved
+  data of Weld's but where SteelMC keeps the Nether's (points of interest).
+- A portal on the other side is looked for within 32 blocks, and within 128 only where one step is several (from a dimension with a larger
+  `scale`): 128 means loading 441 chunks first.
+- Where there's no ground, the new portal gets a floor of its frame's blocks. As with obsidian, a new portal is free blocks.
+- Lighting comes after the block's own use and before the item's. An obsidian frame with flint and steel is refused: it's the Nether's.
+- The event comes a tick after the change, and not for a respawn. It can't refuse; a mod can send the player back.
+- Not there: the wobble of the screen and the hum of the Nether's portal, which the game ties to that very block.
 
 ### Open questions
 

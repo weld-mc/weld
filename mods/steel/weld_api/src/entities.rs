@@ -38,6 +38,8 @@ pub(crate) enum Do {
     Play { animation: String, start: bool },
     /// An order for a mod's mob (`mob_code`).
     Tell(super::mob_code::Tell),
+    /// To another dimension, or elsewhere in this one (`dimensions::send`).
+    Send { dimension: String, to: super::dimensions::To },
 }
 
 /// The same with names, as the interface has it.
@@ -56,6 +58,7 @@ pub(crate) enum Ask {
     LookAtPos(super::hooks::Pos),
     Attack(String),
     Stop,
+    Send { dimension: String, to: super::dimensions::To },
 }
 
 macro_rules! find {
@@ -98,6 +101,7 @@ impl Ask {
             Self::LookAtPos(pos) => Do::Tell(Tell::look_at_pos(pos)),
             Self::Attack(id) => Do::Tell(Tell::Attack(uuid(&id)?)),
             Self::Stop => Do::Tell(Tell::Stop),
+            Self::Send { dimension, to } => Do::Send { dimension, to },
         })
     }
 }
@@ -163,6 +167,13 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
         }
         return;
     }
+    if let Do::Send { dimension, to } = what {
+        let sent = super::hooks::server().map_or_else(|| Err("no server runs".to_owned()), |s| super::dimensions::send(&s, &entity, &dimension, to));
+        if let Err(why) = sent {
+            log::error!("[Weld API] `{owner}`: {} isn't sent: {why}", entity.entity_type().key);
+        }
+        return;
+    }
     let Some(living) = entity.as_living_entity() else { return };
     match what {
         Do::Effect { effect, ticks, level } => {
@@ -187,7 +198,7 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
             entity.hurt(world, &source, amount);
         }
         Do::Attribute { attribute, name, to, lasting } => super::attributes::change(living, owner, attribute, &name, to, lasting),
-        Do::Advancement { .. } | Do::Play { .. } | Do::Tell(_) => {}
+        Do::Advancement { .. } | Do::Play { .. } | Do::Tell(_) | Do::Send { .. } => {}
     }
 }
 
@@ -291,6 +302,16 @@ impl EntityView<'_> {
     /// takes the old one's place. It needs `.orders()` in its goals, and goes at most half a minute.
     pub fn walk_to(&self, pos: super::hooks::Pos, speed: f64) {
         self.ask(Ask::WalkTo { to: pos, speed });
+    }
+    /// Sends it to a place in a dimension, a mod's (`Registrar::dimension`) or `"minecraft:the_nether"`, when the hook returns and the land
+    /// there is made: a player sees "loading" for a moment, any other entity goes with what it carries. It stands on the block's floor, in
+    /// whatever is there. Not between domains.
+    pub fn send(&self, dimension: impl AsRef<str>, pos: super::hooks::Pos) {
+        self.ask(Ask::Send { dimension: dimension.as_ref().to_owned(), to: super::dimensions::To::Pos(pos.into()) });
+    }
+    /// The same to the highest free ground at `x`, `z`, or up to 16 blocks beside it; where there's none, on a small platform of stone.
+    pub fn send_to_ground(&self, dimension: impl AsRef<str>, x: i32, z: i32) {
+        self.ask(Ask::Send { dimension: dimension.as_ref().to_owned(), to: super::dimensions::To::Ground(x, z) });
     }
     /// How its last `walk_to` goes; `None` without one, or after `stop`.
     #[must_use]
