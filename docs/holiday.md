@@ -117,6 +117,8 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.15.jar` (branch `holiday` t
 | 110 | 9m-3 | Break each, also by taking the block it's on away | It drops the sign it was put up with |
 | 111 | 9m-4 | Use a bookshelf, one you place and one in a village or stronghold; put books in it, and try a stone; put a hopper under it; break it | A screen with nine slots that only takes books; the hopper empties it; broken, it drops what vanilla's does and the books in it |
 | 112 | 9m-4 | Push a bookshelf with a piston | It doesn't move, and isn't drawn anywhere else |
+| 113 | 10-1 | Start the server twice with a package in `mods/`; then delete the `weld-cache/` folder beside it and start again | The second start is quicker; without the folder it takes as long as the first time, and works |
+| 114 | 10-2 | Play with packages as before: rubies grow, the polisher works, `/ruby` commands | Nothing is different |
 
 ## Decided by Claude meanwhile (easy to change)
 

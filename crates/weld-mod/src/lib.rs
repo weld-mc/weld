@@ -5126,9 +5126,10 @@ pub mod state;
 /// Block hooks: what they get and answer, and the `World` they change. The same names and methods as woven
 /// mods' (`weld_api/src/hooks.rs`); here each call asks the server.
 pub mod hooks {
-    use std::cell::{OnceCell, RefCell};
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::rc::Rc;
+    use std::sync::OnceLock;
 
     use super::host_hooks as host;
 
@@ -5228,9 +5229,15 @@ pub mod hooks {
     pub struct State {
         /// Its number while the server runs, and the server's own handle: each only once it's needed, since asking costs more than most
         /// hooks do.
-        number: OnceCell<u32>,
-        handle: OnceCell<host::BlockState>,
+        number: OnceLock<u32>,
+        handle: OnceLock<host::BlockState>,
     }
+
+    // A handler may keep one, as it may in a woven mod.
+    const _: () = {
+        const fn kept_by_a_handler<T: Send + Sync>() {}
+        kept_by_a_handler::<State>();
+    };
 
     /// What a state is: its block, and each property with its value.
     type About = Rc<(String, Vec<(String, String)>)>;
@@ -5243,13 +5250,13 @@ pub mod hooks {
 
     impl From<host::BlockState> for State {
         fn from(handle: host::BlockState) -> Self {
-            Self { number: OnceCell::new(), handle: handle.into() }
+            Self { number: OnceLock::new(), handle: handle.into() }
         }
     }
 
     impl State {
         pub(crate) fn numbered(number: u32) -> Self {
-            Self { number: number.into(), handle: OnceCell::new() }
+            Self { number: number.into(), handle: OnceLock::new() }
         }
         /// At least one of the two is there from the start.
         pub(crate) fn handle(&self) -> &host::BlockState {

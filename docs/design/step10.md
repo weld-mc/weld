@@ -11,7 +11,8 @@ numbers anyone can check. Choices marked *(Claude's)* were made while Sjims was 
    - one call into a mod at a time, over all worlds;
    - a mod's changes are applied after its hook, in order; a failed call changes nothing;
    - a stuck package is stopped at `tick_limit_ms`, a mod that's too slow is told and then switched off;
-   - no lock is waited for inside a mod.
+   - inside a mod, no lock is waited for that a thread may hold while it waits for the mod. (An entity's effects, attributes and health have locks too; whoever holds one lets go before
+     any mod is called.)
 3. The same in both forms, and every existing test stays as it is.
 
 ## 2. Where the time goes

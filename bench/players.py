@@ -95,6 +95,13 @@ class Player:
                 self.answer(self.packets.to_client[self.phase].get(number), body)
         except (asyncio.IncompleteReadError, ConnectionError) as e:
             self.gone = self.gone or f"the connection ended ({type(e).__name__})"
+        except Exception as e:  # a packet it couldn't read: told by `check`
+            self.gone = self.gone or repr(e)
+            self.writer.close()
+
+    def check(self):
+        if self.gone:
+            raise RuntimeError(f"{self.name} left early: {self.gone}")
 
     def answer(self, name, body):
         if name in ("login_disconnect", "disconnect"):

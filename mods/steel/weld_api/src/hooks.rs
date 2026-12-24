@@ -1174,12 +1174,12 @@ impl Spent {
         None
     }
 
-    /// A hook that had to wait until the mod was done in another world: not the mod's time, but the server's all the same.
+    /// A hook that had to wait until the mod was done elsewhere: not the mod's time, but the server's all the same.
     fn waited(&mut self, id: &str, hook: &str, waited: Duration, limits: Limits) {
         if waited > limits.budget && self.last_wait_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
             self.last_wait_warning = Some(Instant::now());
             log::warn!(
-                "[Weld API] mod `{id}`: `{hook}` waited {} ms because the mod was busy in another world, so both worlds were held up. \
+                "[Weld API] mod `{id}`: `{hook}` waited {} ms because the mod was busy elsewhere (another world, or a command), which held up the server. \
                  This warning repeats at most once a minute.",
                 waited.as_millis()
             );
@@ -1484,7 +1484,9 @@ impl ModRef {
         f: impl FnOnce(Option<&mut super::package::Live>) -> Result<R, String>,
     ) -> Option<R> {
         {
-            let guarded = self.0.lock.lock();
+            let start = Instant::now();
+            let mut guarded = self.0.lock.lock();
+            guarded.spent.waited(self.id(), hook, start.elapsed(), limits);
             if guarded.spent.suggestions_spent(TICK.load(Ordering::Relaxed), limits) {
                 return None;
             }

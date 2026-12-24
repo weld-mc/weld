@@ -11,7 +11,7 @@ Design and measurements: `docs/design/step10.md`.
 - **Calls into packages cost much less**, and a tick brings the block's position and state along instead of having the package ask. What a state is
   (its block and properties) is asked for once and kept. Packages built before run as they did; build yours again to get all of it.
 - `entities_near` is about three times as fast, more with `.of(..)` or `.players()`.
-- **A long wait is told**: a hook that waited longer than `tick_budget_ms` because its mod was busy in another world is in the log, at most once a minute.
+- **A long wait is told**: a hook that waited longer than `tick_budget_ms` because its mod was busy elsewhere is in the log, at most once a minute.
 - Fixed: reading what a creature holds, or its enchantments, inside a hook could stop the server for good if another thread was changing that creature's
   equipment while waiting for the same mod. Such a read now gives up after 20 ms, and the item is unknown.
 - `weld steel check` gives SteelMC's tests that are known to fail by chance another try, by name.

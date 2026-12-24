@@ -1,8 +1,8 @@
 """The same work on several server programs, side by side in a table.
 
-    python bench/compare.py plain=<path to steel> weld=<path to steel> [--rounds 3] [--packages <folder with .weld files>]
+    python bench/compare.py plain=<path to steel> weld=<path to steel> [--rounds 4] [--packages <folder with .weld files>]
 
-For each: how long until it takes players, how much new land it makes a second, what a tick costs with animals around, and with 20
+For each: how long until it takes players (its second start or later, so packages come from the cache), how much new land it makes a second, what a tick costs with animals around, and with 20
 players far apart. Each round starts every program once in a new folder with the same seed, in another order, so a busy moment of the
 computer doesn't hit one of them alone. Leave the computer alone while it runs. See docs/performance.md.
 """
@@ -30,8 +30,8 @@ class Server:
     def __init__(self, program, folder, packages):
         self.folder = folder
         self.program = program
-        folder.mkdir(parents=True)
-        self.run_once_for_the_settings(packages)
+        self.packages = packages
+        self.process = self.log = None
 
     def start(self):
         self.log = open(self.folder / "server.out", "ab")
@@ -41,10 +41,11 @@ class Server:
     def output(self):
         return re.sub(r"\x1b\[[0-9;]*m", "", (self.folder / "server.out").read_text("utf-8", "replace"))
 
-    def run_once_for_the_settings(self, packages):
+    def run_once_for_the_settings(self):
         """The first start writes the settings files; then they're set for measuring."""
-        if packages:
-            shutil.copytree(packages, self.folder / "mods")
+        self.folder.mkdir(parents=True)
+        if self.packages:
+            shutil.copytree(self.packages, self.folder / "mods")
         self.start()
         config, worlds = self.folder / "config/config.toml", self.folder / "config/worlds.toml"
         end = time.time() + 120
@@ -82,17 +83,13 @@ class Server:
         raise RuntimeError(f"no `{pattern}` within {seconds} s; the end of its log:\n" + self.output()[-1500:])
 
     async def ready(self):
-        while True:
-            try:
-                _, writer = await asyncio.open_connection("127.0.0.1", PORT)
-                writer.close()
-                return time.perf_counter() - self.began
-            except OSError:
-                if self.process.poll() is not None or time.perf_counter() - self.began > 120:
-                    raise RuntimeError("it didn't start:\n" + self.output()[-1500:]) from None
-                await asyncio.sleep(0.005)
+        # From its log: Windows takes half a second or more to say that a port isn't open yet.
+        await self.wait_for("Started Steel Server", 120)
+        return time.perf_counter() - self.began
 
     def stop(self):
+        if self.process is None:
+            return
         if self.process.poll() is None:
             try:
                 self.say("stop")
@@ -108,21 +105,38 @@ async def quiet(players, since, still=1.5, most=90):
     end = time.perf_counter() + most
     while time.perf_counter() < end:
         await asyncio.sleep(0.05)
+        for p in players:
+            p.check()
         last = max(p.last_chunk for p in players)
         if last > since and time.perf_counter() - last > still:
             return last
     raise RuntimeError("chunks kept coming, or none came")
 
 
-async def tick_cost(server, ticks):
-    after = len(server.output())
-    server.say(f"tick sprint {ticks}t")
-    found = await server.wait_for(r"([\d.]+) ms per tick", 300, after)
-    return float(found[1])
+async def tick_cost(server, players, ticks):
+    """The middle of three sprints, after one that doesn't count."""
+    costs = []
+    for _ in range(4):
+        after = len(server.output())
+        server.say(f"tick sprint {ticks}t")
+        # The time is told in hundredths of a ms, so for a quick tick the ticks a second say more.
+        report = await server.wait_for(r"(\d+) ticks per second, or ([\d.]+) ms per tick", 300, after)
+        costs.append(1000 / int(report[1]) if int(report[1]) > 100 else float(report[2]))
+        for p in players:
+            p.check()
+    return statistics.median(costs[1:])
+
+
+async def clear(server):
+    """No creatures, nor what they drop."""
+    for _ in range(2):
+        server.say("kill @e[type=!minecraft:player]")
+        await asyncio.sleep(2)
 
 
 async def work(server, packets):
     result = {}
+    server.run_once_for_the_settings()
     server.start()
     result["start, s"] = await server.ready()
     one = Player(packets, "Bench0", PORT, VIEW)
@@ -140,28 +154,37 @@ async def work(server, packets):
         speeds.append((one.chunks - had) / (last - since))
     result["new land, chunks/s"] = statistics.median(speeds)
 
+    since = time.perf_counter()
     server.say("tp Bench0 0 200 0")
-    await asyncio.sleep(3)
-    server.say("kill @e[type=!minecraft:player]")
+    await quiet([one], since)
+    # The land left behind is saved and let go meanwhile.
+    await asyncio.sleep(10)
+    await clear(server)
     server.say("fill -16 198 -16 15 198 15 minecraft:grass_block")
     await asyncio.sleep(0.5)
-    result["a tick, nothing around, ms"] = await tick_cost(server, 2000)
+    result["a tick, nothing around, ms"] = await tick_cost(server, [one], 2000)
     for i in range(ANIMALS):
         kind = ("cow", "sheep", "pig", "chicken")[i % 4]
         server.say(f"summon minecraft:{kind} {i % 20 - 9.5} 199 {i // 20 * 2 - 9.5}")
     await asyncio.sleep(1)
-    result[f"a tick, {ANIMALS} animals, ms"] = await tick_cost(server, 1000)
-    server.say("kill @e[type=!minecraft:player]")
+    result[f"a tick, {ANIMALS} animals, ms"] = await tick_cost(server, [one], 500)
+    await clear(server)
 
     crowd = [Player(packets, f"Bench{i}", PORT, VIEW) for i in range(1, 20)]
-    since = time.perf_counter()
-    for i, p in enumerate(crowd):
+    everybody = [one, *crowd]
+    for p in crowd:
         await p.join()
         server.say(f"gamemode creative {p.name}")
+    await quiet(crowd, 0)
+    had, since = [p.chunks for p in crowd], time.perf_counter()
+    for i, p in enumerate(crowd):
         server.say(f"tp {p.name} {800 * (i % 5)} 200 {800 * (i // 5 + 1)}")
-    await quiet([one, *crowd], since, most=180)
-    result["a tick, 20 players apart, ms"] = await tick_cost(server, 1000)
-    for p in [one, *crowd]:
+    await quiet(crowd, since, most=180)
+    if short := [p.name for p, before in zip(crowd, had) if p.chunks - before < VIEW * VIEW * 3]:
+        raise RuntimeError(f"didn't get their land: {short}")
+    await asyncio.sleep(10)
+    result["a tick, 20 players apart, ms"] = await tick_cost(server, everybody, 500)
+    for p in everybody:
         await p.leave()
     return result
 
@@ -169,7 +192,7 @@ async def work(server, packets):
 async def main():
     ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ask.add_argument("programs", nargs="+", metavar="name=program")
-    ask.add_argument("--rounds", type=int, default=3)
+    ask.add_argument("--rounds", type=int, default=4, help="an even number, so that each program goes first as often")
     ask.add_argument("--packages", type=pathlib.Path, help="a mods folder for the programs whose name ends in +")
     ask.add_argument("--packets", default=HERE.parent / "steel-upstream/steel-registry/build_assets/packets.json")
     asked = ask.parse_args()
@@ -180,17 +203,22 @@ async def main():
         for n in range(asked.rounds):
             for name, program in programs[n % len(programs):] + programs[: n % len(programs)]:
                 program = str(pathlib.Path(program).resolve())
-                server = Server(program, pathlib.Path(root) / f"{n}-{name.strip('+')}", asked.packages if name.endswith("+") else None)
+                server = Server(program, pathlib.Path(root) / f"{n}-{name.replace('+', '-packages')}", asked.packages if name.endswith("+") else None)
                 try:
                     found[name].append(await work(server, packets))
+                except RuntimeError as e:
+                    print(f"round {n + 1}, {name}: left out, {e}", flush=True)
+                    continue
                 finally:
                     server.stop()
                 print(f"round {n + 1}, {name}: " + ", ".join(f"{k}: {v:.2f}" for k, v in found[name][-1].items()), flush=True)
+    if none := [name for name, rounds in found.items() if not rounds]:
+        raise SystemExit(f"no round worked for {none}")
     first = programs[0][0]
     print("\n| | " + " | ".join(found) + " |\n|---|" + "---|" * len(found))
     for what in found[first][0]:
         middle = {name: statistics.median(r[what] for r in rounds) for name, rounds in found.items()}
-        cells = [f"{v:.2f}" + ("" if name == first or not middle[first] else f" ({v / middle[first]:.2f}×)") for name, v in middle.items()]
+        cells = [f"{v:.2f} [{min(r[what] for r in found[name]):.2f} to {max(r[what] for r in found[name]):.2f}]" + ("" if name == first or not middle[first] else f" ({v / middle[first]:.2f}×)") for name, v in middle.items()]
         print(f"| {what} | " + " | ".join(cells) + " |")
 
 

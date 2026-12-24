@@ -1097,7 +1097,9 @@ on. Steps 1–3 don't change; they're server-side and needed either way.
    - **Measure, check, publish:** every Weld feature's cost measured and in the docs; a benchmark run in CI that
      catches a slowdown; published numbers for plain SteelMC, SteelMC with Weld and no mods, and with typical
      mods; a load test with bots, against Paper too.
-   Phase 2 ends after step 10.
+   Phase 2 ends after step 10. **Design, measurements and what became of each idea: `step10.md`.** The lock stays (10 ns; without it mods could lose
+   counts), the clock stays (a cheaper one can blame the wrong mod), the cache and the fewer crossings are built. Woven mods as their own
+   crates and the comparison with Paper wait for Sjims.
 
 Also planned, outside the numbered steps (now in step 9): dimensions and biomes through `Registrar` (they're synced to clients at
 join, so they need no client code); a movement-settings check in `Registrar` (friction, speed and jump factors and
