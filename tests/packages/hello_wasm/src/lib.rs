@@ -216,6 +216,8 @@ pub fn register(reg: &mut Registrar) {
 
     // Blocks that keep and work (step 9f-3), the same as Weld's own woven test blocks `mill` and `clock`, so a test can
     // run both forms side by side. The mill's neighbour and random tick hooks reach what it keeps too.
+    // It first makes what its own kind of recipes says (9l-7), `data/hello_wasm/recipe/gunpowder.json`.
+    let pressing = reg.recipe_kind("pressing").inputs(1..=1).number("seen", 1).register();
     let _ = reg
         .block("mill")
         .copy_of("minecraft:stone")
@@ -225,9 +227,16 @@ pub fn register(reg: &mut Registrar) {
         .take_only()
         .number("ticks", 1_000_000)
         .number("seen", 100)
-        .on_block_tick(|ctx| {
+        .on_block_tick(move |ctx| {
             ctx.set_data("ticks", ctx.data("ticks") + 1);
             ctx.set_data("seen", ctx.viewers());
+            if let Some(r) = ctx.recipe_with_tool(pressing, &["in"], &ctx.item("out"))
+                && r.results().len() == 1
+                && ctx.craft(&r, "out")
+            {
+                ctx.set_data("seen", r.number("seen"));
+                return;
+            }
             if !ctx.convert("in", 2, "out", "minecraft:diamond", 1) {
                 ctx.sleep();
             }
@@ -642,6 +651,9 @@ pub fn register(reg: &mut Registrar) {
     let _ = reg.block("tin_beam").copy_of("minecraft:oak_log").vanilla_behavior().drops(Loot::nothing()).strips_to("tin_post").grows_tree("minecraft:oak").register();
     let _ = reg.block("tin_post").copy_of("minecraft:oak_log").vanilla_behavior().drops(Loot::nothing()).register();
     more_events(reg);
+    // A crop with seeds of another name (9l-7).
+    let sprout = reg.block("tin_sprout").copy_of("minecraft:wheat").crop(1).drops(Loot::nothing()).register();
+    reg.item("tin_seeds").copy_of("minecraft:wheat_seeds").places(sprout).register();
 }
 
 /// More events (9l-6), each told to the players near. It only stops what no other test uses: a nether star, an endermite by command.

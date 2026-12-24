@@ -121,7 +121,9 @@ fn a_package_makes_the_same_sets() {
     mine.migrate_rename("old_tin", &wood);
     assert_eq!(theirs.errors, Vec::<String>::new());
     assert_eq!(theirs.out.sets.iter().map(|s| &s.spec).collect::<Vec<_>>(), mine.out.sets.iter().map(|s| &s.spec).collect::<Vec<_>>());
-    let tin = |reg: &Registrar<'_>| reg.out.client.iter().filter(|e| e.id.path.contains("tin_") && !e.id.path.contains("isles") && e.id.path != "tin_beam" && e.id.path != "tin_post").map(|e| (e.id.to_string(), e.copy_of.to_string(), e.block_item)).collect::<Vec<_>>();
+    // The package has more than its sets; these are theirs.
+    let names: Vec<_> = mine.out.client.iter().map(|e| e.id.clone()).collect();
+    let tin = |reg: &Registrar<'_>| reg.out.client.iter().filter(|e| names.contains(&e.id)).map(|e| (e.id.to_string(), e.copy_of.to_string(), e.block_item)).collect::<Vec<_>>();
     assert_eq!(tin(&theirs), tin(&mine));
     assert_eq!(tin(&mine).len(), 34);
 }

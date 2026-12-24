@@ -24,7 +24,7 @@ use steel_registry::{Registry, RegistryExt, Tag, TaggedRegistryExt};
 use steel_utils::Identifier;
 
 use super::{DataFile, Kind, conditions};
-use super::super::Registrar;
+use super::super::{Registrar, recipe_kinds};
 
 /// A recipe read from its file, ready to register.
 pub(crate) enum Read {
@@ -32,6 +32,8 @@ pub(crate) enum Read {
     Cooking(&'static steel_registry::recipe::RecipeType<CookingRecipe, SingleItemRecipeInput>, CookingRecipe),
     Stonecutting(StonecuttingRecipe),
     Smithing(SmithingRecipe),
+    /// One of a mod's own kind (`recipe_kinds`).
+    Kind(String, recipe_kinds::Recipe),
 }
 
 /// Reads every recipe file into the registry (after the late pass, so recipes may name its items; tags are
@@ -83,7 +85,15 @@ pub(crate) fn apply(reg: &mut Registrar<'_>, files: &[DataFile]) {
             }
         }
         let met = conditions::met(&json, &mut ctx);
-        let read = if met { Some(read(&json, &*reg.registry, &mut ctx.warnings)) } else { None };
+        let kind = json.get("type").and_then(Value::as_str).unwrap_or_default();
+        let read = met.then(|| {
+            if !kind.contains(':') || kind.starts_with("minecraft:") {
+                return read(&json, &*reg.registry, &mut ctx.warnings);
+            }
+            let Some(own) = reg.out.recipe_kinds.get(kind) else { return Err(format!("no mod here adds the recipe kind \"{kind}\"")) };
+            let r = Reader { json: &json, registry: &*reg.registry, warnings: std::cell::RefCell::new(&mut ctx.warnings) };
+            recipe_kinds::read(own, key, &json, &*reg.registry, |v, at| r.ingredient(v, at), |o, at| r.result_of(o, at)).map(|made| Read::Kind(kind.to_owned(), made))
+        });
         for w in ctx.warnings {
             log::warn!("[Weld API] {whose}: {w}");
         }
@@ -97,17 +107,26 @@ pub(crate) fn apply(reg: &mut Registrar<'_>, files: &[DataFile]) {
         }
         match read {
             None => {
-                if steel_registry::weld::remove_recipe(&mut reg.registry.recipes, &id) {
+                let vanilla = steel_registry::weld::remove_recipe(&mut reg.registry.recipes, &id);
+                if super::super::recipe_kinds::remove(&mut reg.out.recipe_kinds, key) || vanilla {
                     log::info!("[Weld API] {whose}: load conditions not met, so recipe {key} is removed");
                 }
             }
             Some(Err(e)) => fail(reg, e),
             Some(Ok(recipe)) => {
-                if !overrides && reg.registry.recipes.by_key(&id).is_some() {
+                if !overrides && (reg.registry.recipes.by_key(&id).is_some() || reg.out.recipe_kinds.values().any(|k| k.has(key))) {
                     fail(reg, format!("recipe {key} is registered twice"));
                     continue;
                 }
-                register(&mut reg.registry.recipes, id, recipe);
+                // An override may be of another kind than what it replaces.
+                super::super::recipe_kinds::remove(&mut reg.out.recipe_kinds, key);
+                match recipe {
+                    Read::Kind(kind, recipe) => {
+                        steel_registry::weld::remove_recipe(&mut reg.registry.recipes, &id);
+                        reg.out.recipe_kinds.get_mut(&kind).expect("it was read with it").push(recipe);
+                    }
+                    recipe => register(&mut reg.registry.recipes, id, recipe),
+                }
             }
         }
     }
@@ -134,6 +153,7 @@ fn register(recipes: &mut steel_registry::recipe::RecipeRegistry, key: Identifie
         Read::Cooking(t, d) => put!(t, d),
         Read::Stonecutting(d) => put!(&vanilla_recipe_types::STONECUTTING, d),
         Read::Smithing(d) => put!(&vanilla_recipe_types::SMITHING, d),
+        Read::Kind(..) => {}
     }
 }
 
@@ -447,6 +467,10 @@ impl Reader<'_, '_> {
     /// `{"id", "count", "components"}`, with any components a saved item can have.
     fn result(&self, name: &str) -> Result<ItemStackTemplate, String> {
         let Value::Object(o) = self.field(name)? else { return Err(format!("\"{name}\" must be an object with an \"id\"")) };
+        self.result_of(o, name)
+    }
+
+    fn result_of(&self, o: &Map<String, Value>, name: &str) -> Result<ItemStackTemplate, String> {
         if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "id" | "count" | "components")) {
             return Err(format!("{name}: unknown field \"{k}\""));
         }
@@ -531,6 +555,7 @@ mod tests {
             Read::Cooking(t, d) => format!("{:?}", Recipe::new(key.clone(), t, d)),
             Read::Stonecutting(d) => format!("{:?}", Recipe::new(key.clone(), &vanilla_recipe_types::STONECUTTING, d)),
             Read::Smithing(d) => format!("{:?}", Recipe::new(key.clone(), &vanilla_recipe_types::SMITHING, d)),
+            Read::Kind(kind, _) => format!("one of {kind}"),
         }
     }
 

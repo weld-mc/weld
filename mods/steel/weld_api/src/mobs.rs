@@ -356,6 +356,7 @@ fn spawn_egg(reg: &mut Registrar<'_>, mob: EntityTypeRef, name: &str, sounds_lik
         light: None,
         components: Vec::new(),
         egg_of: Some(mob.key.clone()),
+        places: None,
         own: None,
     });
 }

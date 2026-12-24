@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "example_gems:ruby",
+    "minecraft:wheat_seeds"
+  ],
+  "result": {
+    "id": "example_gems:ruby_seeds",
+    "count": 2
+  }
+}

@@ -49,6 +49,12 @@ Design: `docs/design/step9l.md`.
   Told after: `on_item_dropped`, `on_crafted`, `on_woke`. `.across_chunks_only()` on pistons and fluids for land that belongs to someone.
 - `ev.open_menu(menu, "Title")` in `on_block_use` opens a mod's screen in place of a vanilla block's.
 - What such a handler changes in the world is done when the tick ends; an explosion that causes another can't go on for ever (16 in a tick).
+- **Kinds of recipes of a mod's own**: `reg.recipe_kind("polishing").inputs(1..=2).number("time", 100).register()`, its recipes files in
+  `data/<mod>/recipe/` with `"type": "<mod>:polishing"`: ingredients by item, tag or amount, results with a chance, a tool that isn't used up. Other
+  mods add to it or change it. A machine asks `ctx.recipe(polishing, &["input"])` and makes it with `ctx.craft(&recipe, "output")`; a slot
+  `.accepts_recipe(polishing)` takes only what some recipe uses.
+- **Crops**: `reg.block("ruby_sprout").copy_of("minecraft:wheat").crop(3)` grows as wheat does, bone meal and all; `.grows("age")` for a block with states of
+  its own. `reg.item("ruby_seeds").places(sprout)`: an item that places a block with another name.
 - **Weld Client** 0.1.15 (bundle format 20) is needed where a mod has such blocks.
 - Example Gems: a **ruby door**, a **ruby bloom**, a **ruby chair** (a click with wool lays a cushion on it), a **ruby lamp post**, a **ruby rail** and a **ruby bedroll**; **ruby bricks** with stairs, slab and wall, and
   **gemwood**, a kind of wood; a **ruby staff**, **ruby gloves** that carry chests and creatures, and a **ruby compass** that finds a village; ruby blocks

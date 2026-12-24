@@ -1,0 +1,11 @@
+{
+  "type": "example_gems:polishing",
+  "ingredients": [
+    "minecraft:quartz_block"
+  ],
+  "results": [
+    {
+      "id": "minecraft:smooth_quartz"
+    }
+  ]
+}

@@ -187,6 +187,17 @@ if let Some(r) = ctx.recipe(polishing, &["input", "sand"]) { ctx.craft(&r, "outp
 - `ctx.craft(&r, "output") -> bool`: takes one of each, leaves buckets, rolls chances, all or nothing. A slot `.accepts_recipe(polishing)` takes only what some recipe uses, by hand, shift-click and hopper.
 - Kept by Weld, not in SteelMC's registry. A kind nobody has is a mistake at start, naming the file, unless its `load_conditions` say so.
 
+**Built in 9l-7** (`recipe_kinds.rs`, `recipe_model.rs`, `crops.rs`). Different from above, all *(Claude's)*:
+
+- An ingredient may have an amount: `{ "id": "minecraft:iron_nugget", "count": 9 }`. Of several recipes that fit, the one that takes the most wins; one with a
+  tool comes before one without.
+- A recipe's own numbers are the kind's (`.number("time", 100)`): `recipe.number("time")`; a file with another field is a mistake that names the file.
+- `ctx.recipe_with_tool(kind, &["input"], &ctx.held())` finds those that need a tool too. The mod wears the tool down itself.
+- Every kind makes an item tag, `<mod>:recipe_kinds/<name>`, of what its recipes take; `.accepts_recipe` is that tag, so Weld Client needs nothing new.
+- Results are rolled when it's made; there must be room for all of them, or whether it's made would tell the roll.
+- **Crops** (`.crop(last)`, `.grows("age")`, `.places(block)`): the design had none, and farming mods are among the hundred. Growth is wheat's: by farmland,
+  water and what's planted around it, at light 9 or more.
+
 ## 8. A: tools, armour, food
 
 ```rust

@@ -431,6 +431,11 @@ impl<'r, 'a> MenuBuilder<'r, 'a> {
         self
     }
 
+    /// The slot takes only what a recipe of this kind uses.
+    pub fn accepts_recipe(self, kind: super::recipe_kinds::ModRecipeKind) -> Self {
+        self.accepts_tag(&kind.tag())
+    }
+
     /// The player only takes from the slot (an output); the mod's hooks still put items in.
     pub fn take_only(mut self) -> Self {
         self.last_accepts("take_only", &Accepts::Nothing);
@@ -578,7 +583,10 @@ impl<'r, 'a> MenuBuilder<'r, 'a> {
         problems.extend(layout.problems(reg.registry));
         // A slot's tag may come from a mod's data file: checked once the tags are resolved.
         for (slot, at) in layout.parts() {
-            if let Accepts::Tag(t) = &layout.slots[at.start].accepts {
+            // A recipe kind's tag is made after them.
+            if let Accepts::Tag(t) = &layout.slots[at.start].accepts
+                && !super::recipe_kinds::makes_tag(reg, t)
+            {
                 let error = format!("mod `{}`: menu \"{name}\": slot \"{slot}\": item tag \"{t}\" doesn't exist", reg.owner());
                 reg.tags.need("item", t.to_string(), error);
             }
@@ -1056,6 +1064,25 @@ impl MenuContext<'_> {
     #[must_use]
     pub fn cooked(&self, how: &str, slot: &str) -> Option<slots::Cooked> {
         self.kept.cooked(how, slot)
+    }
+
+    /// The kind's recipe (`Registrar::recipe_kind`) that fits what's in these slots; a grid's name is all its slots. Every full slot is used by
+    /// one of its ingredients. One that needs a tool isn't found: see `recipe_with_tool`.
+    #[must_use]
+    pub fn recipe(&self, kind: super::recipe_kinds::ModRecipeKind, slots: &[&str]) -> Option<super::recipe_kinds::KindRecipe> {
+        self.kept.recipe(kind, slots)
+    }
+
+    /// As `recipe`, also one that needs this tool: `ctx.held()`, or a slot's `ctx.item("tool")`.
+    #[must_use]
+    pub fn recipe_with_tool(&self, kind: super::recipe_kinds::ModRecipeKind, slots: &[&str], tool: &Held) -> Option<super::recipe_kinds::KindRecipe> {
+        self.kept.recipe_with_tool(kind, slots, tool)
+    }
+
+    /// Makes a recipe once: takes its ingredients (an empty bucket stays) and puts its results in `to`, by their chances. All or nothing:
+    /// `false` when the slots changed or `to` hasn't room for every result.
+    pub fn craft(&self, recipe: &super::recipe_kinds::KindRecipe, to: &str) -> bool {
+        self.kept.craft(recipe, to)
     }
 
     /// How long the item in a slot burns as fuel, in ticks; 0 when it's none.

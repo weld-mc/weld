@@ -61,6 +61,8 @@ pub struct OwnStates {
     pub stands: Vec<String>,
     pub walls: bool,
     pub shapes: Vec<ShapeRule>,
+    /// The number that goes up as it grows.
+    pub grows: Option<String>,
 }
 
 /// The four sides a block can join, in the order their boxes turn.
@@ -86,6 +88,19 @@ impl OwnStates {
 
     pub(crate) fn rule(&mut self, when: Option<(&str, &str)>, also: bool, boxes: Vec<[f64; 6]>) {
         self.shapes.push(ShapeRule { when: when.map(|(p, v)| (p.to_owned(), v.to_owned())), also, boxes });
+    }
+
+    /// As vanilla's crops: `age`, higher with each, on farmland.
+    pub(crate) fn crop(&mut self, last: u8) {
+        self.states.push(("age".to_owned(), Values::Number(0, last)));
+        self.no_collision = true;
+        self.see_through = true;
+        self.stands.push("#minecraft:supports_crops".to_owned());
+        self.grows = Some("age".to_owned());
+        for age in 0..=last {
+            let top = 2.0 + 14.0 * f64::from(age) / f64::from(last.max(1));
+            self.rule(Some(("age", &age.to_string())), false, vec![[0.0, 0.0, 0.0, 16.0, top, 16.0]]);
+        }
     }
 
     pub(crate) fn per_connection(&mut self, mut north: Vec<[f64; 6]>) {
@@ -197,6 +212,19 @@ macro_rules! own_states_methods {
         /// Stands only on a whole top, as a pressure plate; it breaks when that goes.
         pub fn stands_on_any(mut self) -> Self {
             self.own.stands.push(String::new());
+            self
+        }
+        /// A crop that's ripe at age `last`: the number `age` from 0, on farmland, walked through, growing as wheat does, also by bone meal.
+        /// `reg.block("tomatoes").copy_of("minecraft:wheat").crop(3)`, its seeds `reg.item("tomato_seeds").places(tomatoes)`, and what it
+        /// drops a loot table that asks for `age`.
+        pub fn crop(mut self, last: u8) -> Self {
+            self.own.crop(last);
+            self
+        }
+        /// This number (`state_number`) goes up now and then where it's light, as wheat's `age`: faster on wet farmland, slower beside its
+        /// own kind; and by bone meal.
+        pub fn grows(mut self, number: &str) -> Self {
+            self.own.grows = Some(number.to_owned());
             self
         }
         /// Hangs on the side of a whole block, its front away from it; it breaks when that goes. `facing` comes with it. With

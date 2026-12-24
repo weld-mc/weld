@@ -316,11 +316,12 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
         });
         // Format 17: whom a spawn egg makes.
         let egg = e.egg_of.as_ref().map_or_else(String::new, |mob| format!(", \"mob\": {}", json_text(&mob.to_string())));
-        // Format 20: its own states and shapes.
+        // Format 20: the block an item with a name of its own places; a block's own states and shapes.
+        let places = e.places.as_ref().map_or_else(String::new, |block| format!(", \"places\": {}", json_text(&block.to_string())));
         let own = e.own.as_ref().map_or_else(String::new, |own| format!(", \"own\": {own}"));
         let _ = writeln!(
             out,
-            "    {{ \"kind\": \"{kind}\", \"id\": {}, \"copy_of\": {}, \"looks_like\": {}, \"name\": {}{block}{light}{components}{egg}{own} }}{comma}",
+            "    {{ \"kind\": \"{kind}\", \"id\": {}, \"copy_of\": {}, \"looks_like\": {}, \"name\": {}{block}{light}{components}{egg}{places}{own} }}{comma}",
             json_text(&e.id.to_string()),
             json_text(&e.copy_of.to_string()),
             json_text(&e.looks_like.to_string()),
@@ -628,6 +629,7 @@ mod tests {
             light: None,
             components: Vec::new(),
             egg_of: None,
+            places: None,
             own: None,
         };
         Registered {

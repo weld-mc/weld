@@ -394,6 +394,10 @@ pub mod weld_mod {
         pub use super::super::weld_api::carried::ModCarried;
         pub use super::super::weld_api::searches::{FoundEvent, ModSearch};
     }
+    /// Kinds of recipes of a mod's own (`Registrar::recipe_kind`): their builder and handle, and a recipe that was found.
+    pub mod recipe_kinds {
+        pub use super::super::weld_api::recipe_kinds::{KindRecipe, ModRecipeKind, RecipeKindBuilder, RecipeResult};
+    }
     /// Sets of blocks and kinds of wood (`Registrar::block_set`, `::wood`): their builders, handle and pieces.
     pub mod block_set {
         pub use super::super::weld_api::block_set::{ModBlockSet, Piece, SetBuilder, WoodBuilder};
@@ -511,6 +515,7 @@ pub mod weld_mod {
         pub use super::dimensions::{Land, ModDimension, Portal};
         pub use super::asking::{FoundEvent, GameMode, LookedAt, ModCarried, ModSearch, Vec3};
         pub use super::block_set::{ModBlockSet, Piece};
+        pub use super::recipe_kinds::{KindRecipe, ModRecipeKind};
         pub use super::features::Step;
         pub use super::events_ii::{EntityView, UseVerdict};
         pub use super::hooks::{Drops, Face, Hand, Held, Pos, State, Used};

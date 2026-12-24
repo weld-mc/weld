@@ -144,10 +144,12 @@ pub fn register(reg: &mut Registrar) {
     let hum = reg.sound("polish_hum").subtitle("Polisher hums").register();
     // Step 9g-2: its sparkle, `textures/particle/ruby_sparkle.png`.
     let sparkle = reg.particle("ruby_sparkle").glows().rises().fades().size(0.15).lasts(25).register();
+    // Step 9l-7: what it polishes are files, `data/example_gems/recipe/polishing/*.json`; other mods can add theirs.
+    let polishing = reg.recipe_kind("polishing").inputs(1..=1).register();
     let polisher = reg
         .menu("polisher")
         .slot("input", 56, 35)
-        .accepts("example_gems:ruby")
+        .accepts_recipe(polishing)
         .slot("output", 116, 35)
         .take_only()
         .player_inventory(8, 84)
@@ -210,7 +212,7 @@ pub fn register(reg: &mut Registrar) {
             }
             _ => {
                 // With a full output it waits here, the bar full.
-                if ctx.convert("input", 1, "output", "example_gems:polished_ruby", 1) {
+                if ctx.recipe(polishing, &["input"]).is_some_and(|r| ctx.craft(&r, "output")) {
                     ctx.set_data("progress", 0);
                     ctx.send_to_viewers("polished", &[]); // the client part's sparkle
                     polished.update(&ctx.world(), ctx.pos(), |n| *n.get_or_insert(0) += 1);
@@ -558,6 +560,9 @@ pub fn register(reg: &mut Registrar) {
         .vanilla_behavior()
         .register();
     reg.block_item(door);
+    // Step 9l-7: a crop. Ruby seeds grow on farmland as wheat does, in three steps, and give a ruby when ripe (its loot table asks for the age).
+    let sprout = reg.block("ruby_sprout").copy_of("minecraft:wheat").crop(3).register();
+    reg.item("ruby_seeds").copy_of("minecraft:wheat_seeds").places(sprout).register();
     let bloom = reg.block("ruby_bloom").copy_of("minecraft:poppy").drops(Loot::itself()).vanilla_behavior().register();
     reg.block_item(bloom);
 

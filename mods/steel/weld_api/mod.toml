@@ -2164,3 +2164,14 @@ file = "steel-core/src/fluid/fluids/lava.rs"
 target = "<LavaFluid as FlowingFluid>::spread_to"
 at = "head"
 hook = "crate::mods::weld_api::happenings::flows"
+
+# Crops grow as vanilla's (src/crops.rs, step9l.md 7).
+[[widen]]
+file = "steel-core/src/behavior/blocks/vegetation/mod.rs"
+visibility = "crate"
+target = "crop_block"
+
+[[widen]]
+file = "steel-core/src/behavior/blocks/vegetation/crop_block.rs"
+visibility = "crate"
+target = "crop_growth_speed"

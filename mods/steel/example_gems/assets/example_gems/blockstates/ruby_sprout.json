@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "age=0": {
+      "model": "example_gems:block/ruby_sprout_0"
+    },
+    "age=1": {
+      "model": "example_gems:block/ruby_sprout_1"
+    },
+    "age=2": {
+      "model": "example_gems:block/ruby_sprout_2"
+    },
+    "age=3": {
+      "model": "example_gems:block/ruby_sprout_3"
+    }
+  }
+}

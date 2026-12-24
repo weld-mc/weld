@@ -93,6 +93,9 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.15.jar` (branch `holiday` t
 | 86 | 9l-6 | Build a stone wall with one ruby block in it, set off TNT beside it | The ruby block and the blocks touching it stand; the rest goes as always |
 | 87 | 9l-6 | Push a ruby block with a piston; pull one with a sticky piston; then a stone block | The ruby block stays where it is (the piston doesn't come out; a sticky one's arm comes back alone); the stone moves |
 | 88 | 9l-6 | Craft a ruby block, one, then several with shift | A little experience for each |
+| 89 | 9l-7 | Put quartz blocks and rubies in the Ruby Polisher, then dirt; also with a hopper on top | Rubies and quartz blocks go in and come out polished (quartz as smooth quartz); dirt stays out, by hand, shift-click and hopper |
+| 90 | 9l-7 | Craft Ruby Seeds (ruby + wheat seeds), plant them on farmland and on grass, use bone meal | They only go on farmland; the sprouts grow in four pictures; ripe ones give a ruby and one or two seeds, younger ones one seed |
+| 91 | 9l-7 | Middle-click a sprout; take the farmland away under it | You get Ruby Seeds; the sprout breaks |
 
 ## Decided by Claude meanwhile (easy to change)
 

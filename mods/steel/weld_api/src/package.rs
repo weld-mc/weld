@@ -451,6 +451,8 @@ enum Op {
     EnchantmentCode(String),
     /// An extra slot: its name, how many, what it's called, its picture (0.1.19).
     ExtraSlot(String, u32, Option<String>, Option<String>),
+    /// A kind of recipes (0.1.19).
+    RecipeKind(super::recipe_model::KindSpec),
     /// An effect with its hooks, and a potion (0.1.19).
     Effect(String, super::effects::EffectSpec, super::effects::WasmHooks),
     Potion(String, super::effects::PotionSpec),
@@ -662,6 +664,7 @@ pub struct ItemSpec {
     model: Option<String>,
     settings: super::settings::ItemSettings,
     worn: Vec<(String, super::worn_code::WornSpec, super::worn_code::WasmHooks)>,
+    places: Option<u32>,
 }
 
 /// A package's store data.
@@ -744,6 +747,7 @@ fn own_states(own: weld::api::registrar::OwnStates) -> super::block_states::OwnS
         connects: own.connects,
         stands: own.stands,
         walls: own.walls,
+        grows: own.grows,
         shapes: own.shapes.into_iter().map(|r| ShapeRule { when: r.when, also: r.also, boxes: r.boxes.into_iter().map(|(a, b, c, d, e, f)| [a, b, c, d, e, f]).collect() }).collect(),
     }
 }
@@ -1003,6 +1007,11 @@ impl weld::api::registrar::HostItemBuilder for State {
     fn food(&mut self, r: Resource<ItemSpec>, nutrition: u32, saturation: f32) {
         if let Some(s) = self.item_spec(&r) {
             s.settings.food = Some((i32::try_from(nutrition).unwrap_or(i32::MAX), saturation));
+        }
+    }
+    fn places(&mut self, r: Resource<ItemSpec>, block: u32) {
+        if let Some(s) = self.item_spec(&r) {
+            s.places = Some(block);
         }
     }
     fn extra_slot(&mut self, r: Resource<ItemSpec>, slot: String, p: weld::api::registrar::WornParts) {
@@ -1636,6 +1645,11 @@ impl weld::api::registrar::Host for State {
     }
     fn enchantment_code(&mut self, name: String) {
         self.ops.push(Op::EnchantmentCode(name));
+    }
+    fn recipe_kind(&mut self, name: String, p: weld::api::registrar::RecipeKindParts) -> String {
+        let full = format!("{}:{name}", self.owner);
+        self.ops.push(Op::RecipeKind(super::recipe_model::KindSpec { name, inputs: p.inputs, results: p.results, numbers: p.numbers, in_order: p.in_order }));
+        full
     }
     fn extra_slot(&mut self, name: String, p: weld::api::registrar::ExtraSlotParts) {
         self.ops.push(Op::ExtraSlot(name, p.count, p.name, p.icon));
@@ -3226,6 +3240,22 @@ macro_rules! kept_calls {
         fn convert(&mut self, r: Resource<$ty>, from: String, n: i32, to: String, item: String, m: i32) -> bool {
             let kept = self.lent(&r).map($kept);
             self.on_kept(kept, false, |k| k.convert(&from, n, &to, &item, m))
+        }
+        fn recipe(&mut self, r: Resource<$ty>, kind: String, slots: Vec<String>, tool: Option<Resource<Held>>) -> Option<weld::api::hooks::KindRecipe> {
+            let tool = tool.and_then(|t| self.lent(&t).map(|h| h.stack.clone()));
+            let kept = self.lent(&r).map($kept);
+            let found = self.on_kept(kept, None, |k| k.recipe(&kind, &slots, tool.as_ref()))?;
+            Some(weld::api::hooks::KindRecipe {
+                id: found.id,
+                numbers: found.numbers,
+                results: found.results.into_iter().map(|r| weld::api::hooks::KindResult { item: r.item, count: r.count, chance: r.chance }).collect(),
+                experience: found.experience,
+                container: found.container,
+            })
+        }
+        fn craft(&mut self, r: Resource<$ty>, id: String, slots: Vec<String>, to: String) -> bool {
+            let kept = self.lent(&r).map($kept);
+            self.on_kept(kept, false, |k| k.craft(&id, &slots, &to))
         }
         fn data(&mut self, r: Resource<$ty>, name: String) -> i32 {
             let kept = self.lent(&r).map($kept);
@@ -5020,6 +5050,9 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                     b = b.model(m);
                 }
                 b = b.settings(spec.settings);
+                if let Some(h) = spec.places {
+                    b = b.places(blocks.get(h as usize).copied().unwrap_or(ModBlock(None)));
+                }
                 for (slot, worn, hooks) in spec.worn {
                     b = b.extra_slot(&slot, |_| super::worn_code::WornBuilder::package(worn, hooks));
                 }
@@ -5127,6 +5160,9 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             Op::DontGenerateStructure(structure) => reg.dont_generate_structure(&structure),
             Op::Generate(feature, step, biomes) => reg.ask_generate(&feature, step, &biomes),
             Op::EnchantmentCode(name) => reg.needs_enchantment(&name),
+            Op::RecipeKind(spec) => {
+                super::recipe_kinds::add(reg, spec);
+            }
             Op::ExtraSlot(name, count, display, icon) => {
                 let mut b = reg.extra_slot(&name).count(count);
                 if let Some(d) = &display {
@@ -5538,7 +5574,8 @@ pub(crate) mod tests {
         load_packages(&mut reg, vec![package], &[]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         let keys: Vec<_> = reg.out.client.iter().map(|c| c.id.to_string()).collect();
-        assert_eq!(keys, ["hello_wasm:glow_bug_spawn_egg", "hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal", "hello_wasm:tin_isles_portal", "hello_wasm:band", "hello_wasm:dial", "hello_wasm:wire", "hello_wasm:bench", "hello_wasm:tin_bricks", "hello_wasm:tin_bricks", "hello_wasm:tin_brick_stairs", "hello_wasm:tin_brick_stairs", "hello_wasm:tin_brick_wall", "hello_wasm:tin_brick_wall", "hello_wasm:tin_log", "hello_wasm:tin_log", "hello_wasm:tin_wood", "hello_wasm:tin_wood", "hello_wasm:stripped_tin_log", "hello_wasm:stripped_tin_log", "hello_wasm:stripped_tin_wood", "hello_wasm:stripped_tin_wood", "hello_wasm:tin_planks", "hello_wasm:tin_planks", "hello_wasm:tin_stairs", "hello_wasm:tin_stairs", "hello_wasm:tin_slab", "hello_wasm:tin_slab", "hello_wasm:tin_fence", "hello_wasm:tin_fence", "hello_wasm:tin_fence_gate", "hello_wasm:tin_fence_gate", "hello_wasm:tin_door", "hello_wasm:tin_door", "hello_wasm:tin_trapdoor", "hello_wasm:tin_trapdoor", "hello_wasm:tin_pressure_plate", "hello_wasm:tin_pressure_plate", "hello_wasm:tin_leaves", "hello_wasm:tin_leaves", "hello_wasm:tin_sapling", "hello_wasm:tin_sapling", "hello_wasm:tin_beam", "hello_wasm:tin_post"]);
+        assert_eq!(keys, ["hello_wasm:glow_bug_spawn_egg", "hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal", "hello_wasm:tin_isles_portal", "hello_wasm:band", "hello_wasm:dial", "hello_wasm:wire", "hello_wasm:bench", "hello_wasm:tin_bricks", "hello_wasm:tin_bricks", "hello_wasm:tin_brick_stairs", "hello_wasm:tin_brick_stairs", "hello_wasm:tin_brick_wall", "hello_wasm:tin_brick_wall", "hello_wasm:tin_log", "hello_wasm:tin_log", "hello_wasm:tin_wood", "hello_wasm:tin_wood", "hello_wasm:stripped_tin_log", "hello_wasm:stripped_tin_log", "hello_wasm:stripped_tin_wood", "hello_wasm:stripped_tin_wood", "hello_wasm:tin_planks", "hello_wasm:tin_planks", "hello_wasm:tin_stairs", "hello_wasm:tin_stairs", "hello_wasm:tin_slab", "hello_wasm:tin_slab", "hello_wasm:tin_fence", "hello_wasm:tin_fence", "hello_wasm:tin_fence_gate", "hello_wasm:tin_fence_gate", "hello_wasm:tin_door", "hello_wasm:tin_door", "hello_wasm:tin_trapdoor", "hello_wasm:tin_trapdoor", "hello_wasm:tin_pressure_plate", "hello_wasm:tin_pressure_plate", "hello_wasm:tin_leaves", "hello_wasm:tin_leaves", "hello_wasm:tin_sapling", "hello_wasm:tin_sapling", "hello_wasm:tin_beam", "hello_wasm:tin_post", "hello_wasm:tin_sprout", "hello_wasm:tin_seeds"]);
+        assert_eq!(reg.out.client.last().unwrap().places.as_ref().map(ToString::to_string).as_deref(), Some("hello_wasm:tin_sprout"));
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         // its sound and particle, and the block that uses the sound (0.1.19)
         let ring = crate::mods::weld_api::sounds::ModSound { id: steel_utils::Identifier::new_static("hello_wasm", "ring"), subtitle: Some("Glow rings".to_owned()), range: Some(12.0) };
@@ -5957,6 +5994,8 @@ pub(crate) mod tests {
         let mut reg = Registrar::new(&mut registry);
         load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        // Its mill asks for a recipe of its own kind first (there are none here).
+        crate::mods::weld_api::recipe_kinds::publish_too(&reg.out.recipe_kinds);
         let owner = ModRef::of("hello_wasm");
         let fixture = crate::test_support::fresh_test_world("wasm_block_ticks");
         let world = &fixture.world;

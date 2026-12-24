@@ -66,6 +66,7 @@ use crate::world::World;
 
 use super::hooks::{BlockTickHook, Hand, Held, Hook, Limits, ModRef, Pos, State, World as HookWorld};
 use super::menus::{Accepts, Layout, ModMenu, PLAYER, valid_name};
+use super::recipe_kinds::{KindRecipe, ModRecipeKind};
 use slots::{Cooked, Purse, same_stack};
 
 pub(crate) mod moving;
@@ -134,7 +135,7 @@ impl KeptLayout {
     }
 
     /// A slot, or a grid's slots.
-    fn find_slot(&self, name: &str) -> Result<Range<usize>, String> {
+    pub(crate) fn find_slot(&self, name: &str) -> Result<Range<usize>, String> {
         let one = self.slots.iter().position(|s| s.name == name).map(|i| i..i + 1);
         one.or_else(|| self.groups.iter().find(|(n, _)| n == name).map(|(_, at)| at.clone())).ok_or_else(|| format!("{} has no slot \"{name}\"", self.what))
     }
@@ -283,7 +284,8 @@ impl Keeps {
                 Accepts::Item(id) if reg.registry.items.by_key(id).is_none() => {
                     problems.push(format!("slot \"{}\": \"{id}\" is not an item", s.name));
                 }
-                Accepts::Tag(t) => {
+                // A recipe kind's tag is made after them.
+                Accepts::Tag(t) if !super::recipe_kinds::makes_tag(reg, t) => {
                     let error = format!("mod `{}`: block \"{key}\": slot \"{}\": item tag \"{t}\" doesn't exist", reg.owner(), s.name);
                     reg.tags.need("item", t.to_string(), error);
                 }
@@ -1085,6 +1087,33 @@ impl Kept {
         slots::cooked(how, &self.item(slot).stack).unwrap_or_else(|e| panic!("{e}"))
     }
 
+    /// The kind's recipe (`Registrar::recipe_kind`) that fits what's in these slots; a grid's name is all its slots. Every full slot is used by
+    /// one of its ingredients. One that needs a tool isn't found: see `recipe_with_tool`.
+    #[must_use]
+    pub fn recipe(&self, kind: ModRecipeKind, slots: &[&str]) -> Option<KindRecipe> {
+        self.find_recipe(kind, slots, None)
+    }
+
+    /// As `recipe`, also one that needs this tool: `ctx.held()`, or a slot's `ctx.item("tool")`.
+    #[must_use]
+    pub fn recipe_with_tool(&self, kind: ModRecipeKind, slots: &[&str], tool: &Held) -> Option<KindRecipe> {
+        self.find_recipe(kind, slots, Some(&tool.stack))
+    }
+
+    fn find_recipe(&self, kind: ModRecipeKind, slots: &[&str], tool: Option<&ItemStack>) -> Option<KindRecipe> {
+        let names: Vec<String> = slots.iter().map(|s| (*s).to_owned()).collect();
+        self.with(|c| self.layout.recipe(c.items(), kind.key(), &names, tool)).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Makes a recipe once: takes its ingredients (an empty bucket stays) and puts its results in `to`, by their chances. All or nothing:
+    /// `false` when the slots changed or `to` hasn't room for every result.
+    pub fn craft(&self, recipe: &KindRecipe, to: &str) -> bool {
+        let to = self.layout.slot(to);
+        let done = self.with(|c| self.layout.craft(c.items_mut(), &recipe.id, &recipe.slots, to)).unwrap_or_else(|e| panic!("{e}"));
+        self.changed.set(self.changed.get() || done);
+        done
+    }
+
     /// How long the item in a slot burns as fuel, in ticks; 0 when it's none.
     #[must_use]
     pub fn fuel_ticks(&self, slot: &str) -> i32 {
@@ -1268,6 +1297,13 @@ impl KeptCopy {
     pub(crate) fn convert(&mut self, from: &str, n: i32, to: &str, item: &str, m: i32) -> Result<bool, String> {
         let (from, to) = (self.layout.find_slot(from)?, self.layout.find_slot(to)?);
         self.layout.convert(&mut self.slots, from, n, to, item, m)
+    }
+    pub(crate) fn recipe(&self, kind: &str, names: &[String], tool: Option<&ItemStack>) -> Result<Option<KindRecipe>, String> {
+        self.layout.recipe(&self.slots, kind, names, tool)
+    }
+    pub(crate) fn craft(&mut self, id: &str, names: &[String], to: &str) -> Result<bool, String> {
+        let to = self.layout.find_slot(to)?;
+        self.layout.craft(&mut self.slots, id, names, to)
     }
     pub(crate) fn put_held(&mut self, slot: &str, n: i32) -> Result<i32, String> {
         let to = self.layout.find_slot(slot)?;

@@ -351,6 +351,16 @@ interface hooks {
         ticks: s32,
     }
 
+    /// A recipe of a mod's own kind (0.1.19) that fits some slots, and what it makes.
+    record kind-result { item: string, count: s32, chance: f32 }
+    record kind-recipe {
+        id: string,
+        numbers: list<tuple<string, s32>>,
+        results: list<kind-result>,
+        experience: f32,
+        container: option<string>,
+    }
+
     /// The slots and numbers a block keeps (0.1.18), by name, for one hook call: changes are put back when the hook
     /// returns, none of them when it fails. A name the block doesn't have fails the hook.
     resource kept {
@@ -368,6 +378,9 @@ interface hooks {
         move-items: func(%from: string, to: string, n: s32) -> bool;
         /// Turns `n` of one slot into `m` of `item` in another, both or neither.
         convert: func(%from: string, n: s32, to: string, item: string, m: s32) -> bool;
+        /// The recipe of this kind ("gems:polishing") that fits these slots, with a tool or without (0.1.19); and making it, all or nothing.
+        recipe: func(kind: string, slots: list<string>, tool: option<borrow<held-item>>) -> option<kind-recipe>;
+        craft: func(id: string, slots: list<string>, to: string) -> bool;
         data: func(name: string) -> s32;
         /// Kept within 0 and the number's max.
         set-data: func(name: string, value: s32);
@@ -540,6 +553,9 @@ interface hooks {
         move-items: func(%from: string, to: string, n: s32) -> bool;
         /// Turns `n` of one slot into `m` of `item` in another, both or neither (0.1.18).
         convert: func(%from: string, n: s32, to: string, item: string, m: s32) -> bool;
+        /// As `kept`'s (0.1.19).
+        recipe: func(kind: string, slots: list<string>, tool: option<borrow<held-item>>) -> option<kind-recipe>;
+        craft: func(id: string, slots: list<string>, to: string) -> bool;
         data: func(name: string) -> s32;
         /// The names of a grid's slots (`slots`); the other calls take the grid's own name too, for all its slots.
         slots: func(group: string) -> list<string>;
@@ -1075,6 +1091,15 @@ interface registrar {
 
     enum effect-kind { beneficial, harmful, neutral }
 
+    /// A kind of recipes (0.1.19): how many inputs and results, the numbers each has and what they usually are. Returns its full name.
+    record recipe-kind-parts {
+        inputs: tuple<u32, u32>,
+        results: tuple<u32, u32>,
+        numbers: list<tuple<string, s32>>,
+        in-order: bool,
+    }
+    recipe-kind: func(name: string, parts: recipe-kind-parts) -> string;
+
     /// An extra slot (0.1.19): how many, and its name and picture for one of the mod's own.
     record extra-slot-parts { count: u32, name: option<string>, icon: option<string> }
     extra-slot: func(name: string, parts: extra-slot-parts);
@@ -1230,6 +1255,8 @@ interface registrar {
         stands: list<string>,
         walls: bool,
         shapes: list<shape-rule>,
+        /// The number that goes up as it grows.
+        grows: option<string>,
     }
 
     /// A block being built; finish with `register`.
@@ -1323,6 +1350,8 @@ interface registrar {
         banner-patterns: func(patterns: string);
         /// It's worn in an extra slot (0.1.19): an agreed name, the mod's own, or another mod's "gems:socket".
         extra-slot: func(slot: string, parts: worn-parts);
+        /// The block it places, as seeds do (0.1.19).
+        places: func(block: u32);
         register: func() -> u32;
     }
 

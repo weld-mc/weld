@@ -68,7 +68,7 @@ fn made(item: &str, n: i32) -> Result<ItemStack, String> {
 
 impl KeptLayout {
     /// Whether a mod may put this stack in at all (`accepts` is for players and other blocks).
-    fn takes(&self, stack: &ItemStack) -> bool {
+    pub(crate) fn takes(&self, stack: &ItemStack) -> bool {
         !self.holds || may_nest(stack)
     }
 

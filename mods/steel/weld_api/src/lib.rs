@@ -51,6 +51,9 @@ use text_components::TextComponent;
 mod block_kinds;
 pub mod asking;
 mod asking_model;
+pub mod recipe_kinds;
+mod recipe_model;
+mod crops;
 pub mod carried;
 pub mod searches;
 pub mod block_set;
@@ -232,6 +235,8 @@ pub struct ClientEntry {
     pub components: Vec<Identifier>,
     /// For a spawn egg: its mob.
     pub egg_of: Option<Identifier>,
+    /// The block an item places that isn't named after it (`ItemBuilder::places`).
+    pub places: Option<Identifier>,
     /// For a block with states or a shape of its own (`own_states`): what Weld Client makes it from.
     pub own: Option<serde_json::Value>,
 }
@@ -384,6 +389,8 @@ pub struct Registered {
     pub found: Vec<std::sync::Arc<searches::FoundDef>>,
     /// The full saved-data keys of what players can carry (`Registrar::carried`).
     pub carried: Vec<&'static str>,
+    /// The mods' kinds of recipes by name, with their recipes (`Registrar::recipe_kind`).
+    pub(crate) recipe_kinds: std::collections::HashMap<String, recipe_kinds::Recipes>,
     /// The mods' client parts (8f), in load order, checked (`client_check`).
     pub code: Vec<ClientCode>,
 }
@@ -455,7 +462,7 @@ impl Registered {
             (16, items(|e| e.components.iter().any(|c| ["provides_trim_material", "jukebox_playable", "provides_banner_patterns"].contains(&&*c.path)))),
             (17, !self.mobs.is_empty()),
             (18, !self.slots.defs.is_empty()),
-            (20, self.client.iter().any(|e| e.own.is_some())),
+            (20, self.client.iter().any(|e| e.own.is_some() || e.places.is_some())),
             (19, self.client.iter().any(|e| e.kind == Kind::Block && !block_kinds::plain(&e.copy_of))),
         ])
     }
@@ -900,6 +907,7 @@ impl<'a> Registrar<'a> {
             model: None,
             settings: settings::ItemSettings::default(),
             worn: Vec::new(),
+            places: None,
         }
     }
 
@@ -943,6 +951,7 @@ impl<'a> Registrar<'a> {
             light: None,
             components: Vec::new(),
             egg_of: None,
+            places: None,
             own: None,
         });
         ModItem(Some(item))
@@ -1339,6 +1348,13 @@ impl<'a> Registrar<'a> {
         carried::register(self, name)
     }
 
+    /// A kind of recipes of the mod's own: `let polishing = reg.recipe_kind("polishing").inputs(1..=2).number("time", 100).register();`. Its
+    /// recipes are files beside vanilla's, `data/<mod>/recipe/*.json` with `"type": "<mod>:polishing"`, also from other mods. A machine asks
+    /// `ctx.recipe(polishing, &["input"])` and makes it with `ctx.craft(&recipe, "output")`.
+    pub fn recipe_kind(&mut self, name: &str) -> recipe_kinds::RecipeKindBuilder<'_, 'a> {
+        recipe_kinds::RecipeKindBuilder { reg: self, spec: recipe_model::KindSpec::new(name) }
+    }
+
     /// This mod's creative tab. Every mod with items gets one, named after the mod, with its first item on
     /// it; this changes those: `reg.creative_tab().icon("ruby").name("Gems");`. Weld Client shows the tab.
     pub fn creative_tab(&mut self) -> &mut CreativeTab {
@@ -1499,6 +1515,11 @@ impl BlockBuilder<'_, '_> {
     pub fn accepts_tag(mut self, tag: &str) -> Self {
         self.keeps.rule("accepts_tag", tag, menus::Accepts::Tag);
         self
+    }
+
+    /// The last `slot` takes only what a recipe of this kind uses from players and other blocks.
+    pub fn accepts_recipe(self, kind: recipe_kinds::ModRecipeKind) -> Self {
+        self.accepts_tag(&kind.tag())
     }
 
     /// The last `slot` takes nothing from players and other blocks (an output).
@@ -1795,7 +1816,7 @@ impl BlockBuilder<'_, '_> {
         if let Some(own) = &own {
             own.put(&mut copied);
         }
-        if self.hooks.random_tick.is_some() || !self.hooks.grows.is_empty() {
+        if self.hooks.random_tick.is_some() || !self.hooks.grows.is_empty() || own.as_ref().is_some_and(|o| o.placing.spec.grows.is_some()) {
             // Chunks only pick states marked randomly ticking (wasm.md §4).
             copied.randomly_ticking = steel_registry::blocks::StateBooleanData::TRUE;
         }
@@ -1858,6 +1879,7 @@ impl BlockBuilder<'_, '_> {
             light: self.light,
             components: Vec::new(),
             egg_of: None,
+            places: None,
             own: own.as_ref().map(|o| o.placing.json(block, self.hooks.placed_as.is_some())),
         });
         if block.properties.is_empty() || own.is_some() {
@@ -1886,9 +1908,18 @@ pub struct ItemBuilder<'r, 'a> {
     settings: settings::ItemSettings,
     /// The extra slots it's worn in.
     worn: Vec<(String, worn_code::WornBuilder)>,
+    /// The block it places.
+    places: Option<ModBlock>,
 }
 
 impl ItemBuilder<'_, '_> {
+    /// It places this block, though it has a name of its own, as seeds do: `reg.item("tomato_seeds").copy_of("minecraft:wheat_seeds")
+    /// .places(tomatoes)`. The block needs no `block_item` then.
+    pub fn places(mut self, block: ModBlock) -> Self {
+        self.places = Some(block);
+        self
+    }
+
     /// The vanilla item to start from (its components: stack size, food, tool, ...). Required.
     pub fn copy_of(mut self, key: &str) -> Self {
         self.copy_of = Some(key.to_owned());
@@ -2027,8 +2058,23 @@ impl ItemBuilder<'_, '_> {
                 return ModItem(None);
             }
         };
+        let placed = match self.places {
+            None => None,
+            // The block has told its own mistake.
+            Some(ModBlock(None)) => return ModItem(None),
+            Some(ModBlock(Some(i))) => Some(reg.infos[i].block),
+        };
+        if let Some(block) = placed.filter(|b| reg.registry.items.by_block(b).block.is_some_and(|has| std::ptr::eq(has, *b))) {
+            reg.error(format_args!("item \"{key}\": places: \"{}\" already has an item", block.key));
+            return ModItem(None);
+        }
+        item.block = placed;
         let item: ItemRef = Box::leak(Box::new(item));
         reg.registry.items.register(item);
+        if let Some(block) = placed {
+            reg.registry.items.register_block_item(block, item);
+            reg.item_behaviors.push((reg.owner, item, Box::new(move |_: ItemRef| -> Box<dyn ItemBehavior> { Box::new(BlockItem::new(block)) })));
+        }
         reg.out.items.push(item);
         reg.wears(item, self.worn);
         reg.out.look_alikes.push(LookAlike { kind: Kind::Item, modded: key.clone(), vanilla: shown.key.clone() });
@@ -2044,6 +2090,7 @@ impl ItemBuilder<'_, '_> {
             light: None,
             components,
             egg_of: None,
+            places: placed.map(|b| b.key.clone()),
             own: None,
         });
         ModItem(Some(item))
@@ -2170,6 +2217,8 @@ fn register_all(registry: &mut Registry) {
     worn::tests::register_test_slots(&mut reg);
     #[cfg(test)]
     worn_code::tests::register_test_items(&mut reg);
+    #[cfg(test)]
+    searches::tests::register_test_search(&mut reg);
     let woven: Vec<&str> = super::VERSIONS.iter().map(|(id, _)| *id).filter(|id| replaced.as_deref() != Some(*id)).collect();
     package::load_dir(&mut reg, std::path::Path::new(package::MODS_DIR), &woven, instead);
     collect_client_code(&mut reg, &woven);
@@ -2201,6 +2250,7 @@ fn register_all(registry: &mut Registry) {
     steel_worldgen::weld::set(std::mem::take(&mut reg.out.structures.generators));
     steel_worldgen::weld::set_biomes(std::mem::take(&mut reg.out.places));
     steel_registry::weld::set_advancements(reg.out.advancements.all.clone());
+    recipe_kinds::publish(std::mem::take(&mut reg.out.recipe_kinds));
     let _ = REGISTERED.set(reg.out);
     data::loot::check_order();
 }
@@ -2232,6 +2282,7 @@ pub(crate) fn data_and_late_pass(reg: &mut Registrar<'_>, woven: &[&str]) {
     spawning::look_up(reg);
     // Recipes last: they may name any item, and their tag ingredients and conditions need the resolved tags.
     data::recipes::apply(reg, &files);
+    recipe_kinds::finish(reg);
     data::advancements::apply(reg, &files);
 }
 

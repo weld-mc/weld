@@ -1,0 +1,15 @@
+{
+  "type": "hello_wasm:pressing",
+  "ingredients": [
+    {
+      "id": "minecraft:flint",
+      "count": 2
+    }
+  ],
+  "results": [
+    {
+      "id": "minecraft:gunpowder"
+    }
+  ],
+  "seen": 25
+}

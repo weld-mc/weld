@@ -275,7 +275,8 @@ fn bools(values: &[bool]) -> StateBooleanData {
 /// Works a block's states out, or says what's wrong with them.
 pub(crate) fn build(registry: &Registry, source: BlockRef, mut spec: OwnStates, light: Option<&Light>) -> Result<Made, Vec<String>> {
     let mut wrong = Vec::new();
-    if !source.properties.is_empty() {
+    // A crop may copy wheat: its `age` takes the place of wheat's.
+    if source.properties.iter().any(|p| !spec.states.iter().any(|(name, _)| name == p.get_name())) {
         wrong.push(format!("has states or a shape of its own, so it can't copy \"{}\", which has states: copy a plain block", source.key));
     }
     if spec.in_a_row && spec.faces != Faces::Player {
@@ -303,6 +304,11 @@ pub(crate) fn build(registry: &Registry, source: BlockRef, mut spec: OwnStates, 
                 wrong.push(format!("the box {b:?}: west, bottom, north come before east, top, south; all within 0 to 16, the top up to 24 for one that doesn't lie down"));
             }
         }
+    }
+    if let Some(name) = &spec.grows
+        && !spec.states.iter().any(|(n, v)| n == name && matches!(v, Values::Number(..)))
+    {
+        wrong.push(format!("grows(\"{name}\") isn't one of its numbers (state_number)"));
     }
     let mut which = |list: &[String], call: &str| -> Vec<Which> {
         let mut out = Vec::new();
@@ -653,6 +659,14 @@ impl BlockBehavior for OwnBlock {
             upper = upper.set_value(&P::WATERLOGGED, there.is_source() && std::ptr::eq(there.fluid_id, &vanilla_fluids::WATER));
         }
         world.set_block(above, self.joined(upper, world.as_ref(), above, None), UpdateFlags::UPDATE_ALL);
+    }
+
+    fn random_tick(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos) {
+        self.grow_now_and_then(state, world, pos);
+    }
+
+    fn as_bonemealable(&self) -> Option<&dyn crate::behavior::blocks::vegetation::bonemealable::Bonemealable> {
+        self.placing.spec.grows.is_some().then_some(self)
     }
 
     fn player_will_destroy(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos, player: &Player) -> BlockStateId {

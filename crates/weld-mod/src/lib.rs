@@ -2304,6 +2304,10 @@ pub mod menus {
             self.inner.accepts_tag(tag);
             self
         }
+        /// The last slot takes only what a recipe of this kind uses.
+        pub fn accepts_recipe(self, kind: crate::recipe_kinds::ModRecipeKind) -> Self {
+            self.accepts_tag(&kind.tag())
+        }
         /// The last slot takes nothing from the player (an output).
         pub fn take_only(self) -> Self {
             self.inner.take_only();
@@ -2502,6 +2506,24 @@ pub mod menus {
         #[must_use]
         pub fn cooked(&self, how: &str, slot: &str) -> Option<super::hooks::Cooked> {
             self.0.cooked(how, slot)
+        }
+        /// The kind's recipe (`Registrar::recipe_kind`) that fits what's in these slots; a grid's name is all its slots. Every full slot is used by
+        /// one of its ingredients. One that needs a tool isn't found: see `recipe_with_tool`.
+        #[must_use]
+        pub fn recipe(&self, kind: crate::recipe_kinds::ModRecipeKind, slots: &[&str]) -> Option<crate::recipe_kinds::KindRecipe> {
+            let slots: Vec<String> = slots.iter().map(|s| (*s).to_owned()).collect();
+            self.0.recipe(kind.key(), &slots, None).map(|r| crate::recipe_kinds::found(r, slots))
+        }
+        /// As `recipe`, also one that needs this tool: `ctx.held()`, or a slot's `ctx.item("tool")`.
+        #[must_use]
+        pub fn recipe_with_tool(&self, kind: crate::recipe_kinds::ModRecipeKind, slots: &[&str], tool: &crate::hooks::Held) -> Option<crate::recipe_kinds::KindRecipe> {
+            let slots: Vec<String> = slots.iter().map(|s| (*s).to_owned()).collect();
+            self.0.recipe(kind.key(), &slots, Some(&tool.0)).map(|r| crate::recipe_kinds::found(r, slots))
+        }
+        /// Makes a recipe once: takes its ingredients (an empty bucket stays) and puts its results in `to`, by their chances. All or nothing:
+        /// `false` when the slots changed or `to` hasn't room for every result.
+        pub fn craft(&self, recipe: &crate::recipe_kinds::KindRecipe, to: &str) -> bool {
+            self.0.craft(&recipe.id, &recipe.slots, to)
         }
         /// How long the item in a slot burns as fuel, in ticks; 0 when it's none.
         #[must_use]
@@ -3627,7 +3649,63 @@ pub mod commands {
     }
 }
 
+/// Kinds of recipes of a mod's own (`Registrar::recipe_kind`): their builder and handle, and a recipe that was found.
+pub mod recipe_kinds {
+    use super::{host, host_hooks};
+
+    /// The same file as woven mods'.
+    #[path = "../../../../mods/steel/weld_api/src/recipe_model.rs"]
+    mod words;
+    pub use words::{KindRecipe, RecipeResult};
+
+    /// A kind of recipes a mod registered: `ctx.recipe(polishing, &["input"])`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ModRecipeKind(&'static str);
+
+    impl ModRecipeKind {
+        pub(crate) const fn key(self) -> &'static str {
+            self.0
+        }
+        /// The item tag of all its recipes' ingredients: `example_gems:recipe_kinds/polishing`.
+        #[must_use]
+        pub fn tag(&self) -> String {
+            self.0.replacen(':', ":recipe_kinds/", 1)
+        }
+    }
+
+    /// A kind being made; finish with `register`.
+    #[must_use = "finish with .register()"]
+    pub struct RecipeKindBuilder {
+        spec: words::KindSpec,
+    }
+
+    impl RecipeKindBuilder {
+        pub(crate) fn new(name: &str) -> Self {
+            Self { spec: words::KindSpec::new(name) }
+        }
+        words::recipe_kind_methods!();
+        /// Adds the kind.
+        pub fn register(self) -> ModRecipeKind {
+            let s = self.spec;
+            let parts = host::RecipeKindParts { inputs: s.inputs, results: s.results, numbers: s.numbers, in_order: s.in_order };
+            ModRecipeKind(host::recipe_kind(&s.name, &parts).leak())
+        }
+    }
+
+    pub(crate) fn found(r: host_hooks::KindRecipe, slots: Vec<String>) -> KindRecipe {
+        KindRecipe {
+            id: r.id,
+            slots,
+            numbers: r.numbers,
+            results: r.results.into_iter().map(|r| RecipeResult { item: r.item, count: r.count, chance: r.chance }).collect(),
+            experience: r.experience,
+            container: r.container,
+        }
+    }
+}
+
 pub mod prelude {
+    pub use super::recipe_kinds::{KindRecipe, ModRecipeKind};
     pub use super::attributes::{Change, ModAttribute, WornIn};
     pub use super::effects::{EffectContext, ModEffect, ModPotion};
     pub use super::worn::{Worn, WornBuilder, WornContext};
@@ -5196,6 +5274,24 @@ pub mod hooks {
         pub fn cooked(&self, how: &str, slot: &str) -> Option<Cooked> {
             self.0.cooked(how, slot)
         }
+        /// The kind's recipe (`Registrar::recipe_kind`) that fits what's in these slots; a grid's name is all its slots. Every full slot is used by
+        /// one of its ingredients. One that needs a tool isn't found: see `recipe_with_tool`.
+        #[must_use]
+        pub fn recipe(&self, kind: crate::recipe_kinds::ModRecipeKind, slots: &[&str]) -> Option<crate::recipe_kinds::KindRecipe> {
+            let slots: Vec<String> = slots.iter().map(|s| (*s).to_owned()).collect();
+            self.0.recipe(kind.key(), &slots, None).map(|r| crate::recipe_kinds::found(r, slots))
+        }
+        /// As `recipe`, also one that needs this tool: `ctx.held()`, or a slot's `ctx.item("tool")`.
+        #[must_use]
+        pub fn recipe_with_tool(&self, kind: crate::recipe_kinds::ModRecipeKind, slots: &[&str], tool: &crate::hooks::Held) -> Option<crate::recipe_kinds::KindRecipe> {
+            let slots: Vec<String> = slots.iter().map(|s| (*s).to_owned()).collect();
+            self.0.recipe(kind.key(), &slots, Some(&tool.0)).map(|r| crate::recipe_kinds::found(r, slots))
+        }
+        /// Makes a recipe once: takes its ingredients (an empty bucket stays) and puts its results in `to`, by their chances. All or nothing:
+        /// `false` when the slots changed or `to` hasn't room for every result.
+        pub fn craft(&self, recipe: &crate::recipe_kinds::KindRecipe, to: &str) -> bool {
+            self.0.craft(&recipe.id, &recipe.slots, to)
+        }
         /// How long the item in a slot burns as fuel, in ticks; 0 when it's none.
         #[must_use]
         pub fn fuel_ticks(&self, slot: &str) -> i32 {
@@ -5837,6 +5933,12 @@ impl Registrar {
     pub fn on_player_tick(&mut self, handler: impl Fn(&events_ii::PlayerTickEvent<'_>) + Send + Sync + 'static) {
         host::on_player_tick(events_ii::add_player(false, Box::new(handler)));
     }
+    /// A kind of recipes of the mod's own: `let polishing = reg.recipe_kind("polishing").inputs(1..=2).number("time", 100).register();`. Its
+    /// recipes are files beside vanilla's, `data/<mod>/recipe/*.json` with `"type": "<mod>:polishing"`, also from other mods. A machine asks
+    /// `ctx.recipe(polishing, &["input"])` and makes it with `ctx.craft(&recipe, "output")`.
+    pub fn recipe_kind(&mut self, name: &str) -> recipe_kinds::RecipeKindBuilder {
+        recipe_kinds::RecipeKindBuilder::new(name)
+    }
     /// An extra slot players wear things in: `reg.extra_slot("ring").count(2).register()`. Eight names mean the same to every mod: `head`,
     /// `necklace`, `back`, `belt`, `hands`, `ring`, `feet` and `charm`; an item that goes in one (`ItemBuilder::extra_slot`) adds it by itself, so
     /// this is for more than one of them, or for a slot of the mod's own (`"socket"`, `example_gems:socket` for others).
@@ -6358,6 +6460,10 @@ impl BlockBuilder {
         self.inner.accepts_tag(tag);
         self
     }
+    /// The last `slot` takes only what a recipe of this kind uses from players and other blocks.
+    pub fn accepts_recipe(self, kind: recipe_kinds::ModRecipeKind) -> Self {
+        self.accepts_tag(&kind.tag())
+    }
     /// The last `slot` takes nothing from players and other blocks (an output).
     pub fn take_only(self) -> Self {
         self.inner.take_only();
@@ -6490,6 +6596,7 @@ fn wire_own(own: block_states::OwnStates) -> host::OwnStates {
         connects: own.connects,
         stands: own.stands,
         walls: own.walls,
+        grows: own.grows,
         shapes: own.shapes.into_iter().map(|r| host::ShapeRule { when: r.when, also: r.also, boxes: r.boxes.into_iter().map(|[a, b, c, d, e, f]| (a, b, c, d, e, f)).collect() }).collect(),
     }
 }
@@ -6727,6 +6834,12 @@ impl ItemBuilder {
     /// `data/<mod id>/banner_pattern` by name.
     pub fn banner_patterns(self, patterns: &str) -> Self {
         self.inner.banner_patterns(patterns);
+        self
+    }
+    /// It places this block, though it has a name of its own, as seeds do: `reg.item("tomato_seeds").copy_of("minecraft:wheat_seeds")
+    /// .places(tomatoes)`. The block needs no `block_item` then.
+    pub fn places(self, block: ModBlock) -> Self {
+        self.inner.places(block.0);
         self
     }
     /// It's worn in an extra slot: `.extra_slot("ring", |w| w.modifier("minecraft:max_health", Change::Add, 4.0))`. A right-click puts it on. One of

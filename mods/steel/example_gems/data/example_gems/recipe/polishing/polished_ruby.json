@@ -1,0 +1,11 @@
+{
+  "type": "example_gems:polishing",
+  "ingredients": [
+    "example_gems:ruby"
+  ],
+  "results": [
+    {
+      "id": "example_gems:polished_ruby"
+    }
+  ]
+}
