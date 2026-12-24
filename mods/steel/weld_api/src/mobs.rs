@@ -356,6 +356,7 @@ fn spawn_egg(reg: &mut Registrar<'_>, mob: EntityTypeRef, name: &str, sounds_lik
         light: None,
         components: Vec::new(),
         egg_of: Some(mob.key.clone()),
+        own: None,
     });
 }
 
@@ -1133,7 +1134,7 @@ pub(crate) mod tests {
         assert_eq!(item.components.get_ref(ENTITY_DATA).map(|d| &*d.entity_type().key.path), Some("test_golem"));
 
         let list: serde_json::Value = serde_json::from_str(&crate::mods::weld_api::bundle::content_json(r, &BTreeMap::new())).unwrap();
-        assert_eq!(list["bundle_format"], 19);
+        assert_eq!(list["bundle_format"], 20);
         let own = b"{ \"entity.weld_api.cow\": \"Moo\" }".to_vec();
         let picture = "assets/weld_api/textures/item/test_golem_spawn_egg.png".to_owned();
         let mut files = BTreeMap::from([("assets/weld_api/lang/en_us.json".to_owned(), own), (picture, Vec::new())]);

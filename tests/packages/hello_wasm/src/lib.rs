@@ -2,7 +2,7 @@
 //! declared drops sent as loot nodes, deciding hooks, reacting hooks that change the world, and a screen (8c-3).
 
 use weld_mod::loot::correct_tool;
-use weld_mod::hooks::Pos;
+use weld_mod::hooks::{Face, Pos};
 use weld_mod::prelude::*;
 
 /// How often `greeting` changed while running (9e), counted twice with nobody online.
@@ -579,6 +579,44 @@ pub fn register(reg: &mut Registrar) {
             ctx.player().remove_worn("pouch", 1);
         }
     });
+
+    // States and a shape of its own, with every call once in one of three blocks (0.1.19); the dial is placed only on a top, turned by where that was clicked.
+    let dial = reg
+        .block("dial")
+        .copy_of("minecraft:oak_planks")
+        .faces_player()
+        .state("side", &["west", "east"])
+        .state_number("wear", 0..=2)
+        .state_bool("folded")
+        .waterlogged()
+        .two_high()
+        .stands_on_any()
+        .shape(&[[2, 0, 2, 14, 8, 14]])
+        .shape_when("folded", "true", &[[0.0, 0.0, 0.0, 16.0, 1.5, 16.0]])
+        .shape_also_when("side", "east", &[[2, 8, 2, 4, 10, 4]])
+        .placed_as(|ctx| {
+            let free = ctx.block_at(ctx.pos()).is("minecraft:air") && !ctx.sneaking() && ctx.player_id().is_some();
+            if ctx.face() == Face::Up && free { ctx.state().with("side", if ctx.spot()[0] < 0.5 { "west" } else { "east" }) } else { None }
+        })
+        .on_used(|ctx| if ctx.clicked_upper() { Used::Handled } else { Used::Pass })
+        .register();
+    reg.migrate_state(dial, "side", "left", "west");
+    reg.block("wire")
+        .copy_of("minecraft:oak_planks")
+        .no_collision()
+        .see_through()
+        .connects_to_itself()
+        .connects_to("#minecraft:wool")
+        .stands_on("minecraft:dirt")
+        .shape(&[[7, 6, 7, 9, 8, 9]])
+        .shape_per_connection(&[[7, 6, 0, 9, 8, 7]])
+        .register();
+    reg.block("bench")
+        .copy_of("minecraft:oak_planks")
+        .faces_player()
+        .in_a_row()
+        .hangs_on_walls()
+        .register();
 }
 
 fn is_lit(state: &State) -> bool {

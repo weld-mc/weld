@@ -73,6 +73,11 @@ pub(crate) fn item(source: BlockRef, block: BlockRef) -> Box<dyn ItemBehavior> {
     }
 }
 
+/// Whether vanilla counts the block as solid: what rain, suffocating and a flow's direction go by.
+pub(crate) fn solid(registry: &Registry, source: BlockRef) -> bool {
+    registry.blocks.is_in_tag(source, &Identifier::new("minecraft", "blocks_motion_no_leaves"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -125,7 +130,7 @@ mod tests {
         let (door, bloom) = (gems("ruby_door"), gems("ruby_bloom"));
         assert!(block("doors", door) && block("mob_interactable_doors", door) && item("doors", door) && item("wooden_doors", door));
         assert!(block("small_flowers", bloom) && block("flowers", bloom) && item("small_flowers", bloom));
-        assert_eq!(crate::mods::weld_api::registered().unwrap().bundle_format(), 19);
+        assert_eq!(crate::mods::weld_api::registered().unwrap().bundle_format(), 20);
     }
 
     #[test]

@@ -560,6 +560,53 @@ pub fn register(reg: &mut Registrar) {
     reg.block_item(door);
     let bloom = reg.block("ruby_bloom").copy_of("minecraft:poppy").drops(Loot::itself()).vanilla_behavior().register();
     reg.block_item(bloom);
+
+    // Blocks with states and shapes of their own (step 9l-2). A chair that faces who puts it down; a click with wool lays a cushion on it.
+    let chair = reg
+        .block("ruby_chair")
+        .copy_of("minecraft:oak_planks")
+        .faces_player()
+        .state("cushion", &["none", "white", "red", "blue"])
+        .waterlogged()
+        .shape(&[[2, 0, 2, 14, 8, 14], [2, 8, 12, 14, 18, 14]])
+        .drops(Loot::itself())
+        .on_used(|ctx| {
+            let Some(cushion) = ["white", "red", "blue"].into_iter().find(|c| ctx.held().is(&format!("minecraft:{c}_wool"))) else { return Used::Pass };
+            if let Some(state) = ctx.state().with("cushion", cushion) {
+                ctx.world().set_block(ctx.pos(), state);
+            }
+            Used::Handled
+        })
+        .register();
+    reg.block_item(chair);
+    // Two blocks high, light in its upper half; its two models are all the art it needs.
+    let post = reg
+        .block("ruby_post")
+        .copy_of("minecraft:iron_block")
+        .two_high()
+        .waterlogged()
+        .shape_when("half", "lower", &[[6, 0, 6, 10, 16, 10]])
+        .shape_when("half", "upper", &[[4, 0, 4, 12, 12, 12]])
+        .light_when("half", "upper", 14)
+        .stands_on_any()
+        .drops(Loot::itself())
+        .register();
+    reg.block_item(post);
+    // Joins its own kind and fences.
+    let rail = reg
+        .block("ruby_rail")
+        .copy_of("minecraft:oak_planks")
+        .waterlogged()
+        .connects_to_itself()
+        .connects_to("#minecraft:fences")
+        .shape(&[[6, 0, 6, 10, 16, 10]])
+        .shape_per_connection(&[[7, 6, 0, 9, 14, 6]])
+        .drops(Loot::itself())
+        .register();
+    reg.block_item(rail);
+    reg.block_tag("minecraft:mineable/axe", chair);
+    reg.block_tag("minecraft:mineable/axe", rail);
+    reg.block_tag("minecraft:mineable/pickaxe", post);
 }
 
 /// The six positions around `p`.

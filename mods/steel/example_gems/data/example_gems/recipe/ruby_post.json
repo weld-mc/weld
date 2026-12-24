@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "key": {
+    "#": "#minecraft:logs",
+    "r": "example_gems:ruby",
+    "g": "minecraft:glowstone_dust"
+  },
+  "pattern": [
+    "rgr",
+    " # ",
+    " # "
+  ],
+  "result": {
+    "count": 2,
+    "id": "example_gems:ruby_post"
+  }
+}

@@ -43,6 +43,7 @@ wasmtime::component::bindgen!({
         "weld:api/hooks.block-state": BlockView,
         "weld:api/hooks.use-context": UseCall,
         "weld:api/hooks.drops-context": DropsCall,
+        "weld:api/hooks.placing-context": super::hooks::PlacingContext,
         "weld:api/hooks.world": WorldCall,
         "weld:api/hooks.placed-context": PlacedCall,
         "weld:api/hooks.neighbor-context": NeighborCall,
@@ -412,6 +413,7 @@ enum Op {
     BlockTag(String, u32),
     ItemTag(String, u32),
     MigrateProperty(u32, String, String),
+    MigrateState(u32, String, String, String),
     MigrateRename(String, u32),
     MigrateItem(String, u32),
     MigrateEntry(String, String, String),
@@ -590,6 +592,8 @@ pub struct BlockSpec {
     hooks: super::hooks::WasmHooks,
     /// Its own sounds (0.1.19).
     sounds: Option<super::sounds::BlockSounds>,
+    /// Its own states and shape (0.1.19).
+    own: super::block_states::OwnStates,
     /// What it keeps (0.1.18), in the order the package said it.
     keeps: Vec<KeepsCall>,
 }
@@ -696,6 +700,40 @@ impl State {
                 None
             }
         }
+    }
+}
+
+fn own_states(own: weld::api::registrar::OwnStates) -> super::block_states::OwnStates {
+    use super::block_states::{Faces, OwnStates, ShapeRule, Values};
+    use weld::api::registrar as w;
+    OwnStates {
+        states: own
+            .states
+            .into_iter()
+            .map(|(name, values)| {
+                let values = match values {
+                    w::StateValues::Words(words) => Values::Words(words),
+                    w::StateValues::Number((from, to)) => Values::Number(from, to),
+                    w::StateValues::Flag => Values::Flag,
+                };
+                (name, values)
+            })
+            .collect(),
+        faces: match own.faces {
+            w::Faces::Nowhere => Faces::Nowhere,
+            w::Faces::Player => Faces::Player,
+            w::Faces::All => Faces::All,
+            w::Faces::Axis => Faces::Axis,
+        },
+        waterlogged: own.waterlogged,
+        two_high: own.two_high,
+        no_collision: own.no_collision,
+        see_through: own.see_through,
+        in_a_row: own.in_a_row,
+        connects: own.connects,
+        stands: own.stands,
+        walls: own.walls,
+        shapes: own.shapes.into_iter().map(|r| ShapeRule { when: r.when, also: r.also, boxes: r.boxes.into_iter().map(|(a, b, c, d, e, f)| [a, b, c, d, e, f]).collect() }).collect(),
     }
 }
 
@@ -868,6 +906,16 @@ impl weld::api::registrar::HostBlockBuilder for State {
     fn on_block_tick(&mut self, r: Resource<BlockSpec>, hook: u32) {
         if let Some(s) = self.block_spec(&r) {
             s.hooks.block_tick = Some(hook);
+        }
+    }
+    fn placed_as(&mut self, r: Resource<BlockSpec>, hook: u32) {
+        if let Some(s) = self.block_spec(&r) {
+            s.hooks.placed_as = Some(hook);
+        }
+    }
+    fn own_states(&mut self, r: Resource<BlockSpec>, own: weld::api::registrar::OwnStates) {
+        if let Some(s) = self.block_spec(&r) {
+            s.own = own_states(own);
         }
     }
     fn requires_tool(&mut self, r: Resource<BlockSpec>, value: bool) {
@@ -1662,6 +1710,9 @@ impl weld::api::registrar::Host for State {
     fn migrate_property(&mut self, block: u32, property: String, default: String) {
         self.ops.push(Op::MigrateProperty(block, property, default));
     }
+    fn migrate_state(&mut self, block: u32, state: String, old: String, new: String) {
+        self.ops.push(Op::MigrateState(block, state, old, new));
+    }
     fn migrate_rename(&mut self, old_name: String, block: u32) {
         self.ops.push(Op::MigrateRename(old_name, block));
     }
@@ -2168,6 +2219,7 @@ pub struct UseCall {
     pos: super::hooks::Pos,
     state: BlockView,
     face: super::hooks::Face,
+    upper: bool,
     messages: Vec<String>,
     /// Whether the player has Weld Client (mod screens open only for them), and the screen to open after.
     has_client: bool,
@@ -2996,6 +3048,9 @@ impl weld::api::hooks::HostUseContext for State {
         let state = self.lent(&r).map_or_else(BlockView::air, |c| c.state);
         self.lend(state)
     }
+    fn clicked_upper(&mut self, r: Resource<UseCall>) -> bool {
+        self.lent(&r).is_some_and(|c| c.upper)
+    }
     fn face(&mut self, r: Resource<UseCall>) -> weld::api::hooks::Face {
         hook_wire::face(self.lent(&r).map_or(super::hooks::Face::Up, |c| c.face))
     }
@@ -3035,6 +3090,36 @@ impl weld::api::hooks::HostUseContext for State {
     }
     fn drop(&mut self, r: Resource<UseCall>) -> wasmtime::Result<()> {
         // Lent for the call; Weld deletes it after (`call_used`).
+        let _ = r;
+        Ok(())
+    }
+}
+
+impl weld::api::hooks::HostPlacingContext for State {
+    fn pos(&mut self, r: Resource<super::hooks::PlacingContext>) -> weld::api::hooks::Pos {
+        hook_wire::pos(self.lent(&r).map_or(super::hooks::Pos { x: 0, y: 0, z: 0 }, |c| c.pos))
+    }
+    fn state(&mut self, r: Resource<super::hooks::PlacingContext>) -> Resource<BlockView> {
+        let state = self.lent(&r).map_or_else(BlockView::air, |c| c.state);
+        self.lend(state)
+    }
+    fn face(&mut self, r: Resource<super::hooks::PlacingContext>) -> weld::api::hooks::Face {
+        hook_wire::face(self.lent(&r).map_or(super::hooks::Face::Up, |c| c.face))
+    }
+    fn spot(&mut self, r: Resource<super::hooks::PlacingContext>) -> (f64, f64, f64) {
+        self.lent(&r).map_or((0.0, 0.0, 0.0), |c| c.spot.into())
+    }
+    fn sneaking(&mut self, r: Resource<super::hooks::PlacingContext>) -> bool {
+        self.lent(&r).is_some_and(|c| c.sneaking)
+    }
+    fn player_id(&mut self, r: Resource<super::hooks::PlacingContext>) -> Option<String> {
+        self.lent(&r).and_then(|c| c.player.clone())
+    }
+    fn block_at(&mut self, r: Resource<super::hooks::PlacingContext>, pos: weld::api::hooks::Pos) -> Resource<BlockView> {
+        let state = self.lent(&r).map_or_else(BlockView::air, |c| BlockView::at(&c.world, hook_wire::from_pos(pos)));
+        self.lend(state)
+    }
+    fn drop(&mut self, r: Resource<super::hooks::PlacingContext>) -> wasmtime::Result<()> {
         let _ = r;
         Ok(())
     }
@@ -3152,6 +3237,7 @@ pub(crate) fn call_used(live: Option<&mut Live>, n: u32, ctx: &super::hooks::Use
         pos: ctx.pos,
         state: ctx.state,
         face: ctx.face,
+        upper: ctx.clicked_upper(),
         messages: Vec::new(),
         has_client: super::menus::has_client(ctx.player),
         open: None,
@@ -3243,6 +3329,13 @@ impl weld::api::hooks::HostMenuContext for State {
         let _ = r;
         Ok(())
     }
+}
+
+/// A WebAssembly mod's `placed_as` hook number `n`.
+pub(crate) fn call_placed_as(mut live: Option<&mut Live>, n: u32, ctx: super::hooks::PlacingContext) -> Result<Option<BlockView>, String> {
+    let ((state,), _): ((Option<Resource<BlockView>>,), super::hooks::PlacingContext) = call_hook(live.as_deref_mut(), "call-placed-as", ctx, |c| (n, c))?;
+    let (Some(state), Some(live)) = (state, live) else { return Ok(None) };
+    live.store.data_mut().table.delete(state).map(Some).map_err(|e| format!("taking its state: {e}"))
 }
 
 /// A WebAssembly mod's `on_drops` hook number `n`.
@@ -4443,6 +4536,7 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 if spec.vanilla {
                     b = b.vanilla_behavior();
                 }
+                b.own = spec.own;
                 b = b.wasm_hooks(spec.hooks);
                 for call in spec.keeps {
                     b = match call {
@@ -4504,6 +4598,10 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             Op::MigrateProperty(h, property, default) => {
                 let b = block(reg, &blocks, h);
                 reg.migrate_property(b, &property, &default);
+            }
+            Op::MigrateState(h, state, old, new) => {
+                let b = block(reg, &blocks, h);
+                reg.migrate_state(b, &state, &old, &new);
             }
             Op::MigrateRename(old, h) => {
                 let b = block(reg, &blocks, h);
@@ -4935,6 +5033,7 @@ pub(crate) mod tests {
             vanilla: false,
             hooks: crate::mods::weld_api::hooks::WasmHooks::default(),
             sounds: None,
+            own: Default::default(),
             keeps: Vec::new(),
         };
         replay(&mut reg, vec![Op::Block(spec), Op::BlockItem(0), Op::BlockTag("minecraft:mineable/pickaxe".into(), 0), Op::BlockItem(7)]);
@@ -4981,7 +5080,7 @@ pub(crate) mod tests {
         load_packages(&mut reg, vec![package], &[]);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         let keys: Vec<_> = reg.out.client.iter().map(|c| c.id.to_string()).collect();
-        assert_eq!(keys, ["hello_wasm:glow_bug_spawn_egg", "hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal", "hello_wasm:tin_isles_portal", "hello_wasm:band"]);
+        assert_eq!(keys, ["hello_wasm:glow_bug_spawn_egg", "hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust", "hello_wasm:glow_chain", "hello_wasm:glow_chain", "hello_wasm:mill", "hello_wasm:clock", "hello_wasm:broken", "hello_wasm:crate", "hello_wasm:crate", "hello_wasm:depot", "hello_wasm:pedestal", "hello_wasm:tin_isles_portal", "hello_wasm:band", "hello_wasm:dial", "hello_wasm:wire", "hello_wasm:bench"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         // its sound and particle, and the block that uses the sound (0.1.19)
         let ring = crate::mods::weld_api::sounds::ModSound { id: steel_utils::Identifier::new_static("hello_wasm", "ring"), subtitle: Some("Glow rings".to_owned()), range: Some(12.0) };
@@ -5297,7 +5396,7 @@ pub(crate) mod tests {
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         // hello_wasm's glow block registers on_drops as its hook number 0; run it as the adapter would
         let glowstone = &steel_registry::vanilla_blocks::GLOWSTONE;
-        let hooks = BlockHooks { owner: ModRef::of("hello_wasm"), on: HookSet { drops: Some(Hook::Wasm(0)), ..HookSet::default() }, keeps: false, holds: false };
+        let hooks = BlockHooks { owner: ModRef::of("hello_wasm"), on: HookSet { drops: Some(Hook::Wasm(0)), ..HookSet::default() }, keeps: false, holds: false, two_high: false };
         let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(glowstone)), hooks);
         let fixture = crate::test_support::fresh_test_world("wasm_on_drops");
         let drops_with = |tool: &ItemStack| {
@@ -5340,7 +5439,7 @@ pub(crate) mod tests {
             random_tick: Some(Hook::Wasm(0)),
             ..HookSet::default()
         };
-        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on, keeps: false, holds: false });
+        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on, keeps: false, holds: false, two_high: false });
         let fixture = crate::test_support::fresh_test_world("wasm_reacting");
         let world = &fixture.world;
         crate::test_support::insert_ready_full_chunk(world, ChunkPos::new(0, 0));
@@ -5435,7 +5534,7 @@ pub(crate) mod tests {
 
         // Its other hooks reach what it keeps: hello_wasm's second of each kind are the mill's.
         let on = HookSet { neighbor_changed: Some(Hook::Wasm(1)), random_tick: Some(Hook::Wasm(1)), ..HookSet::default() };
-        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&vanilla_blocks::STONE)), BlockHooks { owner, on, keeps: true, holds: false });
+        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&vanilla_blocks::STONE)), BlockHooks { owner, on, keeps: true, holds: false, two_high: false });
         let state = world.get_block_state(packaged);
         store(packaged).items().lock().set_item(0, ItemStack::empty());
         adapter.handle_neighbor_changed(state, world, packaged, &vanilla_blocks::STONE, false);
@@ -5508,7 +5607,7 @@ pub(crate) mod tests {
         }
         // hello_wasm's second `on_used` and fourth `on_block_tick` are the depot's.
         let on = HookSet { used: Some(Hook::Wasm(1)), ..HookSet::default() };
-        let packaged = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&vanilla_blocks::STONE)), BlockHooks { owner, on, keeps: true, holds: false });
+        let packaged = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&vanilla_blocks::STONE)), BlockHooks { owner, on, keeps: true, holds: false, two_high: false });
         let player = |name: &'static str, id| crate::test_support::TestPlayerBuilder::new(Arc::clone(world), name, id).build();
         let (one, two) = (player("Woven", 1), player("Packaged", 2));
         world.players.insert(Arc::clone(&one));
@@ -5684,7 +5783,7 @@ pub(crate) mod tests {
         let mut reg = Registrar::new(&mut registry);
         load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
         let on = HookSet { random_tick: Some(Hook::Wasm(0)), ..HookSet::default() };
-        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on, keeps: false, holds: false });
+        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on, keeps: false, holds: false, two_high: false });
         let fixture = crate::test_support::fresh_test_world("wasm_batched");
         let world = &fixture.world;
         crate::test_support::insert_ready_full_chunk(world, ChunkPos::new(0, 0));
@@ -5735,7 +5834,7 @@ pub(crate) mod tests {
         load_packages(&mut reg, vec![read_package("hello_wasm.weld", &bytes).unwrap()], &[]);
         let block = |hook: Hook<_>| {
             let on = HookSet { random_tick: Some(hook), ..HookSet::default() };
-            Arc::new(ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on, keeps: false, holds: false }))
+            Arc::new(ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on, keeps: false, holds: false, two_high: false }))
         };
         // The package's hook reads the state and a property (two calls back into the server); the native one is
         // empty, so it shows what the lock, the timing and the re-read cost on their own.
@@ -6275,7 +6374,7 @@ pub(crate) mod tests {
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         assert_eq!(reg.out.packages[0].api_version, "0.1.2");
         let on = HookSet { random_tick: Some(Hook::Wasm(0)), ..HookSet::default() };
-        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on, keeps: false, holds: false });
+        let adapter = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&REDSTONE_LAMP)), BlockHooks { owner: ModRef::of("hello_wasm"), on, keeps: false, holds: false, two_high: false });
         let fixture = crate::test_support::fresh_test_world("wasm_batched_old");
         let world = &fixture.world;
         crate::test_support::insert_ready_full_chunk(world, ChunkPos::new(0, 0));

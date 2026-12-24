@@ -77,6 +77,9 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.15.jar` (branch `holiday` t
 | 70 | 9k-4 | `/give` yourself a ring with Curse of Binding, put it on, try to take it off | It stays, except in Creative |
 | 71 | 9l-1 | Make a ruby door from six rubies and put it down; open it, press a button beside it, break the top half | It opens and shuts by hand and by redstone, with amethyst sounds, and drops one door |
 | 72 | 9l-1 | Put a ruby bloom on grass, then try it on stone | It stands on grass, not on stone; breaking the grass drops it |
+| 73 | 9l-2 | Put down a ruby chair (planks and a ruby) and click it with white, red and blue wool; put a few beside each other from different sides | It faces you, a cushion of that colour lies on it; you can stand on the seat |
+| 74 | 9l-2 | Put down a ruby lamp post, also under water and under a low ceiling; break its top, then one by the block under it | Two blocks high, lit at the top, nothing where it doesn't fit; it goes as a whole and drops once |
+| 75 | 9l-2 | Put ruby rails in a line and round a corner, beside an oak fence; break one | They join each other and the fence as fences do, and let go again |
 
 ## Decided by Claude meanwhile (easy to change)
 

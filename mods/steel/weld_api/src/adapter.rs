@@ -71,6 +71,11 @@ impl ModBlockBehavior {
     }
 
     fn decided_drops(&self, state: BlockStateId, context: &BlockLootContext<'_>) -> Option<Vec<ItemStack>> {
+        if self.hooks.is_upper(state) {
+            // The lower half drops for both.
+            let _ = super::loot::take_player_mined();
+            return Some(Vec::new());
+        }
         if self.hooks.on.drops.is_some() {
             let tool = context.tool().cloned().unwrap_or_else(ItemStack::empty);
             let decided = self.hooks.drops(state, context.world(), context.pos(), tool, context.explosion_radius());
@@ -96,22 +101,24 @@ impl ModBlockBehavior {
         hit_result: &BlockHitResult,
         inv: &mut InventoryAccess,
     ) -> InteractionResult {
-        self.hooks.wake(world, pos);
+        let upper = self.hooks.is_upper(state);
+        let (main, main_pos) = self.hooks.main_half(state, pos);
+        self.hooks.wake(world, main_pos);
         if self.hooks.on.used.is_none() {
             return self.base.use_item_on(state, world, pos, player, hand, hit_result, inv);
         }
         let held = inv.with_item(|item| item.clone());
-        match self.hooks.used(state, world, pos, player, hand, hit_result.direction, held) {
+        match self.hooks.used(main, world, main_pos, player, hand, hit_result.direction, held, upper) {
             // `SuccessServer`, not `Success`: the client can't predict a hook, so it doesn't swing the arm by
             // itself; this makes the server send the swing, to the player too.
             Some((Used::Handled, after)) => {
-                after.apply(self.hooks.owner, player, pos, state.get_block());
+                after.apply(self.hooks.owner, player, main_pos, state.get_block());
                 InteractionResult::SuccessServer
             }
             // The base first, then the hook's changes (so the base doesn't overwrite them).
             Some((Used::Pass, after)) => {
                 let result = self.base.use_item_on(state, world, pos, player, hand, hit_result, inv);
-                after.apply(self.hooks.owner, player, pos, state.get_block());
+                after.apply(self.hooks.owner, player, main_pos, state.get_block());
                 result
             }
             None => self.base.use_item_on(state, world, pos, player, hand, hit_result, inv),
@@ -128,7 +135,8 @@ impl ModBlockBehavior {
         hit_result: &BlockHitResult,
         inv: &mut InventoryAccess,
     ) -> InteractionResult {
-        if self.hooks.keeps && let Some(result) = super::kept::open_screen(state, world, pos, player) {
+        let (main, main_pos) = self.hooks.main_half(state, pos);
+        if self.hooks.keeps && let Some(result) = super::kept::open_screen(main, world, main_pos, player) {
             return result;
         }
         self.base.use_without_item(state, world, pos, player, hit_result, inv)
@@ -136,6 +144,9 @@ impl ModBlockBehavior {
 
     /// `weld:block` for a block that keeps something, else the base's.
     pub fn new_block_entity(&self, level: Weak<World>, pos: BlockPos, state: BlockStateId) -> BlockEntityCreation {
+        if self.hooks.is_upper(state) {
+            return BlockEntityCreation::NoEntity;
+        }
         if self.hooks.keeps {
             return BlockEntityCreation::Created(super::kept::new_entity(level, pos, state));
         }
@@ -163,7 +174,7 @@ impl ModBlockBehavior {
     /// `set_signal`, or how full it is; the base's for a block that keeps nothing.
     pub fn get_analog_output_signal(&self, state: BlockStateId, world: &World, pos: BlockPos, direction: Direction) -> i32 {
         if self.hooks.keeps {
-            return super::kept::analog_signal(world, pos);
+            return super::kept::analog_signal(world, self.hooks.main_half(state, pos).1);
         }
         self.base.get_analog_output_signal(state, world, pos, direction)
     }
@@ -179,26 +190,32 @@ impl ModBlockBehavior {
     /// The base's, then `on_placed`.
     pub fn on_place(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos, old_state: BlockStateId, moved_by_piston: bool) {
         self.base.on_place(state, world, pos, old_state, moved_by_piston);
-        self.hooks.placed(state, world, pos, old_state, moved_by_piston);
+        if !self.hooks.is_upper(state) {
+            self.hooks.placed(state, world, pos, old_state, moved_by_piston);
+        }
     }
 
     /// The base's, then `on_neighbor_changed`.
     pub fn handle_neighbor_changed(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos, source_block: BlockRef, moved_by_piston: bool) {
-        self.hooks.wake(world, pos);
+        let (main, main_pos) = self.hooks.main_half(state, pos);
+        self.hooks.wake(world, main_pos);
         self.base.handle_neighbor_changed(state, world, pos, source_block, moved_by_piston);
-        self.hooks.neighbor_changed(state, world, pos, source_block);
+        self.hooks.neighbor_changed(main, world, main_pos, source_block);
     }
 
     /// The base's, then `on_scheduled_tick`.
     pub fn tick(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos) {
         self.base.tick(state, world, pos);
-        self.hooks.tick(false, state, world, pos);
+        let (main, main_pos) = self.hooks.main_half(state, pos);
+        self.hooks.tick(false, main, world, main_pos);
     }
 
     /// The base's, then `on_random_tick`.
     pub fn random_tick(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos) {
         self.base.random_tick(state, world, pos);
-        self.hooks.tick(true, state, world, pos);
+        if !self.hooks.is_upper(state) {
+            self.hooks.tick(true, state, world, pos);
+        }
     }
 
     /// The base's, but without experience when a player used the wrong tool: the declared drops decide

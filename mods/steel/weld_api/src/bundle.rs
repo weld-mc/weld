@@ -108,6 +108,16 @@ pub fn build(registered: &Registered, patches: &Patches, assets: &[(&str, &[u8])
         let path = format!("assets/{}/items/{}.json", e.id.namespace, e.id.path);
         files.entry(path).or_insert_with(|| item_definition(model).into_bytes());
     }
+    // Blockstates of blocks with states of their own, where the mod ships only models.
+    for e in &registered.client {
+        let Some(own) = &e.own else { continue };
+        let path = format!("assets/{}/blockstates/{}.json", e.id.namespace, e.id.path);
+        if !files.contains_key(&path)
+            && let Some(made) = super::own_states::blockstate(&e.id, own, |model| files.contains_key(&format!("assets/{}/models/block/{model}.json", e.id.namespace)))
+        {
+            files.insert(path, made.to_string().into_bytes());
+        }
+    }
     // The mods' client parts (format 7), each under its mod's id.
     for c in &registered.code {
         files.insert(format!("weld/code/{}.wasm", c.owner), c.wasm.to_vec());
@@ -305,9 +315,11 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
         });
         // Format 17: whom a spawn egg makes.
         let egg = e.egg_of.as_ref().map_or_else(String::new, |mob| format!(", \"mob\": {}", json_text(&mob.to_string())));
+        // Format 20: its own states and shapes.
+        let own = e.own.as_ref().map_or_else(String::new, |own| format!(", \"own\": {own}"));
         let _ = writeln!(
             out,
-            "    {{ \"kind\": \"{kind}\", \"id\": {}, \"copy_of\": {}, \"looks_like\": {}, \"name\": {}{block}{light}{components}{egg} }}{comma}",
+            "    {{ \"kind\": \"{kind}\", \"id\": {}, \"copy_of\": {}, \"looks_like\": {}, \"name\": {}{block}{light}{components}{egg}{own} }}{comma}",
             json_text(&e.id.to_string()),
             json_text(&e.copy_of.to_string()),
             json_text(&e.looks_like.to_string()),
@@ -615,6 +627,7 @@ mod tests {
             light: None,
             components: Vec::new(),
             egg_of: None,
+            own: None,
         };
         Registered {
             vanilla_blocks: 10,

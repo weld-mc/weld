@@ -47,7 +47,7 @@ made with new land (on worker threads, where no mod's code runs); lightning; fir
 no mod had stairs, a door or a flower.
 
 **The client** (`BlockCopies`) makes a block of the copied block's own class: the constructor whose every parameter has exactly one field of that type in the copied block, the most parameters
-first. `BlockCopiesTest` makes every vanilla block again and compares class, fields, states, shapes, light and sound: **1,069 come out the same**. What can't be made is refused at the server's start (`block_kinds.rs`):
+first. `BlockCopiesTest` makes every vanilla block again and compares class, fields, states, shapes, light and sound: **1,022 come out the same**. What can't be made is refused at the server's start (`block_kinds.rs`):
 - those with a block entity (chests, signs, banners);
 - those tied to one other block: amethyst buds, stems, candle cakes; and pots and infested blocks, whose constructor puts them in a table in place of vanilla's.
 - A door's constructor sets its own sound: the mod's is put back afterwards. Grass, ferns and most leaves are coloured by a table by block: the copy gets the copied one's colours. Render layers come from the picture in 26.3.
@@ -99,6 +99,10 @@ Shapes are `fn(u16)` (`reg/blocks/mod.rs:29`), which can't hold a table: a `[[fi
 light let through, not suffocating, not conducting, support, and `fluid_state` for `waterlogged` (else it holds no water). A whole cube stays as its copy.
 **Client**: `states` and `shapes` on a block; `WeldBlock extends Block` with a `WordProperty extends Property<String>`, `SimpleWaterloggedBlock` where asked. Places ahead of the server for all but `placed_as`. A block that shows items is a `WeldBlock` too.
 **Saves**: today a property or word that's gone or new makes a chunk unloadable (`chunk.rs:705`, `load.rs:90`). For states a mod's block has by `.state*`, connecting and facing, what's unknown or missing loads as the usual value, one line in the log per block; `reg.migrate_state(block, "cushion", "red", "crimson")` for a renamed word. `content.rs`'s start check then names them as a note, not a problem.
+
+**Built in 9l-2** *(Claude's choices where the above left them open)*: hooks run for the lower half only, also for neighbours and entities on it; the upper half drops, ticks and keeps nothing. Only `.placed_as` waits for the server's answer in the client; the rest is placed ahead as a vanilla block.
+`own_states/client.json` holds every state of the test blocks in the server's order with its light; the client's `OwnBlockTest` makes the same blocks and must number them the same (bug L1). Connecting counts four states a side, so `.connects_to*` with two or three `.state`s soon reaches the
+limit: 1,024 is refused by name, with the number.
 
 ## 4. S: sitting, riding
 

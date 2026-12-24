@@ -1,0 +1,156 @@
+{
+  "multipart": [
+    {
+      "when": {
+        "facing": "north"
+      },
+      "apply": {
+        "model": "example_gems:block/ruby_chair"
+      }
+    },
+    {
+      "when": {
+        "facing": "east"
+      },
+      "apply": {
+        "model": "example_gems:block/ruby_chair",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "south"
+      },
+      "apply": {
+        "model": "example_gems:block/ruby_chair",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "west"
+      },
+      "apply": {
+        "model": "example_gems:block/ruby_chair",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "cushion": "white"
+      },
+      "apply": {
+        "model": "example_gems:block/ruby_chair_white"
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "cushion": "white"
+      },
+      "apply": {
+        "model": "example_gems:block/ruby_chair_white",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "cushion": "white"
+      },
+      "apply": {
+        "model": "example_gems:block/ruby_chair_white",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "cushion": "white"
+      },
+      "apply": {
+        "model": "example_gems:block/ruby_chair_white",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "cushion": "red"
+      },
+      "apply": {
+        "model": "example_gems:block/ruby_chair_red"
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "cushion": "red"
+      },
+      "apply": {
+        "model": "example_gems:block/ruby_chair_red",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "cushion": "red"
+      },
+      "apply": {
+        "model": "example_gems:block/ruby_chair_red",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "cushion": "red"
+      },
+      "apply": {
+        "model": "example_gems:block/ruby_chair_red",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "cushion": "blue"
+      },
+      "apply": {
+        "model": "example_gems:block/ruby_chair_blue"
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "cushion": "blue"
+      },
+      "apply": {
+        "model": "example_gems:block/ruby_chair_blue",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "cushion": "blue"
+      },
+      "apply": {
+        "model": "example_gems:block/ruby_chair_blue",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "cushion": "blue"
+      },
+      "apply": {
+        "model": "example_gems:block/ruby_chair_blue",
+        "y": 270
+      }
+    }
+  ]
+}

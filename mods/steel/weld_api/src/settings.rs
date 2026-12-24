@@ -6,7 +6,8 @@
 //! applies them on top of its own copy of `copy_of`: the two sides can't disagree (bug A1). Light is a few
 //! rules (a level for every state, or per a state property), which both sides turn into a level per state.
 
-use steel_registry::blocks::{BlockLightProperties, BlockRef, BlockRegistry};
+use steel_registry::blocks::properties::Property;
+use steel_registry::blocks::{BlockLightProperties, BlockRegistry};
 use steel_registry::data_components::vanilla_components::{
     ATTRIBUTE_MODIFIERS, CONSUMABLE, DAMAGE, DAMAGE_RESISTANT, FOOD, MAX_DAMAGE, MAX_STACK_SIZE,
 };
@@ -151,8 +152,8 @@ impl Light {
         self.when.iter().rev().find(|(p, v, _)| value_of(p) == Some(v.as_str())).map_or(self.base, |r| r.2)
     }
 
-    /// Checks the levels and that each rule names a property and value `block` has.
-    pub fn check(&self, block: BlockRef) -> Result<(), String> {
+    /// Checks the levels and that each rule names a property and value the block has.
+    pub fn check(&self, properties: &[&'static dyn Property]) -> Result<(), String> {
         if self.base > 15 {
             return Err(format!("light({}) must be 0 to 15", self.base));
         }
@@ -160,8 +161,8 @@ impl Light {
             if *level > 15 {
                 return Err(format!("light_when(\"{p}\", \"{v}\", {level}): the level must be 0 to 15"));
             }
-            let Some(property) = block.properties.iter().find(|q| q.get_name() == p) else {
-                let names: Vec<_> = block.properties.iter().map(|q| q.get_name()).collect();
+            let Some(property) = properties.iter().find(|q| q.get_name() == p) else {
+                let names: Vec<_> = properties.iter().map(|q| q.get_name()).collect();
                 return Err(format!("light_when: it has no property \"{p}\" (it has: {})", names.join(", ")));
             };
             let values: Vec<_> = (0..property.value_count()).map(|i| property.value_name_from_index(i)).collect();
@@ -192,7 +193,7 @@ impl Light {
 /// creative tabs (8b), 5 for mod screens (8c), 6 for HUD elements and keys (8d), 7 for client code (8f), 8 for
 /// blocks with `on_used`, which the client lets take the click, 9 for blocks pistons can't move (9f-1), 10 for slot groups
 /// and blocks whose item holds what's in them (9f-4), 11 for blocks that show items (9f-6), 12 for sounds and blocks' own (9g-1), 13 for particles (9g-2),
-/// 14 for attributes (9g-3), 15 for effects and potions (9g-4), 16 for discs, trims and patterns (9g-6), 17 for mobs (9i), 18 for extra slots (9k), 19 for blocks of any of vanilla's kinds (9l). `uses`: each format, and whether something needs it.
+/// 14 for attributes (9g-3), 15 for effects and potions (9g-4), 16 for discs, trims and patterns (9g-6), 17 for mobs (9i), 18 for extra slots (9k), 19 for blocks of any of vanilla's kinds (9l), 20 for blocks with states and shapes of their own (9l-2). `uses`: each format, and whether something needs it.
 #[must_use]
 pub fn bundle_format(uses: &[(u32, bool)]) -> u32 {
     const FLOOR: u32 = 2; // 26.3's: the format Weld Client 0.1.x's line started at

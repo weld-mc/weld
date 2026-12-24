@@ -1538,7 +1538,7 @@ pub(crate) fn analog_signal(world: &World, pos: BlockPos) -> i32 {
 pub fn make_missing_entities(chunk: &FullChunkRef<'_>) -> Option<()> {
     let registered = super::registered().filter(|r| !r.kept.is_empty())?;
     // Vanilla's states come first, so a section without modded blocks costs one comparison per palette entry.
-    let keeps = |s: BlockStateId| s.0 >= registered.vanilla_states && registered.kept.contains_key(&s.get_block().id());
+    let keeps = |s: BlockStateId| s.0 >= registered.vanilla_states && registered.kept.contains_key(&s.get_block().id()) && !super::own_states::is_upper(s);
     let corner = chunk.common().pos.0;
     let mut found = Vec::new();
     for (i, section) in chunk.sections().sections.iter().enumerate() {

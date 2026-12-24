@@ -38,6 +38,10 @@ use bindings::weld::api::{hooks as host_hooks, log as host_log, loot as wire, re
 #[path = "../../../mods/steel/weld_api/src/loot_model.rs"]
 pub mod loot;
 
+/// A block's own states and shape: the same file as the server's (`weld_api/src/block_states.rs`).
+#[path = "../../../mods/steel/weld_api/src/block_states.rs"]
+mod block_states;
+
 /// Game events: a player breaking and placing blocks, joining and leaving (`Registrar::on_block_break` and the
 /// others; the same as woven mods' `weld_api::events`).
 pub mod events {
@@ -4324,6 +4328,11 @@ pub mod hooks {
         pub fn state(&self) -> State {
             State(self.0.state())
         }
+        /// Whether the upper half of a two-high block was clicked; `pos` and `state` are the lower half's.
+        #[must_use]
+        pub fn clicked_upper(&self) -> bool {
+            self.0.clicked_upper()
+        }
         /// The side clicked.
         #[must_use]
         pub fn face(&self) -> Face {
@@ -4463,6 +4472,54 @@ pub mod hooks {
     /// What an `on_drops` hook gets.
     pub struct DropsContext<'a>(&'a host::DropsContext);
 
+    /// What a `placed_as` hook gets: a block of the mod's about to be placed.
+    pub struct PlacingContext<'a>(&'a host::PlacingContext);
+
+    impl PlacingContext<'_> {
+        /// Where it goes.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos())
+        }
+        /// The state it would be placed in.
+        #[must_use]
+        pub fn state(&self) -> State {
+            State(self.0.state())
+        }
+        /// The side of the other block that was clicked: `Up` when it goes on top of one.
+        #[must_use]
+        pub fn face(&self) -> Face {
+            match self.0.face() {
+                host::Face::Down => Face::Down,
+                host::Face::Up => Face::Up,
+                host::Face::North => Face::North,
+                host::Face::South => Face::South,
+                host::Face::West => Face::West,
+                host::Face::East => Face::East,
+            }
+        }
+        /// The spot clicked, from the corner of where the block goes: 0 to 1 to the east, up and to the south.
+        #[must_use]
+        pub fn spot(&self) -> [f64; 3] {
+            self.0.spot().into()
+        }
+        /// Whether the player sneaks.
+        #[must_use]
+        pub fn sneaking(&self) -> bool {
+            self.0.sneaking()
+        }
+        /// The player's id, or none when a machine places it.
+        #[must_use]
+        pub fn player_id(&self) -> Option<String> {
+            self.0.player_id()
+        }
+        /// The block at a position.
+        #[must_use]
+        pub fn block_at(&self, at: Pos) -> State {
+            State(self.0.block_at(host_pos(at)))
+        }
+    }
+
     impl DropsContext<'_> {
         /// The tool (an empty hand when the block wasn't broken by a player).
         #[must_use]
@@ -4492,6 +4549,7 @@ pub mod hooks {
     }
 
     type UsedHook = Box<dyn Fn(&UseContext<'_>) -> Used + Send + Sync>;
+    type PlacedAsHook = Box<dyn Fn(&PlacingContext<'_>) -> Option<State> + Send + Sync>;
     type DropsHook = Box<dyn Fn(&DropsContext<'_>) -> Drops + Send + Sync>;
     type PlacedHook = Box<dyn Fn(&PlacedContext<'_>) + Send + Sync>;
     type NeighborHook = Box<dyn Fn(&NeighborContext<'_>) + Send + Sync>;
@@ -4501,6 +4559,7 @@ pub mod hooks {
     thread_local! {
         /// The mod's hooks, by number (the server keeps only the number).
         static USED: RefCell<Vec<UsedHook>> = const { RefCell::new(Vec::new()) };
+        static PLACED_AS: RefCell<Vec<PlacedAsHook>> = const { RefCell::new(Vec::new()) };
         static DROPS: RefCell<Vec<DropsHook>> = const { RefCell::new(Vec::new()) };
         static PLACED: RefCell<Vec<PlacedHook>> = const { RefCell::new(Vec::new()) };
         static NEIGHBOR: RefCell<Vec<NeighborHook>> = const { RefCell::new(Vec::new()) };
@@ -4578,6 +4637,19 @@ pub mod hooks {
         })
     }
 
+    pub(super) fn add_placed_as(hook: PlacedAsHook) -> u32 {
+        PLACED_AS.with_borrow_mut(|v| {
+            v.push(hook);
+            u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
+        })
+    }
+    #[doc(hidden)]
+    pub fn __call_placed_as(n: u32, ctx: &host::PlacingContext) -> Option<host::BlockState> {
+        PLACED_AS
+            .with_borrow(|v| v.get(n as usize).map(|h| h(&PlacingContext(ctx))))
+            .unwrap_or_else(|| panic!("the server asked for placed_as hook {n}, which this mod never registered"))
+            .map(|s| s.0)
+    }
     pub(super) fn add_drops(hook: DropsHook) -> u32 {
         DROPS.with_borrow_mut(|v| {
             v.push(hook);
@@ -4873,7 +4945,7 @@ impl Registrar {
 
     /// Starts a new block, `<mod id>:<name>`. Needs `copy_of`; finish with `register()`.
     pub fn block(&mut self, name: &str) -> BlockBuilder {
-        BlockBuilder { inner: host::BlockBuilder::new(name) }
+        BlockBuilder { inner: host::BlockBuilder::new(name), own: block_states::OwnStates::default() }
     }
 
     /// Starts a new item, `<mod id>:<name>`. Needs `copy_of`; finish with `register()`.
@@ -5048,6 +5120,12 @@ impl Registrar {
         host::migrate_property(block.0, property, default);
     }
 
+    /// A word of a block's own state has another name now: `reg.migrate_state(chair, "cushion", "red", "crimson")`. Without it, a
+    /// word or a state that's gone loads as the usual one.
+    pub fn migrate_state(&mut self, block: ModBlock, state: &str, old: &str, new: &str) {
+        host::migrate_state(block.0, state, old, new);
+    }
+
     /// Old saves call this `<mod id>:<old_name>`: they load it as `now`, a block (with its item), an item, a mob
     /// (with its spawn egg), an attribute, an effect, a potion or a sound.
     pub fn migrate_rename(&mut self, old_name: &str, now: impl Renamed) {
@@ -5087,9 +5165,20 @@ impl CreativeTab {
 #[must_use = "finish the block with .register()"]
 pub struct BlockBuilder {
     inner: host::BlockBuilder,
+    own: block_states::OwnStates,
 }
 
 impl BlockBuilder {
+    block_states::own_states_methods!(block_states);
+
+    /// Decides itself how it's placed: the hook gets the state it would have (`ctx.state()`, with its facing, axis and water), the
+    /// side and the spot clicked, and answers the state to place, or `None` for not here. Joints and rows come after it. The players'
+    /// games wait for the server's answer.
+    pub fn placed_as(self, hook: impl Fn(&hooks::PlacingContext<'_>) -> Option<hooks::State> + Send + Sync + 'static) -> Self {
+        self.inner.placed_as(hooks::add_placed_as(Box::new(hook)));
+        self
+    }
+
     /// The vanilla block to start from: its settings, shapes, properties and drops. Required.
     pub fn copy_of(self, key: &str) -> Self {
         self.inner.copy_of(key);
@@ -5273,7 +5362,43 @@ impl BlockBuilder {
     }
     /// Adds the block. On a mistake the error is reported once registration ends.
     pub fn register(self) -> ModBlock {
+        if self.own.any() {
+            self.inner.own_states(&wire_own(self.own));
+        }
         ModBlock(self.inner.register())
+    }
+}
+
+fn wire_own(own: block_states::OwnStates) -> host::OwnStates {
+    use block_states::{Faces, Values};
+    host::OwnStates {
+        states: own
+            .states
+            .into_iter()
+            .map(|(name, values)| {
+                let values = match values {
+                    Values::Words(words) => host::StateValues::Words(words),
+                    Values::Number(from, to) => host::StateValues::Number((from, to)),
+                    Values::Flag => host::StateValues::Flag,
+                };
+                (name, values)
+            })
+            .collect(),
+        faces: match own.faces {
+            Faces::Nowhere => host::Faces::Nowhere,
+            Faces::Player => host::Faces::Player,
+            Faces::All => host::Faces::All,
+            Faces::Axis => host::Faces::Axis,
+        },
+        waterlogged: own.waterlogged,
+        two_high: own.two_high,
+        no_collision: own.no_collision,
+        see_through: own.see_through,
+        in_a_row: own.in_a_row,
+        connects: own.connects,
+        stands: own.stands,
+        walls: own.walls,
+        shapes: own.shapes.into_iter().map(|r| host::ShapeRule { when: r.when, also: r.also, boxes: r.boxes.into_iter().map(|[a, b, c, d, e, f]| (a, b, c, d, e, f)).collect() }).collect(),
     }
 }
 
@@ -5823,6 +5948,9 @@ macro_rules! export {
             }
             fn call_drops(hook: u32, ctx: &$crate::bindings::weld::api::hooks::DropsContext) -> $crate::bindings::Drops {
                 $crate::hooks::__call_drops(hook, ctx)
+            }
+            fn call_placed_as(hook: u32, ctx: &$crate::bindings::weld::api::hooks::PlacingContext) -> Option<$crate::bindings::weld::api::hooks::BlockState> {
+                $crate::hooks::__call_placed_as(hook, ctx)
             }
             fn call_placed(hook: u32, ctx: &$crate::bindings::weld::api::hooks::PlacedContext) {
                 $crate::hooks::__call_placed(hook, ctx)

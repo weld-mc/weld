@@ -442,7 +442,7 @@ pub mod weld_mod {
     /// Block hooks: what they get and answer, and the `World` they change.
     pub mod hooks {
         pub use super::super::weld_api::hooks::{
-            Drops, DropsContext, Face, Hand, Held, NeighborContext, PlacedContext, Pos, State, TickContext, UseContext, Used, World,
+            Drops, DropsContext, Face, Hand, Held, NeighborContext, PlacedContext, PlacingContext, Pos, State, TickContext, UseContext, Used, World,
         };
     }
 

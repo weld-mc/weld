@@ -147,6 +147,30 @@ pub fn set_light_overrides(overrides: &[(steel_utils::BlockStateId, crate::block
     let _ = LIGHT.set((first, table));
 }
 
+/// A mod's block's shape for each of its states, in their order.
+#[derive(Debug)]
+pub struct OwnShapes {
+    pub outline: &'static [crate::blocks::shapes::VoxelShape],
+    /// Also what other blocks stand on and what the camera and suffocating go by.
+    pub collision: &'static [crate::blocks::shapes::VoxelShape],
+    pub occlusion: &'static [crate::blocks::shapes::VoxelShape],
+}
+
+/// Hooks (`head` on `Block`'s shape getters): a mod's block's own.
+pub fn own_outline(block: &crate::blocks::Block, state: &mut u16) -> Option<crate::blocks::shapes::VoxelShape> {
+    block.weld_shapes?.outline.get(usize::from(*state)).copied()
+}
+pub fn own_collision(block: &crate::blocks::Block, state: &mut u16) -> Option<crate::blocks::shapes::VoxelShape> {
+    block.weld_shapes?.collision.get(usize::from(*state)).copied()
+}
+pub fn own_occlusion(block: &crate::blocks::Block, state: &mut u16) -> Option<crate::blocks::shapes::VoxelShape> {
+    block.weld_shapes?.occlusion.get(usize::from(*state)).copied()
+}
+/// Vanilla's rare second shape to click (a cauldron's inside): none.
+pub fn own_interaction(block: &crate::blocks::Block, _state: &mut u16) -> Option<crate::blocks::shapes::VoxelShape> {
+    block.weld_shapes.map(|_| crate::blocks::shapes::VoxelShape::EMPTY)
+}
+
 /// Hook (`head` on `BlockRegistry::get_light_properties`): a modded state's own light.
 pub fn light_override(
     _blocks: &crate::blocks::BlockRegistry,

@@ -31,12 +31,48 @@ pub struct Migrations {
     pub renames: Vec<(Identifier, Identifier)>,
     /// A block, a property it gained, and the value old saves get.
     pub defaults: Vec<(Identifier, String, String)>,
+    /// Mods' blocks with no states, or ones of the mod's own: a saved state that's gone or new loads as the usual one, so a mod can
+    /// change them freely.
+    pub forgiving: Vec<Forgiving>,
+    /// A block, one of its states, and a word of it that was called something else.
+    pub states: Vec<(Identifier, String, String, String)>,
     /// Old name → new name of anything else (an attribute, a sound, ..): the registry knows both.
     pub entries: Vec<(Of, Identifier, Identifier)>,
     /// The same for items: an item's own rename, a renamed block's item, a renamed mob's egg.
     pub items: Vec<(Identifier, Identifier)>,
     /// Old name → the dimension it is now.
     pub dimensions: Vec<(Identifier, Identifier)>,
+}
+
+/// A block whose saved states needn't match: each of its properties now, the values it can have, and the usual one.
+#[derive(Debug)]
+pub struct Forgiving {
+    pub block: Identifier,
+    pub properties: Vec<(&'static str, Vec<&'static str>, &'static str)>,
+}
+
+impl Forgiving {
+    pub(crate) fn of(block: steel_registry::blocks::BlockRef) -> Self {
+        let mut left = usize::from(block.default_state_offset);
+        let mut properties: Vec<_> = block
+            .properties
+            .iter()
+            .rev()
+            .map(|p| {
+                let usual = p.value_name_from_index(left % p.value_count());
+                left /= p.value_count();
+                (p.get_name(), (0..p.value_count()).map(|i| p.value_name_from_index(i)).collect(), usual)
+            })
+            .collect();
+        properties.reverse();
+        Self { block: block.key.clone(), properties }
+    }
+
+    /// The saved states as the block has them now.
+    fn known<'a>(&'a self, saved: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+        let value = |name: &str| saved.iter().find(|(p, _)| *p == name).map(|(_, v)| *v);
+        self.properties.iter().map(|(name, values, usual)| (*name, value(name).filter(|v| values.contains(v)).unwrap_or(usual))).collect()
+    }
 }
 
 /// What `migrate_rename` takes: a handle from registering a block, an item, a mob, an attribute, an effect, a potion or a sound.
@@ -178,7 +214,21 @@ impl Migrations {
                 properties.push((property, value));
             }
         }
-        (!std::ptr::eq(target, name) || properties.len() != saved.len()).then_some((target, properties))
+        let mut changed = !std::ptr::eq(target, name) || properties.len() != saved.len();
+        for (_, state, old, new) in self.states.iter().filter(|(b, ..)| b == target) {
+            for (p, v) in properties.iter_mut().filter(|(p, v)| p == state && v == old) {
+                (*p, *v) = (state, new);
+                changed = true;
+            }
+        }
+        if let Some(own) = self.forgiving.iter().find(|f| f.block == *target) {
+            let known = own.known(&properties);
+            changed |= known.len() != properties.len() || !known.iter().all(|p| properties.contains(p));
+            if changed {
+                properties = known;
+            }
+        }
+        changed.then_some((target, properties))
     }
 }
 
@@ -188,7 +238,7 @@ static AFFECTED: OnceLock<HashSet<Identifier>> = OnceLock::new();
 fn affected() -> &'static HashSet<Identifier> {
     AFFECTED.get_or_init(|| {
         let Some(m) = super::registered().map(|r| &r.migrations) else { return HashSet::new() };
-        m.renames.iter().map(|(old, _)| old).chain(m.defaults.iter().map(|(b, _, _)| b)).cloned().collect()
+        m.renames.iter().map(|(old, _)| old).chain(m.defaults.iter().map(|(b, _, _)| b)).chain(m.forgiving.iter().map(|f| &f.block)).cloned().collect()
     })
 }
 
@@ -205,6 +255,14 @@ pub fn resolve_block_state(chunk: &mut &PersistentChunk<'_>, index: &mut u16) ->
     }
     let migrations = &super::registered()?.migrations;
     let (name, properties) = migrations.apply(&state.name, &state.properties)?;
+    if state.properties.iter().any(|p| !properties.contains(p)) {
+        static SAID: std::sync::Mutex<Vec<Identifier>> = std::sync::Mutex::new(Vec::new());
+        let mut said = super::lock(&SAID);
+        if !said.contains(name) {
+            said.push(name.clone());
+            log::warn!("[Weld API] a saved \"{name}\" has states the mod changed since ({:?}): it loads as {properties:?}. Said once per block", state.properties);
+        }
+    }
     REGISTRY.blocks.state_id_from_properties(name, &properties).map(Ok)
 }
 
@@ -216,6 +274,18 @@ mod tests {
 
     fn id(s: &str) -> Identifier {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn a_state_thats_gone_or_new_loads_as_the_usual_one() {
+        let chair = super::Forgiving { block: id("gems:chair"), properties: vec![("cushion", vec!["none", "crimson"], "none"), ("folded", vec!["true", "false"], "false")] };
+        let m = Migrations { forgiving: vec![chair], states: vec![(id("gems:chair"), "cushion".into(), "red".into(), "crimson".into())], ..Migrations::default() };
+        let name = id("gems:chair");
+        let now = |saved: &[(&'static str, &'static str)]| m.apply(&name, saved).map(|(_, p)| p.iter().map(|(p, v)| format!("{p}={v}")).collect::<Vec<_>>().join(" "));
+        assert_eq!(now(&[("cushion", "none"), ("folded", "true")]), None, "as saved");
+        assert_eq!(now(&[("cushion", "red"), ("folded", "true")]).as_deref(), Some("cushion=crimson folded=true"));
+        assert_eq!(now(&[("cushion", "blue"), ("legs", "4")]).as_deref(), Some("cushion=none folded=false"));
+        assert_eq!(now(&[]).as_deref(), Some("cushion=none folded=false"));
     }
 
     #[test]

@@ -11,9 +11,18 @@ Design: `docs/design/step9l.md`.
   tall flower's item places both halves.
 - Such a block is in the tags that say its kind (`fences`, `mob_interactable_doors`, `stairs`), so vanilla treats it as one; not in those that say what
   it's made of (`oak_logs`, `c:ores`).
+- **States of a mod's own**: `.state("cushion", &["none", "red", "blue"])`, `.state_number("wear", 0..=3)`, `.state_bool("folded")`; `.faces_player()`,
+  `.faces_all()`, `.axis()` turn it when it's placed. `ctx.world().set_block(pos, ctx.state().with("cushion", "red")?)` changes one.
+- **Shapes**: `.shape(&[[2, 0, 2, 14, 8, 14]])` in sixteenths of a block, `.shape_when("folded", "true", ..)`, `.shape_also_when(..)`; they turn with the
+  block. `.no_collision()`, `.see_through()`, `.waterlogged()`. Light, standing on it and suffocating follow from the shape.
+- **Two blocks high**: `.two_high()` is placed, broken and dropped as one; hooks are about the lower half, `ctx.clicked_upper()` says which was clicked.
+- **Joining**: `.connects_to_itself()`, `.connects_to("#minecraft:fences")` as a fence, `.in_a_row()` as a sofa.
+- **Where it goes**: `.stands_on("#minecraft:dirt")`, `.stands_on_any()`, `.hangs_on_walls()`, or `.placed_as(|ctx| ..)` for a rule of the mod's own.
+- A block that ships only models gets its blockstate file made: turned the way it faces, `<name>_lower` and `<name>_upper`, `<name>_side` where joined.
+- **Saves**: a state or a word that's gone or new in an update loads as the usual one; `reg.migrate_state(chair, "cushion", "pink", "red")` for a new word.
 - What can't be copied is refused at the start: blocks with a block entity, pots, candle cakes, stems, amethyst buds and infested blocks.
-- **Weld Client** bundle format 19 is needed where a mod has such a block.
-- Example Gems: a **ruby door** and a **ruby bloom**.
+- **Weld Client** 0.1.15 (bundle format 20) is needed where a mod has such blocks.
+- Example Gems: a **ruby door**, a **ruby bloom**, a **ruby chair** (a click with wool lays a cushion on it), a **ruby lamp post** and a **ruby rail**.
 
 ## Next (branch `holiday`): Phase 2 step 9k, values on things and extra slots
 

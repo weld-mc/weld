@@ -60,6 +60,50 @@ call = "get"
 count = 1
 hook = "steel_registry::weld::filling"
 
+# A block's own shape per state (src/own_states.rs): SteelMC's are functions of the state's number, which can't hold a mod's boxes.
+[[field]]
+file = "steel-registry/src/blocks/mod.rs"
+target = "Block"
+name = "weld_shapes"
+type = "Option<&'static crate::weld::OwnShapes>"
+default = "None"
+
+[[inject]]
+file = "steel-registry/src/blocks/mod.rs"
+target = "Block::get_collision_shape"
+at = "head"
+hook = "steel_registry::weld::own_collision"
+
+[[inject]]
+file = "steel-registry/src/blocks/mod.rs"
+target = "Block::get_support_shape"
+at = "head"
+hook = "steel_registry::weld::own_collision"
+
+[[inject]]
+file = "steel-registry/src/blocks/mod.rs"
+target = "Block::get_outline_shape"
+at = "head"
+hook = "steel_registry::weld::own_outline"
+
+[[inject]]
+file = "steel-registry/src/blocks/mod.rs"
+target = "Block::get_occlusion_shape"
+at = "head"
+hook = "steel_registry::weld::own_occlusion"
+
+[[inject]]
+file = "steel-registry/src/blocks/mod.rs"
+target = "Block::get_interaction_shape"
+at = "head"
+hook = "steel_registry::weld::own_interaction"
+
+[[inject]]
+file = "steel-registry/src/blocks/mod.rs"
+target = "Block::get_visual_shape"
+at = "head"
+hook = "steel_registry::weld::own_collision"
+
 # A modded block's own light (`light`, `light_when`; client.md 8a): every light lookup goes through here.
 [[inject]]
 file = "steel-registry/src/blocks/mod.rs"

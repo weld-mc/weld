@@ -329,6 +329,10 @@ impl ContentList {
                     .parse::<Identifier>()
                     .map(|k| migrations.defaults_for(&k).map(|(p, _)| p.to_owned()).collect())
                     .unwrap_or_default();
+                // A state that's gone or new loads as the usual one (`migrate::Forgiving`).
+                if now_key.parse::<Identifier>().is_ok_and(|k| migrations.forgiving.iter().any(|f| f.block == k)) {
+                    continue;
+                }
                 for (property, values) in &block.properties {
                     let Some(now_values) = now_block.properties.get(property) else {
                         out.push(format!("block `{key}` lost its property `{property}`"));

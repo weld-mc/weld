@@ -303,6 +303,8 @@ interface hooks {
         pos: func() -> pos;
         state: func() -> block-state;
         face: func() -> face;
+        /// Whether the upper half of a two-high block was clicked (0.1.19); `pos` and `state` are the lower half's.
+        clicked-upper: func() -> bool;
         block-at: func(pos: pos) -> block-state;
         /// A chat line for the player, sent when the hook returns.
         tell-player: func(message: string);
@@ -780,6 +782,21 @@ interface hooks {
         typed: func() -> string;
     }
 
+    /// What `placed-as` gets (0.1.19): one of the mod's blocks is about to be placed.
+    resource placing-context {
+        pos: func() -> pos;
+        /// The state it would be placed in.
+        state: func() -> block-state;
+        /// The side of the other block that was clicked.
+        face: func() -> face;
+        /// The spot clicked, from the corner of where it goes: 0 to 1 to the east, up and to the south.
+        spot: func() -> tuple<f64, f64, f64>;
+        sneaking: func() -> bool;
+        /// None when a machine places it.
+        player-id: func() -> option<string>;
+        block-at: func(pos: pos) -> block-state;
+    }
+
     /// What `on-drops` gets: one of the mod's blocks is broken.
     resource drops-context {
         /// An empty hand when no player broke it.
@@ -1034,6 +1051,37 @@ interface registrar {
         pitch: option<f32>,
     }
 
+    /// Which way a block faces when placed (0.1.19).
+    enum faces { nowhere, player, all, axis }
+
+    /// What a state of the mod's own can be (0.1.19); the usual one first, the lowest, or false.
+    variant state-values { words(list<string>), number(tuple<u8, u8>), flag }
+
+    /// Boxes in sixteenths of a block (west, bottom, north, east, top, south), for the states where a property has a value or
+    /// for all; `also`: as well as the others, not instead (0.1.19).
+    record shape-rule {
+        when: option<tuple<string, string>>,
+        also: bool,
+        boxes: list<tuple<f64, f64, f64, f64, f64, f64>>,
+    }
+
+    /// A block's own states, its shape and where it goes (0.1.19).
+    record own-states {
+        states: list<tuple<string, state-values>>,
+        faces: faces,
+        waterlogged: bool,
+        two-high: bool,
+        no-collision: bool,
+        see-through: bool,
+        in-a-row: bool,
+        /// Blocks and `#tags` it joins to the sides; "" is the block itself.
+        connects: list<string>,
+        /// Blocks and `#tags` it stands on; "" is any whole top.
+        stands: list<string>,
+        walls: bool,
+        shapes: list<shape-rule>,
+    }
+
     /// A block being built; finish with `register`.
     resource block-builder {
         /// `<mod id>:<name>`.
@@ -1085,6 +1133,10 @@ interface registrar {
         number: func(name: string, max: s32);
         /// The block's own work, every tick while it's awake (0.1.18), run through `call-block-ticks`.
         on-block-tick: func(hook: u32);
+        /// Its own states and shape (0.1.19).
+        own-states: func(states: own-states);
+        /// Decides how it's placed (0.1.19), run through `call-placed-as`.
+        placed-as: func(hook: u32);
         /// The light it gives in every state (0.1.7), and in states where a property has a value.
         light: func(level: u8);
         light-when: func(property: string, value: string, level: u8);
@@ -1206,6 +1258,8 @@ interface registrar {
     block-tag: func(tag: string, block: u32);
     item-tag: func(tag: string, item: u32);
     migrate-property: func(block: u32, property: string, default: string);
+    /// A word of a block's own state that has another name now (0.1.19).
+    migrate-state: func(block: u32, state: string, old: string, new: string);
     migrate-rename: func(old-name: string, block: u32);
     /// The same for an item that isn't a block's (0.1.19).
     migrate-item: func(old-name: string, item: u32);
@@ -1309,7 +1363,7 @@ world weld-mod {
     import registrar;
     import log;
     import hooks;
-    use hooks.{use-context, drops-context, placed-context, neighbor-context, tick-context, block-context, used, drops};
+    use hooks.{block-state, placing-context, use-context, drops-context, placed-context, neighbor-context, tick-context, block-context, used, drops};
     use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event, menu-context, key-context, message-context};
     use hooks.{damage-event, hurt-event, server-event, use-event, use-verdict, chat-event, player-event};
     use hooks.{command-event, suggest-context, effect-context, worn-context, mob-context, mob-use-context};
@@ -1321,6 +1375,8 @@ world weld-mod {
     /// them up by name, so a 0.1.0 package without them still loads.
     export call-used: func(hook: u32, ctx: borrow<use-context>) -> used;
     export call-drops: func(hook: u32, ctx: borrow<drops-context>) -> drops;
+    /// The state to place the block in (0.1.19); none for not here.
+    export call-placed-as: func(hook: u32, ctx: borrow<placing-context>) -> option<block-state>;
     /// The reacting hooks (0.1.2), also looked up by name. `call-tick` runs both tick hooks (their numbers are
     /// counted separately by the mod: `random` says which).
     export call-placed: func(hook: u32, ctx: borrow<placed-context>);

@@ -49,6 +49,8 @@ use steel_utils::Identifier;
 use text_components::TextComponent;
 
 mod block_kinds;
+mod block_states;
+mod own_states;
 pub mod bundle;
 pub mod client_check;
 pub mod commands;
@@ -219,6 +221,8 @@ pub struct ClientEntry {
     pub components: Vec<Identifier>,
     /// For a spawn egg: its mob.
     pub egg_of: Option<Identifier>,
+    /// For a block with states or a shape of its own (`own_states`): what Weld Client makes it from.
+    pub own: Option<serde_json::Value>,
 }
 
 /// A block's settings the client predicts with: how long breaking takes and how players slide on it.
@@ -432,6 +436,7 @@ impl Registered {
             (16, items(|e| e.components.iter().any(|c| ["provides_trim_material", "jukebox_playable", "provides_banner_patterns"].contains(&&*c.path)))),
             (17, !self.mobs.is_empty()),
             (18, !self.slots.defs.is_empty()),
+            (20, self.client.iter().any(|e| e.own.is_some())),
             (19, self.client.iter().any(|e| e.kind == Kind::Block && !block_kinds::plain(&e.copy_of))),
         ])
     }
@@ -463,6 +468,8 @@ struct BlockInfo {
     name: String,
     copy_of: BlockRef,
     looks_like: BlockRef,
+    /// Its own states and shape, if it has any.
+    own: Option<std::sync::Arc<own_states::Placing>>,
 }
 
 /// What a mod's `register` gets: the registry being built, and which mod is registering.
@@ -848,6 +855,7 @@ impl<'a> Registrar<'a> {
             light: None,
             sounds: None,
             keeps: kept::Keeps::default(),
+            own: block_states::OwnStates::default(),
         }
     }
 
@@ -905,6 +913,7 @@ impl<'a> Registrar<'a> {
             light: None,
             components: Vec::new(),
             egg_of: None,
+            own: None,
         });
         ModItem(Some(item))
     }
@@ -967,6 +976,18 @@ impl<'a> Registrar<'a> {
             return;
         }
         self.out.migrations.defaults.push((block.key.clone(), property.to_owned(), default.to_owned()));
+    }
+
+    /// A word of a block's own state has another name now: `reg.migrate_state(chair, "cushion", "red", "crimson")`. Without it, a
+    /// word or a state that's gone loads as the usual one.
+    pub fn migrate_state(&mut self, block: ModBlock, state: &str, old: &str, new: &str) {
+        let Some(i) = block.0 else { return };
+        let block = self.infos[i].block;
+        if !block.properties.iter().any(|p| p.get_name() == state && p.get_possible_value_names().contains(&new)) {
+            self.error(format_args!("migrate_state: block \"{}\" has no state `{state}` that can be `{new}`", block.key));
+            return;
+        }
+        self.out.migrations.states.push((block.key.clone(), state.to_owned(), old.to_owned(), new.to_owned()));
     }
 
     /// Old saves call this `<mod id>:<old_name>`: they load it as `now`, a block (with its item), an item, a mob
@@ -1294,9 +1315,20 @@ pub struct BlockBuilder<'r, 'a> {
     light: Option<settings::Light>,
     sounds: Option<sounds::BlockSounds>,
     keeps: kept::Keeps,
+    pub(crate) own: block_states::OwnStates,
 }
 
 impl BlockBuilder<'_, '_> {
+    block_states::own_states_methods!(block_states);
+
+    /// Decides itself how it's placed: the hook gets the state it would have (`ctx.state()`, with its facing, axis and water), the
+    /// side and the spot clicked, and answers the state to place, or `None` for not here. Joints and rows come after it. The players'
+    /// games wait for the server's answer.
+    pub fn placed_as(mut self, hook: impl Fn(&hooks::PlacingContext) -> Option<hooks::State> + Send + Sync + 'static) -> Self {
+        self.hooks.placed_as = Some(hooks::Hook::Native(std::sync::Arc::new(hook)));
+        self
+    }
+
     /// Keeps this screen's slots and bars in the block (`kept`): the items stay in it when the screen closes, are saved,
     /// drop when it's broken, and everyone who looks sees the same. Using the block opens the screen, unless
     /// `on_used` answers `Handled`. One screen per block; several blocks may keep the same screen, each its own items.
@@ -1564,9 +1596,30 @@ impl BlockBuilder<'_, '_> {
                  acts on \"{copy_key}\" itself: {why}"
             );
         }
-        if let Some(Err(why)) = self.light.as_ref().map(|l| l.check(source)) {
+        let has_own = self.own.any() || self.hooks.placed_as.is_some();
+        if has_own && self.vanilla {
+            reg.error(format_args!("block \"{key}\" has states or a shape of its own and `vanilla_behavior()`: one or the other"));
+            return ModBlock(None);
+        }
+        let own = if has_own {
+            match own_states::build(reg.registry, source, self.own, self.light.as_ref()) {
+                Ok(own) => Some(own),
+                Err(problems) => {
+                    for p in problems {
+                        reg.error(format_args!("block \"{key}\": {p}"));
+                    }
+                    return ModBlock(None);
+                }
+            }
+        } else {
+            None
+        };
+        if own.is_none() && let Some(Err(why)) = self.light.as_ref().map(|l| l.check(source.properties)) {
             reg.error(format_args!("block \"{key}\": {why}"));
             return ModBlock(None);
+        }
+        if let Some(count) = own.as_ref().and_then(own_states::Made::many) {
+            log::warn!("[Weld API] block \"{key}\" has {count} states; all mods' blocks share about 30,000");
         }
         if !self.vanilla && !block_kinds::tags(reg.registry, source).is_empty() && !source.properties.is_empty() {
             log::warn!("[Weld API] block \"{key}\" copies \"{copy_key}\" without `vanilla_behavior()`: it has its shape, but does nothing it does");
@@ -1584,7 +1637,7 @@ impl BlockBuilder<'_, '_> {
                 return ModBlock(None);
             }
         };
-        let states = u32::from(source.state_count());
+        let states = own.as_ref().map_or_else(|| u32::from(source.state_count()), |o| u32::try_from(o.light.len()).unwrap_or(u32::MAX));
         let used = u32::from(reg.registry.blocks.next_state_id);
         if used + states > MAX_STATES {
             reg.error(format_args!(
@@ -1620,6 +1673,9 @@ impl BlockBuilder<'_, '_> {
         }
         let display = self.display.unwrap_or_else(|| title_case(&self.name));
         let mut copied = copy_block(source, key.clone(), config);
+        if let Some(own) = &own {
+            own.put(&mut copied);
+        }
         if self.hooks.random_tick.is_some() {
             // Chunks only pick states marked randomly ticking (wasm.md §4).
             copied.randomly_ticking = steel_registry::blocks::StateBooleanData::TRUE;
@@ -1627,7 +1683,9 @@ impl BlockBuilder<'_, '_> {
         let block: BlockRef = Box::leak(Box::new(copied));
         let first = steel_utils::BlockStateId(reg.registry.blocks.next_state_id);
         reg.registry.blocks.register(block);
-        if let Some(light) = &self.light {
+        if let Some(own) = &own {
+            reg.out.light.extend((first.0..).map(steel_utils::BlockStateId).zip(own.light.iter().copied()));
+        } else if let Some(light) = &self.light {
             let table = light.table(&reg.registry.blocks, first, source.state_count());
             reg.out.light.extend((first.0..).map(steel_utils::BlockStateId).zip(table));
         }
@@ -1641,6 +1699,10 @@ impl BlockBuilder<'_, '_> {
                     reg.tags.add("block", id.to_string(), data::tags::Source::call(reg.owner, &block.key));
                 }
             }
+        }
+        // What rain, suffocating and a flow's direction go by in 26.3; a copy of a solid block is solid too.
+        if block_kinds::solid(reg.registry, source) && own.as_ref().is_none_or(own_states::Made::solid) {
+            reg.tags.add("block", "minecraft:blocks_motion_no_leaves".to_owned(), data::tags::Source::call(reg.owner, &block.key));
         }
         if self.vanilla {
             for tag in block_kinds::tags(reg.registry, source) {
@@ -1670,13 +1732,18 @@ impl BlockBuilder<'_, '_> {
             light: self.light,
             components: Vec::new(),
             egg_of: None,
+            own: own.as_ref().map(|o| o.placing.json(block, self.hooks.placed_as.is_some())),
         });
-        let hooks = hooks::BlockHooks { owner: hooks::ModRef::of(reg.owner), on: self.hooks, keeps: keeps.is_some(), holds: keeps.as_ref().is_some_and(|(layout, _)| layout.holds) };
+        if block.properties.is_empty() || own.is_some() {
+            reg.out.migrations.forgiving.push(migrate::Forgiving::of(block));
+        }
+        let own = own.map(|o| o.placing);
+        let hooks = hooks::BlockHooks { two_high: own.as_ref().is_some_and(|o| o.spec.two_high), owner: hooks::ModRef::of(reg.owner), on: self.hooks, keeps: keeps.is_some(), holds: keeps.as_ref().is_some_and(|(layout, _)| layout.holds) };
         if let Some((layout, menu)) = keeps {
             let name = translated_name("block", &block.key, &display);
             reg.out.kept.insert(block.id(), kept::KeptBlock::new(block.key.clone(), layout, menu, name, hooks.owner, hooks.on.block_tick.clone()));
         }
-        reg.infos.push(BlockInfo { block, vanilla: self.vanilla, hooks, name: display, copy_of: source, looks_like });
+        reg.infos.push(BlockInfo { block, vanilla: self.vanilla, hooks, name: display, copy_of: source, looks_like, own });
         ModBlock(Some(reg.infos.len() - 1))
     }
 }
@@ -1851,6 +1918,7 @@ impl ItemBuilder<'_, '_> {
             light: None,
             components,
             egg_of: None,
+            own: None,
         });
         ModItem(Some(item))
     }
@@ -1924,6 +1992,7 @@ fn copy_block(s: &Block, key: Identifier, config: BlockConfig) -> Block {
         spawn_rule: s.spawn_rule,
         spawn_signal_source: s.spawn_signal_source,
         spawn_land_pathfinding: s.spawn_land_pathfinding,
+        weld_shapes: None,
         id: OnceLock::new(),
     }
 }
@@ -1957,7 +2026,10 @@ fn register_all(registry: &mut Registry) {
         }
     }
     #[cfg(test)]
-    writes::register_test_blocks(&mut reg);
+    {
+        writes::register_test_blocks(&mut reg);
+        own_states::register_test_blocks(&mut reg);
+    }
     #[cfg(test)]
     kept::tests::register_test_blocks(&mut reg);
     #[cfg(test)]
@@ -1977,6 +2049,7 @@ fn register_all(registry: &mut Registry) {
     collect_client_code(&mut reg, &woven);
     data_and_late_pass(&mut reg, &woven);
     loot::check_declared(&mut reg);
+    own_states::check_names(&mut reg);
     kept::register_type(&mut reg);
     worn::apply(&mut reg);
     mobs::check_start(&mut reg);
@@ -2067,6 +2140,7 @@ fn block_behaviors_with_adapter(reg: &mut Registrar<'_>) -> Vec<(&'static str, B
     let mut out: Vec<(&'static str, BlockRef, MakeBlockBehavior)> = Vec::new();
     for (i, info) in reg.infos.iter().enumerate() {
         let (block, source, vanilla, hooks) = (info.block, info.copy_of, info.vanilla, info.hooks.clone());
+        let placing = info.own.clone().map(|placing| (placing, info.hooks.clone()));
         let owner = reg.out.drops[i].owner;
         let base: MakeBlockBehavior = match own.iter().position(|(_, b, _)| std::ptr::eq(*b, block)) {
             Some(at) => own.swap_remove(at).2,
@@ -2074,7 +2148,10 @@ fn block_behaviors_with_adapter(reg: &mut Registrar<'_>) -> Vec<(&'static str, B
                 crate::behavior::block_behaviors::weld_vanilla_behavior(source, block)
                     .unwrap_or_else(|| Box::new(DefaultBlockBehavior::new(block)))
             }),
-            None => Box::new(|block| Box::new(DefaultBlockBehavior::new(block))),
+            None => match placing {
+                Some((placing, hooks)) => Box::new(move |block| Box::new(own_states::OwnBlock { block, placing, hooks })),
+                None => Box::new(|block| Box::new(DefaultBlockBehavior::new(block))),
+            },
         };
         out.push((owner, block, Box::new(move |block| Box::new(adapter::ModBlockBehavior::new(base(block), hooks)))));
     }

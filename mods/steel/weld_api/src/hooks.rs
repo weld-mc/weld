@@ -396,6 +396,7 @@ pub struct UseContext<'a> {
     pub(super) pos: Pos,
     pub(super) state: State,
     pub(super) face: Face,
+    pub(super) upper: bool,
     pub(super) kept: Option<super::kept::Kept>,
     /// The screen `open_menu` asked for: opening one locks containers, so it waits until the hook is done.
     pub(super) open: std::cell::RefCell<Option<(super::menus::ModMenu, String)>>,
@@ -489,6 +490,12 @@ impl UseContext<'_> {
         self.face
     }
 
+    /// Whether the upper half of a two-high block was clicked; `pos` and `state` are the lower half's.
+    #[must_use]
+    pub const fn clicked_upper(&self) -> bool {
+        self.upper
+    }
+
     /// The block at another position.
     #[must_use]
     pub fn block_at(&self, pos: Pos) -> State {
@@ -516,6 +523,55 @@ impl UseContext<'_> {
             *self.open.borrow_mut() = Some((menu, title.to_owned()));
         }
         can
+    }
+}
+
+/// What a `placed_as` hook gets: a block of the mod's about to be placed.
+pub struct PlacingContext {
+    pub(super) world: Arc<SteelWorld>,
+    pub(super) pos: Pos,
+    pub(super) state: State,
+    pub(super) face: Face,
+    pub(super) spot: [f64; 3],
+    pub(super) sneaking: bool,
+    pub(super) player: Option<String>,
+}
+
+impl PlacingContext {
+    /// Where it goes.
+    #[must_use]
+    pub const fn pos(&self) -> Pos {
+        self.pos
+    }
+    /// The state it would be placed in.
+    #[must_use]
+    pub const fn state(&self) -> State {
+        self.state
+    }
+    /// The side of the other block that was clicked: `Up` when it goes on top of one.
+    #[must_use]
+    pub const fn face(&self) -> Face {
+        self.face
+    }
+    /// The spot clicked, from the corner of where the block goes: 0 to 1 to the east, up and to the south.
+    #[must_use]
+    pub const fn spot(&self) -> [f64; 3] {
+        self.spot
+    }
+    /// Whether the player sneaks.
+    #[must_use]
+    pub const fn sneaking(&self) -> bool {
+        self.sneaking
+    }
+    /// The player's id, or none when a machine places it.
+    #[must_use]
+    pub fn player_id(&self) -> Option<String> {
+        self.player.clone()
+    }
+    /// The block at a position.
+    #[must_use]
+    pub fn block_at(&self, pos: Pos) -> State {
+        State::at(&self.world, pos)
     }
 }
 
@@ -699,6 +755,7 @@ impl TickContext<'_> {
 
 pub(crate) type UsedHook = Arc<dyn Fn(&UseContext<'_>) -> Used + Send + Sync>;
 pub(crate) type DropsHook = Arc<dyn Fn(&DropsContext<'_>) -> Drops + Send + Sync>;
+pub(crate) type PlacedAsHook = Arc<dyn Fn(&PlacingContext) -> Option<State> + Send + Sync>;
 pub(crate) type PlacedHook = Arc<dyn Fn(&PlacedContext<'_>) + Send + Sync>;
 pub(crate) type NeighborHook = Arc<dyn Fn(&NeighborContext<'_>) + Send + Sync>;
 pub(crate) type TickHook = Arc<dyn Fn(&TickContext<'_>) + Send + Sync>;
@@ -730,6 +787,7 @@ pub(crate) struct HookSet {
     pub scheduled_tick: Option<Hook<TickHook>>,
     pub random_tick: Option<Hook<TickHook>>,
     pub block_tick: Option<Hook<BlockTickHook>>,
+    pub placed_as: Option<Hook<PlacedAsHook>>,
 }
 
 /// A WebAssembly mod's hook numbers for one block (`package.rs` replays them).
@@ -742,6 +800,7 @@ pub(crate) struct WasmHooks {
     pub scheduled_tick: Option<u32>,
     pub random_tick: Option<u32>,
     pub block_tick: Option<u32>,
+    pub placed_as: Option<u32>,
 }
 
 impl HookSet {
@@ -759,6 +818,7 @@ impl HookSet {
         set(&mut self.scheduled_tick, w.scheduled_tick);
         set(&mut self.random_tick, w.random_tick);
         set(&mut self.block_tick, w.block_tick);
+        set(&mut self.placed_as, w.placed_as);
     }
 }
 
@@ -771,6 +831,8 @@ pub(crate) struct BlockHooks {
     pub keeps: bool,
     /// Whether its item holds them (`keeps_items_when_broken`).
     pub holds: bool,
+    /// Two blocks high: the hooks are about the lower half.
+    pub two_high: bool,
 }
 
 /// What an `on_used` that ran leaves to do: its world changes, then the screen it asked for.
@@ -815,6 +877,7 @@ impl BlockHooks {
         hand: steel_utils::types::InteractionHand,
         face: Direction,
         held: ItemStack,
+        upper: bool,
     ) -> Option<(Used, AfterUse)> {
         let hook = self.on.used.as_ref()?;
         let used = hand;
@@ -831,6 +894,7 @@ impl BlockHooks {
             pos: pos.into(),
             state: State { state },
             face: face.into(),
+            upper,
             kept: self.lend(world, pos, Some(player)).ok()?.map(|k| k.with_player(player, hand)),
             open: std::cell::RefCell::default(),
         };
@@ -842,6 +906,35 @@ impl BlockHooks {
         let UseContext { kept, open, .. } = ctx;
         kept.map(super::kept::Kept::finish);
         done.map(|(used, writes)| (used, AfterUse { writes, open: open.into_inner() }))
+    }
+
+    /// Runs `placed_as` on the state the block would have; `None` when there is none or it didn't run.
+    pub(crate) fn placed_as(&self, state: BlockStateId, context: &crate::behavior::BlockPlaceContext<'_>) -> Option<Option<State>> {
+        let hook = self.on.placed_as.as_ref()?;
+        let (pos, spot) = (context.place_pos(), context.click_location());
+        let ctx = PlacingContext {
+            world: Arc::clone(context.world),
+            pos: pos.into(),
+            state: State { state },
+            face: context.clicked_face().into(),
+            spot: [spot.x - f64::from(pos.x()), spot.y - f64::from(pos.y()), spot.z - f64::from(pos.z())],
+            sneaking: context.is_secondary_use_active(),
+            player: context.player().map(|p| p.gameprofile.id().to_string()),
+        };
+        match hook {
+            Hook::Native(hook) => self.owner.call("placed_as", || hook(&ctx)),
+            Hook::Wasm(n) => self.owner.enter("placed_as", Limits::from_settings(), |live| super::package::call_placed_as(live, *n, ctx)),
+        }
+    }
+
+    /// The half a hook is about: the lower one of a two-high block, where what it keeps is.
+    pub(crate) fn main_half(&self, state: BlockStateId, pos: BlockPos) -> (BlockStateId, BlockPos) {
+        if self.two_high && super::own_states::is_upper(state) { (super::own_states::lower(state), pos.below()) } else { (state, pos) }
+    }
+
+    /// Whether this is the half hooks aren't about.
+    pub(crate) fn is_upper(&self, state: BlockStateId) -> bool {
+        self.two_high && super::own_states::is_upper(state)
     }
 
     /// Runs `on_drops`; `None` when there is none or it didn't run (the declared drops are used then).
@@ -1661,7 +1754,7 @@ mod tests {
         let pos = BlockPos::new(0, 64, 0);
         let pickaxe = ItemStack::new(&vanilla_items::IRON_PICKAXE);
         let drops_with = |owner: &'static str, hook: DropsHook| {
-            let hooks = BlockHooks { owner: ModRef::of(owner), on: HookSet { drops: Some(Hook::Native(hook)), ..HookSet::default() }, keeps: false, holds: false };
+            let hooks = BlockHooks { owner: ModRef::of(owner), on: HookSet { drops: Some(Hook::Native(hook)), ..HookSet::default() }, keeps: false, holds: false, two_high: false };
             let adapter = crate::mods::weld_api::adapter::ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(ore)), hooks);
             let context = BlockLootContext::new(world, pos).with_tool(&pickaxe);
             let items = adapter.get_drops(state, &context).unwrap();
