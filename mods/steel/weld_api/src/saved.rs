@@ -40,6 +40,7 @@ use crate::world::World as SteelWorld;
 
 use super::hooks::World;
 use super::lock;
+use super::worn;
 use super::writes::{self, Change};
 
 /// A mod's entries in one place: full key (`<mod>:<key>`) to its bytes.
@@ -53,7 +54,8 @@ pub enum Scope {
     Server,
     Chunk,
     Block,
-    Mob,
+    Entity,
+    Item,
 }
 
 /// One place values live.
@@ -70,7 +72,7 @@ pub(crate) enum Slot {
     /// A block position of a world.
     Block(String, i32, i32, i32),
     /// One of the mods' mobs, which has them itself.
-    Mob(Uuid),
+    Entity(Uuid),
 }
 
 /// A world's or domain's entries, and whether they changed since they were last written.
@@ -80,9 +82,16 @@ struct Store {
     dirty: bool,
 }
 
+/// A player's entries in a domain, and whether they're in a file: with players kept in memory they stay here when the player leaves.
+#[derive(Default)]
+struct OfPlayer {
+    entries: Entries,
+    filed: bool,
+}
+
 /// Declared keys, with their scope (a name may be used once per scope: they're stored apart).
 static DECLARED: Mutex<BTreeMap<(String, Scope), ()>> = Mutex::new(BTreeMap::new());
-static PLAYERS: Mutex<Option<HashMap<(String, Uuid), Entries>>> = Mutex::new(None);
+static PLAYERS: Mutex<Option<HashMap<(String, Uuid), OfPlayer>>> = Mutex::new(None);
 static WORLDS: Mutex<Option<HashMap<String, Store>>> = Mutex::new(None);
 static SERVERS: Mutex<Option<HashMap<String, Store>>> = Mutex::new(None);
 /// Keys already warned about (an undecodable value, an undeclared key), so each warns once.
@@ -140,12 +149,12 @@ pub(crate) fn declared(owner: &str, key: &str, scope: Scope) -> Option<String> {
 
 pub(crate) fn stored(slot: &Slot, key: &str) -> Option<Vec<u8>> {
     match slot {
-        Slot::Player(domain, id) => lock(&PLAYERS).as_ref()?.get(&(domain.clone(), *id))?.get(key).cloned(),
+        Slot::Player(domain, id) => lock(&PLAYERS).as_ref()?.get(&(domain.clone(), *id))?.entries.get(key).cloned(),
         Slot::World(name) => lock(&WORLDS).as_ref()?.get(name)?.entries.get(key).cloned(),
         Slot::Server(domain) => lock(&SERVERS).as_ref()?.get(domain)?.entries.get(key).cloned(),
         Slot::Chunk(world, x, z) => region_read(world, *x, *z, |c| c.entries.get(key).cloned()),
         Slot::Block(world, x, y, z) => region_read(world, *x >> 4, *z >> 4, |c| c.blocks.get(&(*x, *y, *z))?.1.get(key).cloned()),
-        Slot::Mob(id) => super::mobs::with_values(id, |v| v.get(key).cloned())?,
+        Slot::Entity(id) => super::values::of_entity(find_world(|w| w.get_entity_by_uuid(id))?.as_ref(), key),
     }
 }
 
@@ -196,7 +205,7 @@ pub(crate) fn apply(world: Option<&Arc<SteelWorld>>, slot: Slot, key: &str, valu
     }
     match slot {
         Slot::Player(domain, id) => {
-            put(lock(&PLAYERS).get_or_insert_with(HashMap::new).entry((domain, id)).or_default(), key, value);
+            put(&mut lock(&PLAYERS).get_or_insert_with(HashMap::new).entry((domain, id)).or_default().entries, key, value);
         }
         Slot::World(name) => {
             let mut worlds = lock(&WORLDS);
@@ -210,8 +219,10 @@ pub(crate) fn apply(world: Option<&Arc<SteelWorld>>, slot: Slot, key: &str, valu
             put(&mut store.entries, key, value);
             store.dirty = true;
         }
-        Slot::Mob(id) => {
-            super::mobs::with_values(&id, |v| put(v, key, value));
+        Slot::Entity(id) => {
+            if let Some(entity) = find_world(|w| w.get_entity_by_uuid(&id)) {
+                super::values::put_entity(entity.as_ref(), key, value.as_deref());
+            }
         }
         Slot::Chunk(w, x, z) => region_change(&w, x, z, |c| put(&mut c.entries, key, value)),
         Slot::Block(w, x, y, z) => {
@@ -233,7 +244,7 @@ pub(crate) fn apply(world: Option<&Arc<SteelWorld>>, slot: Slot, key: &str, valu
     }
 }
 
-fn decode<T: DeserializeOwned>(key: &str, bytes: &[u8]) -> Option<T> {
+pub(crate) fn decode<T: DeserializeOwned>(key: &str, bytes: &[u8]) -> Option<T> {
     match serde_json::from_slice(bytes) {
         Ok(v) => Some(v),
         Err(e) => {
@@ -243,7 +254,7 @@ fn decode<T: DeserializeOwned>(key: &str, bytes: &[u8]) -> Option<T> {
     }
 }
 
-fn encode<T: Serialize>(key: &str, value: &T) -> Option<Vec<u8>> {
+pub(crate) fn encode<T: Serialize>(key: &str, value: &T) -> Option<Vec<u8>> {
     match serde_json::to_vec(value) {
         Ok(v) => Some(v),
         Err(e) => {
@@ -424,7 +435,7 @@ fn slot_world(slot: &Slot) -> String {
     match slot {
         Slot::Chunk(w, ..) | Slot::Block(w, ..) | Slot::World(w) => w.clone(),
         Slot::Player(d, _) | Slot::Server(d) => d.clone(),
-        Slot::Mob(id) => id.to_string(),
+        Slot::Entity(id) => id.to_string(),
     }
 }
 
@@ -618,13 +629,14 @@ macro_rules! handle {
         }
     };
 }
+pub(crate) use handle;
 
 handle!(PlayerData, "A value kept per player (`Registrar::player_data`), by the player's id.");
 handle!(WorldData, "A value kept per world (`Registrar::world_data`).");
 handle!(ServerData, "A value kept for the whole server (per domain: `Registrar::server_data`).");
 handle!(ChunkData, "A value kept per chunk (`Registrar::chunk_data`), by any position in it.");
 handle!(BlockData, "A value kept per block (`Registrar::block_data`): it goes when the block there changes.");
-handle!(MobData, "A value kept with one of the mods' mobs (`Registrar::mob_data`): it goes when the mob does.");
+handle!(EntityData, "A value kept with a creature or any other entity (`Registrar::entity_data`): it goes when the entity does; a player's stays, per domain.");
 
 fn chunk_slot(world: &SteelWorld, pos: super::hooks::Pos) -> Slot {
     Slot::Chunk(world.key.to_string(), pos.x >> 4, pos.z >> 4)
@@ -664,54 +676,62 @@ macro_rules! at_pos {
 at_pos!(ChunkData, chunk_slot, "chunk");
 at_pos!(BlockData, block_slot, "block");
 
-/// A mod's mob's slot and its world; a warning for anything else.
-fn mob_slot(entity: &dyn crate::entity::Entity, key: &str) -> Option<(Slot, Arc<SteelWorld>)> {
-    use steel_utils::Downcast as _;
-    if !entity.is::<super::mobs::ModMobEntity>() {
-        warn_once(&format!("{key}@not a mob"), || format!("mob data `{key}`: {} isn't a mod's mob, and only those keep values", entity.entity_type().key));
-        return None;
-    }
-    Some((Slot::Mob(entity.uuid()), entity.level()?))
+/// An entity's slot and its world: a player's is their own, beside their `player_data`.
+fn entity_slot(entity: &dyn crate::entity::Entity) -> Option<(Slot, Arc<SteelWorld>)> {
+    let world = entity.level()?;
+    let slot = if entity.as_player().is_some() { Slot::Player(world.domain().to_owned(), entity.uuid()) } else { Slot::Entity(entity.uuid()) };
+    Some((slot, world))
 }
 
-impl<T: Serialize + DeserializeOwned> MobData<T> {
-    /// The mob's value; `None` when unset.
+/// Its bytes: the entity at hand is asked itself, as one that just died isn't found by its id.
+fn entity_read(entity: &dyn crate::entity::Entity, key: &str) -> Option<Vec<u8>> {
+    match entity_slot(entity)?.0 {
+        slot @ Slot::Entity(_) => writes::pending_data(&slot, key).unwrap_or_else(|| super::values::of_entity(entity, key)),
+        slot => read(&slot, key),
+    }
+}
+
+impl<T: Serialize + DeserializeOwned> EntityData<T> {
+    /// The entity's value; `None` when unset.
     #[must_use]
-    pub fn get(&self, mob: &super::events_ii::EntityView<'_>) -> Option<T> {
-        decode(self.key, &read(&mob_slot(mob.entity(), self.key)?.0, self.key)?)
+    pub fn get(&self, entity: &super::events_ii::EntityView<'_>) -> Option<T> {
+        decode(self.key, &entity_read(entity.entity(), self.key)?)
     }
-    /// Sets the mob's value.
-    pub fn set(&self, mob: &super::events_ii::EntityView<'_>, value: T) {
-        if let Some((slot, world)) = mob_slot(mob.entity(), self.key)
-            && let Some(bytes) = encode(self.key, &value)
-        {
-            write(&world, slot, self.key, Some(bytes));
+    fn put(&self, entity: &super::events_ii::EntityView<'_>, value: Option<Vec<u8>>) {
+        if let Some((slot, world)) = entity_slot(entity.entity()) {
+            write(&world, slot, self.key, value);
         }
     }
-    /// Removes the mob's value.
-    pub fn remove(&self, mob: &super::events_ii::EntityView<'_>) {
-        if let Some((slot, world)) = mob_slot(mob.entity(), self.key) {
-            write(&world, slot, self.key, None);
+    /// Sets the entity's value.
+    pub fn set(&self, entity: &super::events_ii::EntityView<'_>, value: T) {
+        if let Some(bytes) = encode(self.key, &value) {
+            self.put(entity, Some(bytes));
         }
     }
-    /// Reads, changes and keeps the mob's value (`None` when unset; leave it `None` to remove it). `None` for what isn't a mod's mob.
-    pub fn update<R>(&self, mob: &super::events_ii::EntityView<'_>, f: impl FnOnce(&mut Option<T>) -> R) -> Option<R> {
-        let (slot, world) = mob_slot(mob.entity(), self.key)?;
-        Some(update(&world, slot, self.key, f))
+    /// Removes the entity's value.
+    pub fn remove(&self, entity: &super::events_ii::EntityView<'_>) {
+        self.put(entity, None);
+    }
+    /// Reads, changes and keeps the entity's value (`None` when unset; leave it `None` to remove it).
+    pub fn update<R>(&self, entity: &super::events_ii::EntityView<'_>, f: impl FnOnce(&mut Option<T>) -> R) -> R {
+        let (out, change) = changed(self.key, entity_read(entity.entity(), self.key), f);
+        if let Some(value) = change {
+            self.put(entity, value);
+        }
+        out
     }
 }
 
-/// A package's mob value.
-pub(crate) fn wasm_mob(owner: &str, id: &str, key: &str) -> Option<Vec<u8>> {
-    let full = declared(owner, key, Scope::Mob)?;
-    read(&mob_slot(super::entities::find(id)?.as_ref(), &full)?.0, &full)
+/// A package's value of an entity.
+pub(crate) fn wasm_entity(owner: &str, id: &str, key: &str) -> Option<Vec<u8>> {
+    entity_read(super::entities::find(id)?.as_ref(), &declared(owner, key, Scope::Entity)?)
 }
 
 /// Sets (`Some`) or removes (`None`) it.
-pub(crate) fn wasm_set_mob(owner: &str, id: &str, key: &str, value: Option<Vec<u8>>) {
-    if let Some(full) = declared(owner, key, Scope::Mob)
+pub(crate) fn wasm_set_entity(owner: &str, id: &str, key: &str, value: Option<Vec<u8>>) {
+    if let Some(full) = declared(owner, key, Scope::Entity)
         && let Some(entity) = super::entities::find(id)
-        && let Some((slot, world)) = mob_slot(entity.as_ref(), &full)
+        && let Some((slot, world)) = entity_slot(entity.as_ref())
     {
         write(&world, slot, intern(full), value);
     }
@@ -790,21 +810,25 @@ impl<T: Serialize + DeserializeOwned> ServerData<T> {
 }
 
 fn update<T: Serialize + DeserializeOwned, R>(world: &Arc<SteelWorld>, slot: Slot, key: &'static str, f: impl FnOnce(&mut Option<T>) -> R) -> R {
-    let old = read_in(world, &slot, key);
+    let (out, change) = changed(key, read_in(world, &slot, key), f);
+    if let Some(value) = change {
+        write(world, slot, key, value);
+    }
+    out
+}
+
+/// `f` on the decoded value, then the change to keep: `Some(Some)` to set, `Some(None)` to remove, `None` to leave it.
+pub(crate) fn changed<T: Serialize + DeserializeOwned, R>(key: &str, old: Option<Vec<u8>>, f: impl FnOnce(&mut Option<T>) -> R) -> (R, Option<Option<Vec<u8>>>) {
     let mut value = old.as_deref().and_then(|b| decode(key, b));
     let undecodable = old.is_some() && value.is_none();
     let out = f(&mut value);
-    match value {
-        Some(v) => {
-            if let Some(bytes) = encode(key, &v) {
-                write(world, slot, key, Some(bytes));
-            }
-        }
+    let change = match value {
+        Some(v) => encode(key, &v).map(Some),
         // An undecodable value left unset by `f` is kept (it's only replaced by a real `set`).
-        None if !undecodable && old.is_some() => write(world, slot, key, None),
-        None => {}
-    }
-    out
+        None if !undecodable && old.is_some() => Some(None),
+        None => None,
+    };
+    (out, change)
 }
 
 // ---- WebAssembly: by short key and bytes ----
@@ -855,7 +879,7 @@ pub(crate) fn wasm_set_place(owner: &str, world: &Arc<SteelWorld>, key: &str, sc
 }
 
 /// The declared key's `'static` copy (declared keys are leaked once, at `declare`).
-fn intern(full: String) -> &'static str {
+pub(crate) fn intern(full: String) -> &'static str {
     static INTERNED: Mutex<BTreeMap<String, &'static str>> = Mutex::new(BTreeMap::new());
     let mut map = lock(&INTERNED);
     if let Some(k) = map.get(&full) {
@@ -911,50 +935,78 @@ pub(crate) fn decode_file(bytes: &[u8]) -> io::Result<Entries> {
     Ok(list.into_iter().collect())
 }
 
-/// Reads a player's side file into the map, replacing what's there (a stale entry from a failed join).
-pub(crate) async fn load_player(players_dir: &Path, domain: &str, id: Uuid) {
+/// Reads a player's side file into the map, replacing what's there (a stale entry from a failed join). A file that can't be read is an error,
+/// which refuses the join, and stays where it is: taken for empty, the next save would delete all of it (bug K12). Only a missing one is empty.
+pub(crate) async fn load_player(players_dir: &Path, domain: &str, id: Uuid) -> io::Result<()> {
     let path = player_file(players_dir, id);
-    let entries = match tokio::fs::read(&path).await {
-        Ok(bytes) => match decode_file(&bytes) {
-            Ok(e) => e,
-            Err(e) => {
-                log::error!("Weld: couldn't read {} ({e}); this player's mod data starts empty and the file is kept as {}.bad", path.display(), path.display());
-                let _ = tokio::fs::rename(&path, path.with_extension("weld.bad")).await;
-                Entries::new()
-            }
-        },
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Entries::new(),
-        Err(e) => {
-            log::error!("Weld: couldn't read {} ({e}); this player's mod data starts empty", path.display());
-            Entries::new()
-        }
+    let read = match tokio::fs::read(&path).await {
+        Ok(bytes) => decode_file(&bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Entries::new()),
+        Err(e) => Err(e),
     };
-    lock(&PLAYERS).get_or_insert_with(HashMap::new).insert((domain.to_owned(), id), entries);
+    let read = read.and_then(|mut entries| {
+        let worn = entries.remove(worn::KEY);
+        worn::loaded(players_dir, domain, id, worn.as_deref())?;
+        Ok(entries)
+    });
+    match read {
+        Ok(entries) => {
+            lock(&PLAYERS).get_or_insert_with(HashMap::new).insert((domain.to_owned(), id), OfPlayer { entries, filed: true });
+            Ok(())
+        }
+        Err(e) => {
+            log::error!(
+                "Weld: couldn't read {} ({e}). It has what mods keep for this player and what they wear, so they can't join until it's readable, or moved \
+                 away (then all of that is gone)",
+                path.display()
+            );
+            Err(e)
+        }
+    }
 }
 
-/// Writes a player's side file from the map (atomically: a temporary file, then a rename). An empty entry
+/// Writes a player's side file from the map (atomically: a temporary file, then a rename), beside SteelMC's, which gets `next`. An empty entry
 /// removes the file; a player Weld never loaded is left alone.
-pub(crate) async fn save_player(players_dir: &Path, domain: &str, id: Uuid) -> io::Result<()> {
-    let Some(entries) = lock(&PLAYERS).as_ref().and_then(|p| p.get(&(domain.to_owned(), id)).cloned()) else {
+pub(crate) async fn save_player_with(players_dir: &Path, domain: &str, id: Uuid, next: &[u8]) -> io::Result<()> {
+    let Some(mut entries) = lock(&PLAYERS).as_ref().and_then(|p| p.get(&(domain.to_owned(), id)).map(|p| p.entries.clone())) else {
         return Ok(());
     };
     let path = player_file(players_dir, id);
     let _one = PLAYER_FILES.lock().await;
-    if entries.is_empty() {
-        return match tokio::fs::remove_file(&path).await {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
+    let worn = worn::saving(players_dir, domain, id, next)?;
+    if !worn.is_empty() {
+        entries.insert(worn::KEY.to_owned(), worn::encode(&worn)?);
     }
-    let bytes = encode_file(&entries)?;
-    tokio::task::spawn_blocking(move || write_atomic(&path, &bytes)).await.map_err(io::Error::other)?
+    if entries.is_empty() {
+        match tokio::fs::remove_file(&path).await {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    } else {
+        let bytes = encode_file(&entries)?;
+        tokio::task::spawn_blocking(move || write_atomic(&path, &bytes)).await.map_err(io::Error::other)??;
+    }
+    worn::saved(domain, id, worn);
+    if let Some(p) = lock(&PLAYERS).as_mut().and_then(|p| p.get_mut(&(domain.to_owned(), id))) {
+        p.filed = true;
+    }
+    Ok(())
 }
 
-/// Forgets a player who has left (every domain's entry: they're saved by then).
+#[cfg(test)]
+pub(crate) async fn save_player(players_dir: &Path, domain: &str, id: Uuid) -> io::Result<()> {
+    save_player_with(players_dir, domain, id, b"SteelMC's").await
+}
+
+/// Forgets a player who has left (every domain's entry that's in a file: they're saved by then).
 pub(crate) fn forget_player(id: Uuid) {
+    // One without an entry at all is kept in memory too: a file that's read, or found missing, makes one.
+    let mut filed = HashSet::new();
     if let Some(p) = lock(&PLAYERS).as_mut() {
-        p.retain(|(_, pid), _| *pid != id);
+        filed.extend(p.iter().filter(|((_, pid), of)| *pid == id && of.filed).map(|((domain, _), _)| domain.clone()));
+        p.retain(|(_, pid), of| *pid != id || !of.filed);
     }
+    worn::forget(id, |domain| filed.contains(domain));
 }
 
 /// Writes every changed world's and domain's entries.
@@ -995,20 +1047,16 @@ fn mark_dirty(map: &Mutex<Option<HashMap<String, Store>>>, name: &str) {
 // ---- Where SteelMC calls in (mod.toml) ----
 
 /// `async`, before the `player_data_file` call in `FilePlayerDataStorage::load_domain_player_data`: reads the
-/// player's side file too (`dir` is the domain's player folder).
-pub async fn player_loading<S, R>(_storage: &S, domain: &&str, uuid: &Uuid, dir: &&PathBuf, _id: &Uuid) -> Option<R> {
-    load_player(dir, domain, *uuid).await;
-    None
+/// player's side file too (`dir` is the domain's player folder). If it can't, the load fails as with SteelMC's own.
+pub async fn player_loading<S, D>(_storage: &S, domain: &&str, uuid: &Uuid, dir: &&PathBuf, _id: &Uuid) -> Option<io::Result<Option<D>>> {
+    load_player(dir, domain, *uuid).await.err().map(Err)
 }
 
 /// `async`, before the `write_atomic_player_data` call in `FilePlayerDataStorage::save_domain_player_data`:
-/// writes the player's side file first (if SteelMC's write then fails, the side file is one save ahead: design,
-/// "Crashes").
-pub async fn player_saving<S, D, B, R>(_storage: &S, domain: &&str, uuid: &Uuid, _data: &&D, dir: &&PathBuf, _id: &Uuid, _bytes: &B) -> Option<R> {
-    if let Err(e) = save_player(dir, domain, *uuid).await {
-        log::error!("Weld: couldn't save the mod data of player {uuid} in domain {domain}: {e}");
-    }
-    None
+/// writes the player's side file first. If that fails SteelMC's isn't written either: an item may have gone from one to the other.
+pub async fn player_saving<S, D>(_storage: &S, domain: &&str, uuid: &Uuid, _data: &&D, dir: &&PathBuf, _id: &Uuid, bytes: &&Vec<u8>) -> Option<io::Result<()>> {
+    let done = save_player_with(dir, domain, *uuid, bytes).await;
+    done.err().map(|e| Err(io::Error::new(e.kind(), format!("Weld couldn't save what mods keep for the player, so neither is written: {e}"))))
 }
 
 /// Head of `Server::release_player_admission`: a player who has left (their saves done) is forgotten.
@@ -1395,7 +1443,7 @@ pub(crate) mod tests {
         assert!(players.join(format!("data/{id}.weld")).is_file());
         forget_player(id);
         assert_eq!(rubies.get(&id.to_string()), None);
-        block_on(load_player(&players, &domain, id));
+        block_on(load_player(&players, &domain, id)).unwrap();
         assert_eq!(rubies.get(&id.to_string()), Some(5));
     }
 
@@ -1409,7 +1457,7 @@ pub(crate) mod tests {
         block_on(save_player(&b, "b", id)).unwrap();
         // A failed join left a stale entry: the next load reads the file instead.
         super::apply(None, Slot::Player("a".into(), id), "t:n", Some(b"9".to_vec()));
-        block_on(load_player(&a, "a", id));
+        block_on(load_player(&a, "a", id)).unwrap();
         assert_eq!(read(&Slot::Player("a".into(), id), "t:n").as_deref(), Some(&b"1"[..]));
         assert_eq!(read(&Slot::Player("b".into(), id), "t:n").as_deref(), Some(&b"2"[..]));
         forget_player(id);
@@ -1421,7 +1469,7 @@ pub(crate) mod tests {
         let id = Uuid::new_v4();
         let players = dir("none");
         block_on(save_player(&players, "d", id)).unwrap(); // never loaded: nothing
-        block_on(load_player(&players, "d", id)); // no file: an empty entry
+        block_on(load_player(&players, "d", id)).unwrap(); // no file: an empty entry
         block_on(save_player(&players, "d", id)).unwrap();
         assert!(!players.join(format!("data/{id}.weld")).exists());
         super::apply(None, Slot::Player("d".into(), id), "t:n", Some(b"1".to_vec()));
@@ -1441,7 +1489,7 @@ pub(crate) mod tests {
         let mut file = super::Entries::new();
         file.insert("gone_mod:thing".into(), b"[1,2,3]".to_vec());
         std::fs::write(players.join(format!("data/{id}.weld")), encode_file(&file).unwrap()).unwrap();
-        block_on(load_player(&players, "d", id));
+        block_on(load_player(&players, "d", id)).unwrap();
         super::apply(None, Slot::Player("d".into(), id), "here:n", Some(b"4".to_vec()));
         block_on(save_player(&players, "d", id)).unwrap();
         let back = decode_file(&std::fs::read(players.join(format!("data/{id}.weld"))).unwrap()).unwrap();

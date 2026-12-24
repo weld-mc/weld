@@ -56,7 +56,6 @@ use steel_registry::weld_names::Of;
 use super::mob_animation::Animation;
 use super::mob_code::{self, Code, Orders};
 use super::mob_model::Model;
-use super::saved::{Entries, decode_file, encode_file};
 use super::sounds::did_you_mean;
 use super::{ClientEntry, Kind, LookAlike, Registered, Registrar};
 
@@ -68,8 +67,6 @@ pub use words::{Goals, MobKind, MobSounds, MobSpec, ModMob, Order, Spawn, Target
 
 /// What a mob has when its mod doesn't say.
 const BASE: [(&str, f64); 3] = [("max_health", 20.0), ("movement_speed", 0.25), ("attack_damage", 2.0)];
-/// Where a mob's saved form has what mods keep with it.
-const VALUES: &str = "weld_values";
 /// How many chunks away players see one (vanilla's animals and golems).
 const TRACKING_RANGE: i32 = 10;
 /// The largest a mob can be, in blocks: SteelMC looks for entities only so far around a place.
@@ -671,8 +668,6 @@ pub struct ModMobEntity {
     animal_base: AnimalBase,
     entity_data: SyncMutex<SquidEntityData>,
     orders: SyncMutex<Orders>,
-    /// What mods keep with it (`Registrar::mob_data`).
-    values: SyncMutex<Entries>,
 }
 
 // SAFETY: The owner-scoped type key uniquely identifies ModMobEntity.
@@ -742,7 +737,7 @@ impl ModMobEntity {
             }
         }
         let (ageable_base, animal_base) = (AgeableMobBase::new(), AnimalBase::new());
-        Self { def, base, living_base, mob_base, ageable_base, animal_base, entity_data: SyncMutex::new(entity_data), orders: SyncMutex::default(), values: SyncMutex::default() }
+        Self { def, base, living_base, mob_base, ageable_base, animal_base, entity_data: SyncMutex::new(entity_data), orders: SyncMutex::default() }
     }
 
     /// What its mod said about it.
@@ -754,12 +749,6 @@ impl ModMobEntity {
     pub(crate) const fn orders(&self) -> &SyncMutex<Orders> {
         &self.orders
     }
-}
-
-/// `f` on what mods keep with a mob, by its id; `None` when it's gone.
-pub(crate) fn with_values<R>(id: &uuid::Uuid, f: impl FnOnce(&mut Entries) -> R) -> Option<R> {
-    let mob = super::saved::find_world(|w| w.get_entity_by_uuid(id))?;
-    Some(f(&mut mob.downcast_ref::<ModMobEntity>()?.values.lock()))
 }
 
 /// `who_hurt_me_or_mine`: SteelMC's goal finds the ones to call by their Rust type, which all mods' mobs share.
@@ -885,13 +874,6 @@ impl Entity for ModMobEntity {
             self.save_ageable_mob(nbt);
             self.save_animal(nbt);
         }
-        let values = self.values.lock();
-        if !values.is_empty() {
-            match encode_file(&values) {
-                Ok(bytes) => nbt.insert(VALUES, simdnbt::owned::NbtTag::ByteArray(bytes)),
-                Err(e) => log::error!("[Weld API] what mods keep with a {} isn't saved: {e}", self.def.id),
-            }
-        }
     }
 
     fn load_additional(&self, nbt: BorrowedNbtCompoundView<'_, '_>) {
@@ -899,12 +881,6 @@ impl Entity for ModMobEntity {
         if self.def.animal() {
             self.load_ageable_mob(nbt);
             self.load_animal(nbt);
-        }
-        if let Some(bytes) = nbt.byte_array(VALUES) {
-            match decode_file(bytes) {
-                Ok(values) => *self.values.lock() = values,
-                Err(e) => log::error!("[Weld API] what mods kept with a {} can't be read: {e}", self.def.id),
-            }
         }
     }
 }
@@ -1424,14 +1400,11 @@ pub(crate) mod tests {
         insert_ready_full_chunk(&fixture.world, at);
         let golem = mob(&fixture.world, "test_golem", 8.0);
         golem.as_living_entity().unwrap().set_health(12.0);
-        crate::mods::weld_api::saved::test_world(&fixture.world);
-        assert!(with_values(&golem.uuid(), |v| v.insert("some:value".to_owned(), b"7".to_vec())).is_some());
         let saved = ChunkStorage::entity_tree_to_persistent(&golem).expect("it's saved");
         assert_eq!(saved.entity_type.to_string(), "weld_api:test_golem");
         let again = ChunkStorage::persistent_to_entity_at_level(&saved, at, &Arc::downgrade(&fixture.world)).expect("it's loaded");
         assert!(again.downcast_ref::<ModMobEntity>().is_some_and(|m| m.def().name == "Test Golem"));
         assert_eq!((again.uuid(), again.as_living_entity().unwrap().get_health()), (golem.uuid(), 12.0));
-        assert_eq!(again.downcast_ref::<ModMobEntity>().unwrap().values.lock().get("some:value").map(Vec::as_slice), Some(&b"7"[..]));
     }
 
     /// An old save's name for it finds it, in chunks and on its egg (9i-5).

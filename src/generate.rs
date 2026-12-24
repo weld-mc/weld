@@ -359,6 +359,7 @@ const WELD_MOD: &str = r#"
 /// WebAssembly mod uses, backed by `weld_api` directly. Weld adds `use crate::mods::weld_mod;` to each
 /// mod file that uses it.
 pub mod weld_mod {
+    pub use super::weld_api::values::Item;
     pub use super::weld_api::{BlockBuilder, CreativeTab, ItemBuilder, ModBlock, ModItem, Registrar};
 
     /// Mod screens: their builder, handle and what their hooks get (`Registrar::menu`).
@@ -484,7 +485,7 @@ pub mod weld_mod {
         pub use super::dimensions::{Land, ModDimension, Portal};
         pub use super::features::Step;
         pub use super::events_ii::{EntityView, UseVerdict};
-        pub use super::hooks::{Drops, Pos, State, Used};
+        pub use super::hooks::{Drops, Hand, Held, Pos, State, Used};
         pub use super::loot::{Loot, Tier, Tool};
         pub use super::hud::{Anchor, ModHud};
         pub use super::particles::{ModParticle, Particle};
@@ -493,14 +494,15 @@ pub mod weld_mod {
         pub use super::menus::{Fill, MenuContext, ModMenu};
         pub use super::permissions::Permission;
         pub use super::settings::Setting;
-        pub use super::saved::{BlockData, ChunkData, MobData, PlayerData, ServerData, WorldData};
+        pub use super::saved::{BlockData, ChunkData, ItemData, EntityData, PlayerData, ServerData, WorldData};
         pub use super::state::ModState;
-        pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};
+        pub use super::{BlockBuilder, Item, ItemBuilder, ModBlock, ModItem, Registrar};
     }
 
     /// Saved data: values kept per player, world and server across restarts (`Registrar::player_data`).
     pub mod saved {
-        pub use super::super::weld_api::saved::{BlockData, ChunkData, MobData, PlayerData, ServerData, WorldData};
+        pub use super::super::weld_api::saved::{BlockData, ChunkData, EntityData, PlayerData, ServerData, WorldData};
+        pub use super::super::weld_api::values::ItemData;
     }
 
     /// A mod's own state (`weld_api::state`).

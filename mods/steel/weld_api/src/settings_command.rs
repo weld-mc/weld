@@ -27,18 +27,29 @@ const SHORT: usize = 80;
 type Builder = CommandNodeBuilder<CommandSource, SteelCommandRuntime>;
 type Context = SteelCommandContext<CommandSource>;
 
-/// `/weld config <mod> <setting> set <value>`, if any mod has settings, `/weld locate biome <name>` and `/weld go <dimension>`.
+/// `/weld config <mod> <setting> set <value>`, if any mod has settings, `/weld locate biome <name>`, `/weld go <dimension>` and `/weld worn`, the one
+/// that's for everyone.
 pub(crate) fn registration() -> Option<CommandRegistration<CommandSource>> {
     super::registered()?;
     // SteelMC's own tests have none, and count the commands there are.
     let live = Some(live()?).filter(|live| !lock(&live.mods).is_empty());
-    Some(CommandRegistration::new(Identifier::new("weld_api", NAME), move |_| {
-        let root = literal(NAME).then(super::biome_command::locate()).then(super::biome_command::go());
+    let registration = CommandRegistration::new(Identifier::new("weld_api", NAME), move |_| {
+        let mut root = literal(NAME).then(super::biome_command::locate()).then(super::biome_command::go());
+        if !super::worn::slots().defs.is_empty() {
+            root = root.then(super::worn_command::worn());
+        }
         match live {
             Some(live) => root.then(config(live)),
             None => root,
         }
-    }))
+    });
+    let ops = [vec!["locate"], vec!["go"], vec!["config"], vec!["worn", "of"]];
+    let there = |path: &[&str]| match path[0] {
+        "config" => live.is_some(),
+        "worn" => !super::worn::slots().defs.is_empty(),
+        _ => true,
+    };
+    Some(ops.into_iter().filter(|p| there(p)).fold(registration.default_access(), CommandRegistration::subcommand_permission))
 }
 
 fn config(live: &'static Live) -> Builder {

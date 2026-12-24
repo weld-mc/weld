@@ -29,7 +29,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use steel_registry::items::ItemRef;
+use steel_registry::item_stack::ItemStack;
 use steel_registry::items::item::BlockHitResult;
 use steel_utils::types::InteractionHand;
 use steel_utils::{BlockPos, BlockStateId, Direction};
@@ -52,8 +52,13 @@ use super::hooks::{Face, Hand, Held, Hook, Limits, ModRef, Pos, State, World};
 pub struct EntityView<'a> {
     pub(crate) seen: Seen<'a>,
     /// What it held (main hand, off hand) when the view was made.
-    pub(crate) hands: [ItemRef; 2],
+    pub(crate) hands: Hands,
 }
+
+/// The main hand's item and the off hand's; `None` when it can't be known.
+pub(crate) type Hands = [Option<Held>; 2];
+
+const HANDS: [InteractionHand; 2] = [InteractionHand::MainHand, InteractionHand::OffHand];
 
 /// The entity itself, lent by an event or found by id.
 #[derive(Clone)]
@@ -71,8 +76,8 @@ impl EntityView<'static> {
 }
 
 /// What an entity holds, read while a mod runs: a player's inventory may be locked by a thread that waits for that mod,
-/// so this one doesn't wait for it (nothing is held, then).
-fn hands_inside(entity: &dyn Entity) -> [ItemRef; 2] {
+/// so this one doesn't wait for it (unknown, then).
+fn hands_inside(entity: &dyn Entity) -> Hands {
     let Some(player) = entity.as_player() else { return EntityView::of(entity).hands };
     let inventory = (0..20).find_map(|n| {
         if n > 0 {
@@ -80,13 +85,14 @@ fn hands_inside(entity: &dyn Entity) -> [ItemRef; 2] {
         }
         player.inventory.try_lock()
     });
-    let nothing: ItemRef = &steel_registry::vanilla_items::AIR;
-    inventory.map_or([nothing; 2], |inv| {
-        [InteractionHand::MainHand, InteractionHand::OffHand].map(|hand| {
-            let stack = inv.get_item_in_hand(hand);
-            if stack.is_empty() { nothing } else { stack.item }
-        })
-    })
+    // Copied first: who it is in is asked for without the lock.
+    let stacks = inventory.map(|inv| HANDS.map(|hand| inv.get_item_in_hand(hand).clone()));
+    stacks.map_or([None, None], |stacks| held(entity, stacks))
+}
+
+fn held(entity: &dyn Entity, stacks: [ItemStack; 2]) -> Hands {
+    let [main, off] = stacks;
+    [(main, HANDS[0]), (off, HANDS[1])].map(|(stack, hand)| Some(Held::in_hand(stack, entity, hand)))
 }
 
 impl<'a> EntityView<'a> {
@@ -103,18 +109,15 @@ impl<'a> EntityView<'a> {
     /// Reads its hands, which locks a player's inventory: made before a mod is entered (`events::Asked`).
     pub(crate) fn of(entity: &'a dyn Entity) -> Self {
         use steel_registry::equipment::EquipmentSlot;
-        let held = |slot| {
-            let mut item: ItemRef = &steel_registry::vanilla_items::AIR;
+        let in_slot = |slot| {
+            let mut item = ItemStack::empty();
             if let Some(living) = entity.as_living_entity() {
-                living.with_equipment_slot(slot, &mut |stack| {
-                    if !stack.is_empty() {
-                        item = stack.item;
-                    }
-                });
+                living.with_equipment_slot(slot, &mut |stack| item.clone_from(stack));
             }
             item
         };
-        Self { seen: Seen::Lent(entity), hands: [held(EquipmentSlot::MainHand), held(EquipmentSlot::OffHand)] }
+        let hands = held(entity, [in_slot(EquipmentSlot::MainHand), in_slot(EquipmentSlot::OffHand)]);
+        Self { seen: Seen::Lent(entity), hands }
     }
 }
 
@@ -143,12 +146,18 @@ impl EntityView<'_> {
     /// without hands).
     #[must_use]
     pub fn main_hand(&self) -> String {
-        self.hands[0].key.to_string()
+        self.hands[0].as_ref().map_or_else(|| "minecraft:air".to_owned(), Held::item)
     }
     /// What it holds in its off hand.
     #[must_use]
     pub fn off_hand(&self) -> String {
-        self.hands[1].key.to_string()
+        self.hands[1].as_ref().map_or_else(|| "minecraft:air".to_owned(), Held::item)
+    }
+    /// The item in a hand, to read or change its values (`Registrar::item_data`) or look at its enchantments. `None` when it can't be
+    /// known: a player found by id whose inventory is in use just then.
+    #[must_use]
+    pub fn held(&self, hand: Hand) -> Option<Held> {
+        self.hands[usize::from(hand == Hand::Off)].clone()
     }
     /// Whether it's a player.
     #[must_use]
@@ -642,7 +651,8 @@ impl super::events::Events {
         block: Option<(BlockPos, Direction, BlockStateId)>,
         entity: Option<&dyn Entity>,
     ) -> UseVerdict {
-        let held = Held::new(player.inventory.lock().get_item_in_hand(hand).clone());
+        let stack = player.inventory.lock().get_item_in_hand(hand).clone();
+        let mut held = Held::in_hand(stack, player, hand);
         let entity = entity.map(EntityView::of);
         let mut held_back = Vec::new();
         let mut verdict = UseVerdict::Pass;
@@ -662,6 +672,8 @@ impl super::events::Events {
                 Hook::Wasm(n) => owner.enter_writing(name, Limits::from_settings(), |live| super::package::call_use(live, *n, &ev)),
             };
             let Some((answer, writes)) = done else { continue };
+            // The next mod sees the values this one set.
+            writes.show(&mut held);
             held_back.push((*owner, writes, ev.asked));
             if answer != UseVerdict::Pass {
                 verdict = answer;
@@ -868,6 +880,7 @@ pub fn player_respawned<S, W, T, D, P, K: std::fmt::Debug, R>(
 /// `on_player_tick`. A dead player isn't ticked by mods.
 pub(crate) fn player_tick(player: &Player) {
     super::player_breaks::run(player);
+    super::worn::tick(player);
     super::advancements::tick(player);
     let Some(events) = events().filter(|e| !e.player_tick.is_empty()) else { return };
     if player.is_dead_or_dying() {

@@ -455,6 +455,13 @@ pub mod events_ii {
     use super::host_hooks as host;
     use super::mobs::Order;
 
+    const fn host_hand(hand: Hand) -> host::Hand {
+        match hand {
+            Hand::Main => host::Hand::Main,
+            Hand::Off => host::Hand::Off,
+        }
+    }
+
     /// An effect an entity has: its level (from 1) and the ticks left (below 0: for good).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct EffectLeft {
@@ -496,6 +503,22 @@ pub mod events_ii {
         #[must_use]
         pub fn off_hand(&self) -> String {
             self.0.off_hand.clone()
+        }
+        /// The item in a hand, to read or change its values (`Registrar::item_data`) or look at its enchantments. `None` when it can't be
+        /// known: the entity is gone, or its inventory is in use just then.
+        #[must_use]
+        pub fn held(&self, hand: Hand) -> Option<super::hooks::Held> {
+            host::entity_held(&self.0.uuid, host_hand(hand)).map(super::hooks::Held)
+        }
+        /// Gives a player an item, with its values, when the hook returns: `ev.player().give(Item::new("gems:wand").with(&charge, 100))`.
+        /// What doesn't fit drops at their feet. Nothing for anyone else.
+        pub fn give(&self, item: crate::Item) {
+            self.ask(&host::EntityChange::Give(item.0));
+        }
+        /// Wears the item in a hand by `n` uses, when the hook returns, as using it does: Unbreaking spares some, it breaks at the end,
+        /// and not in Creative.
+        pub fn wear_out(&self, hand: Hand, n: i32) {
+            self.ask(&host::EntityChange::WearOut((host_hand(hand), n)));
         }
         /// Whether it's a player.
         #[must_use]
@@ -1417,6 +1440,20 @@ pub mod menus {
         /// Puts up to `n` of `item` in; returns how many didn't fit.
         pub fn insert(&self, slot: &str, item: &str, n: i32) -> i32 {
             self.0.insert(slot, item, n)
+        }
+        /// Puts an item with its values in a slot; returns how many didn't fit.
+        pub fn insert_item(&self, slot: &str, item: crate::Item) -> i32 {
+            self.0.insert_item(slot, &item.0)
+        }
+        /// Sets a value of the item in a slot, at once; read it with `charge.get(&ctx.item("wand"))`.
+        pub fn set_value<T: serde::Serialize + serde::de::DeserializeOwned>(&self, slot: &str, data: &crate::saved::ItemData<T>, value: T) {
+            if let Some(bytes) = data.bytes(&value) {
+                self.0.set_item_data(slot, data.key(), Some(&bytes));
+            }
+        }
+        /// Removes one.
+        pub fn remove_value<T: serde::Serialize + serde::de::DeserializeOwned>(&self, slot: &str, data: &crate::saved::ItemData<T>) {
+            self.0.set_item_data(slot, data.key(), None);
         }
         /// Moves `n`, all or nothing.
         pub fn move_items(&self, from: &str, to: &str, n: i32) -> bool {
@@ -2572,13 +2609,13 @@ pub mod prelude {
     pub use super::keys::{KeyContext, ModKey};
     pub use super::messages::MessageContext;
     pub use super::menus::{Fill, MenuContext, ModMenu};
-    pub use super::hooks::{Drops, Pos, State, Used};
+    pub use super::hooks::{Drops, Hand, Held, Pos, State, Used};
     pub use super::loot::{Loot, Tier, Tool};
     pub use super::permissions::Permission;
     pub use super::settings::Setting;
-    pub use super::saved::{BlockData, ChunkData, MobData, PlayerData, ServerData, WorldData};
+    pub use super::saved::{BlockData, ChunkData, ItemData, EntityData, PlayerData, ServerData, WorldData};
     pub use super::state::ModState;
-    pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, OtherBlock, Registrar};
+    pub use super::{BlockBuilder, Item, ItemBuilder, ModBlock, ModItem, OtherBlock, Registrar};
 }
 
 /// Attributes (step9g.md): `let luck = reg.attribute("gem_luck").range(0.0, 10.0).on_players().register();`, then
@@ -3778,6 +3815,10 @@ pub mod hooks {
             let list: Vec<(String, i32)> = items.into_iter().map(|(k, n)| (k.to_owned(), n)).collect();
             self.0.drop_items(host_pos(at), &list);
         }
+        /// Drops an item with its values: `world.drop_item(pos, Item::new("gems:wand").with(&charge, 100))`.
+        pub fn drop_item(&self, at: Pos, item: crate::Item) {
+            self.0.drop_item(host_pos(at), &item.0);
+        }
         /// Puts a new mob at a block, when the hook returns: `world.spawn(golem, pos)`, `world.spawn("minecraft:pig", pos)`. Any that
         /// `/summon` can make; a monster not in Peaceful.
         pub fn spawn(&self, kind: impl AsRef<str>, pos: Pos) {
@@ -3869,6 +3910,20 @@ pub mod hooks {
         /// Puts up to `n` of `item` in a slot; returns how many didn't fit.
         pub fn insert(&self, slot: &str, item: &str, n: i32) -> i32 {
             self.0.insert(slot, item, n)
+        }
+        /// Puts an item with its values in a slot; returns how many didn't fit.
+        pub fn insert_item(&self, slot: &str, item: crate::Item) -> i32 {
+            self.0.insert_item(slot, &item.0)
+        }
+        /// Sets a value of the item in a slot, at once; read it with `charge.get(&ctx.item("wand"))`.
+        pub fn set_value<T: serde::Serialize + serde::de::DeserializeOwned>(&self, slot: &str, data: &crate::saved::ItemData<T>, value: T) {
+            if let Some(bytes) = data.bytes(&value) {
+                self.0.set_item_data(slot, data.key(), Some(&bytes));
+            }
+        }
+        /// Removes one.
+        pub fn remove_value<T: serde::Serialize + serde::de::DeserializeOwned>(&self, slot: &str, data: &crate::saved::ItemData<T>) {
+            self.0.set_item_data(slot, data.key(), None);
         }
         /// Moves `n` items from one slot to another, all or nothing.
         pub fn move_items(&self, from: &str, to: &str, n: i32) -> bool {
@@ -4551,10 +4606,18 @@ impl Registrar {
         host::declare_place_data(host::PlaceScope::Block, key);
         saved::BlockData::new(Box::leak(key.to_owned().into_boxed_str()))
     }
-    /// A value kept with one of the mods' mobs, saved with it: `get(&ctx.me())`, `set`, `update`, `remove`. Gone when the mob is.
-    pub fn mob_data<T>(&mut self, key: &str) -> saved::MobData<T> {
-        host::declare_mob_data(key);
-        saved::MobData::new(Box::leak(key.to_owned().into_boxed_str()))
+    /// A value kept with a creature or any other entity that's saved, a mod's or vanilla's: `get(&ev.entity())`, `set`, `update`, `remove`. It goes
+    /// when the entity does. A player's stays, as `player_data` (per domain), so a key can't be both.
+    pub fn entity_data<T>(&mut self, key: &str) -> saved::EntityData<T> {
+        host::declare_entity_data(key);
+        saved::EntityData::new(Box::leak(key.to_owned().into_boxed_str()))
+    }
+
+    /// A value kept on an item, wherever it goes: `get(&ev.held())`, `set`, `update`, `remove`. At most 2 KB; players' games get it with the
+    /// item, so it's no place for secrets.
+    pub fn item_data<T>(&mut self, key: &str) -> saved::ItemData<T> {
+        host::declare_item_data(key);
+        saved::ItemData::new(Box::leak(key.to_owned().into_boxed_str()))
     }
 
     /// Goes through blocks (vanilla and every mod's) at the end of registration: `.with_tag(..).each(..)`.
@@ -5224,7 +5287,29 @@ impl ItemBuilder {
     }
 }
 
-/// Messages to the server log, under the mod's id.
+/// An item to give, drop or put somewhere: `Item::new("gems:wand").count(2).with(&charge, 100)`. The name may have components, as
+/// `/give` takes it.
+#[derive(Debug, Clone)]
+#[must_use = "give it, drop it or put it in a slot"]
+pub struct Item(pub(crate) host_hooks::NewItem);
+
+impl Item {
+    /// One of `name`, `"minecraft:stick"` or a mod's own (`Registrar::item`'s).
+    pub fn new(name: impl AsRef<str>) -> Self {
+        Self(host_hooks::NewItem { name: name.as_ref().to_owned(), count: 1, values: Vec::new() })
+    }
+    /// How many.
+    pub fn count(mut self, count: i32) -> Self {
+        self.0.count = count;
+        self
+    }
+    /// With a value.
+    pub fn with<T: serde::Serialize + serde::de::DeserializeOwned>(mut self, data: &saved::ItemData<T>, value: T) -> Self {
+        self.0.values.extend(data.bytes(&value).map(|bytes| (data.key().to_owned(), bytes)));
+        self
+    }
+}
+
 /// Saved data (api.md 9c): values kept across restarts per player, world and server, as JSON (`serde`). The
 /// same as woven: declared in `register` (`Registrar::player_data`), applied with the hook's world changes.
 pub mod saved {
@@ -5290,7 +5375,9 @@ pub mod saved {
     handle!(ServerData, "A value kept for the whole server (per domain: `Registrar::server_data`).");
     handle!(ChunkData, "A value kept per chunk (`Registrar::chunk_data`), by any position in it.");
     handle!(BlockData, "A value kept per block (`Registrar::block_data`): it goes when the block there changes.");
-    handle!(MobData, "A value kept with one of the mods' mobs (`Registrar::mob_data`): it goes when the mob does.");
+    handle!(EntityData, "A value kept with a creature or any other entity (`Registrar::entity_data`): it goes when the entity does; a player's stays, per domain.");
+
+    handle!(ItemData, "A value kept on an item (`Registrar::item_data`): it goes where the item goes.");
 
     /// The same four methods for a value at a position: `$get` and `$set` are the world's calls.
     macro_rules! at_pos {
@@ -5327,30 +5414,62 @@ pub mod saved {
     at_pos!(ChunkData, chunk_data, set_chunk_data, "chunk");
     at_pos!(BlockData, block_data, set_block_data, "block");
 
-    impl<T: Serialize + DeserializeOwned> MobData<T> {
-        /// The mob's value; `None` when unset.
+    impl<T: Serialize + DeserializeOwned> ItemData<T> {
+        /// The item's value; `None` when unset.
         #[must_use]
-        pub fn get(&self, mob: &super::events_ii::EntityView) -> Option<T> {
-            decode(self.key, &host::mob_data(&mob.uuid(), self.key)?)
+        pub fn get(&self, item: &super::hooks::Held) -> Option<T> {
+            decode(self.key, &item.0.data(self.key)?)
         }
-        /// Sets the mob's value.
-        pub fn set(&self, mob: &super::events_ii::EntityView, value: T) {
+        /// Sets the value of an item in a hand (all of the stack), when the hook returns. For a slot's: `set_value` of the block or screen.
+        pub fn set(&self, item: &super::hooks::Held, value: T) {
             if let Some(bytes) = encode(self.key, &value) {
-                host::set_mob_data(&mob.uuid(), self.key, Some(&bytes));
+                item.0.set_data(self.key, Some(&bytes));
             }
         }
-        /// Removes the mob's value.
-        pub fn remove(&self, mob: &super::events_ii::EntityView) {
-            host::set_mob_data(&mob.uuid(), self.key, None);
+        /// Removes it.
+        pub fn remove(&self, item: &super::hooks::Held) {
+            item.0.set_data(self.key, None);
         }
-        /// Reads, changes and keeps the mob's value (`None` when unset; leave it `None` to remove it).
-        pub fn update<R>(&self, mob: &super::events_ii::EntityView, f: impl FnOnce(&mut Option<T>) -> R) -> Option<R> {
-            let id = mob.uuid();
-            let (out, change) = update(self.key, host::mob_data(&id, self.key), f);
+        /// Reads, changes and keeps the item's value (`None` when unset; leave it `None` to remove it).
+        pub fn update<R>(&self, item: &super::hooks::Held, f: impl FnOnce(&mut Option<T>) -> R) -> R {
+            let (out, change) = update(self.key, item.0.data(self.key), f);
             if let Some(change) = change {
-                host::set_mob_data(&id, self.key, change.as_deref());
+                item.0.set_data(self.key, change.as_deref());
             }
-            Some(out)
+            out
+        }
+        pub(crate) fn bytes(&self, value: &T) -> Option<Vec<u8>> {
+            encode(self.key, value)
+        }
+        pub(crate) const fn key(&self) -> &'static str {
+            self.key
+        }
+    }
+
+    impl<T: Serialize + DeserializeOwned> EntityData<T> {
+        /// The entity's value; `None` when unset.
+        #[must_use]
+        pub fn get(&self, entity: &super::events_ii::EntityView) -> Option<T> {
+            decode(self.key, &host::entity_data(&entity.uuid(), self.key)?)
+        }
+        /// Sets the entity's value.
+        pub fn set(&self, entity: &super::events_ii::EntityView, value: T) {
+            if let Some(bytes) = encode(self.key, &value) {
+                host::set_entity_data(&entity.uuid(), self.key, Some(&bytes));
+            }
+        }
+        /// Removes the entity's value.
+        pub fn remove(&self, entity: &super::events_ii::EntityView) {
+            host::set_entity_data(&entity.uuid(), self.key, None);
+        }
+        /// Reads, changes and keeps the entity's value (`None` when unset; leave it `None` to remove it).
+        pub fn update<R>(&self, entity: &super::events_ii::EntityView, f: impl FnOnce(&mut Option<T>) -> R) -> R {
+            let id = entity.uuid();
+            let (out, change) = update(self.key, host::entity_data(&id, self.key), f);
+            if let Some(change) = change {
+                host::set_entity_data(&id, self.key, change.as_deref());
+            }
+            out
         }
     }
 

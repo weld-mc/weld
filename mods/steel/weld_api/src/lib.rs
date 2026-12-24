@@ -107,6 +107,9 @@ pub mod sounds;
 pub(crate) use settings_live::settings_reload;
 pub mod swap;
 pub mod world;
+pub mod values;
+pub mod worn;
+mod worn_command;
 pub mod writes;
 
 /// The load path's hooks (see `load`).
@@ -146,6 +149,7 @@ pub use keys::{tick_keys, weld_payload};
 pub use events::{block_break, block_broken, block_placed, player_joined_event, player_left_event, resend_kept_block_entities};
 pub use player_breaks::break_effect_viewer;
 pub use writes::{set_block_ended, set_block_if_unchanged_started, set_block_started};
+pub use worn::died;
 pub use saved::{admission_released, chunk_loading, chunk_unloaded, command_data_saving, player_loading, player_saving};
 pub use events_ii::{
     block_use, chat, entity_damage, entity_damaged, entity_died, entity_dies, entity_use, item_use, player_respawned,
@@ -286,6 +290,8 @@ pub struct Registered {
     pub look_alikes: Vec<LookAlike>,
     /// Every modded block and item, in registration order, as a client registers them.
     pub client: Vec<ClientEntry>,
+    /// The mods that keep values on items or creatures (`values`).
+    pub valued: std::collections::BTreeSet<&'static str>,
     /// Renamed blocks and added properties, so old saves still load.
     pub migrations: migrate::Migrations,
     /// The WebAssembly mods loaded from `mods/` (after the woven mods), in load order.
@@ -326,6 +332,8 @@ pub struct Registered {
     /// How many kinds of entity vanilla has, and the mods' mobs, in registration order (`Registrar::mob`).
     pub vanilla_entity_types: usize,
     pub mobs: Vec<std::sync::Arc<mobs::MobDef>>,
+    /// The extra slots (`worn`).
+    pub slots: worn::Slots,
     /// The mods' buildings and other structures (`structures`).
     pub structures: structures::Structures,
     /// The features mods replaced, and what biomes got and lost (`Registrar::ore`, `::generate`).
@@ -463,6 +471,9 @@ pub struct Registrar<'a> {
     files_read: bool,
     out: Registered,
     infos: Vec<BlockInfo>,
+    /// The extra slots, and what goes in them, until every mod has asked (`worn`).
+    asked_slots: Vec<worn::Asked>,
+    asked_worn: Vec<worn::AskedItem>,
     block_behaviors: Vec<(&'static str, BlockRef, MakeBlockBehavior)>,
     item_behaviors: Vec<(&'static str, ItemRef, MakeItemBehavior)>,
     /// The game events' handlers, in load order (`events`).
@@ -533,6 +544,8 @@ impl<'a> Registrar<'a> {
             files_read: false,
             out,
             infos: Vec::new(),
+            asked_slots: Vec::new(),
+            asked_worn: Vec::new(),
             block_behaviors: Vec::new(),
             item_behaviors: Vec::new(),
             events: events::Events::default(),
@@ -718,9 +731,16 @@ impl<'a> Registrar<'a> {
     pub fn block_data<T>(&mut self, key: &str) -> saved::BlockData<T> {
         saved::BlockData::new(self.declare_data(key, saved::Scope::Block))
     }
-    /// A value kept with one of the mods' mobs, saved with it: `get(&ctx.me())`, `set`, `update`, `remove`. Gone when the mob is.
-    pub fn mob_data<T>(&mut self, key: &str) -> saved::MobData<T> {
-        saved::MobData::new(self.declare_data(key, saved::Scope::Mob))
+    /// A value kept with a creature or any other entity that's saved, a mod's or vanilla's: `get(&ev.entity())`, `set`, `update`, `remove`. It goes
+    /// when the entity does. A player's stays, as `player_data` (per domain), so a key can't be both.
+    pub fn entity_data<T>(&mut self, key: &str) -> saved::EntityData<T> {
+        saved::EntityData::new(self.declare_data(key, saved::Scope::Entity))
+    }
+
+    /// A value kept on an item, wherever it goes: `get(&ev.held())`, `set`, `update`, `remove`. At most 2 KB; players' games get it with the
+    /// item, so it's no place for secrets.
+    pub fn item_data<T>(&mut self, key: &str) -> values::ItemData<T> {
+        values::ItemData::new(self.declare_data(key, saved::Scope::Item))
     }
 
     /// Declares a saved data key: its full name, or a registration error (and a handle that does nothing harmful:
@@ -729,6 +749,16 @@ impl<'a> Registrar<'a> {
         let full = format!("{}:{key}", self.owner);
         if !self.data_keys.insert((full.clone(), scope)) {
             self.error(format!("saved data key `{key}` is declared twice"));
+        }
+        // A player's value of either is in their file, by its name alone.
+        if let saved::Scope::Player | saved::Scope::Entity = scope {
+            let other = if scope == saved::Scope::Player { saved::Scope::Entity } else { saved::Scope::Player };
+            if self.data_keys.contains(&(full.clone(), other)) {
+                self.error(format!("saved data key `{key}` is declared as `player_data` and as `entity_data`: a player would have both"));
+            }
+        }
+        if let saved::Scope::Item | saved::Scope::Entity = scope {
+            self.out.valued.insert(self.owner);
         }
         match saved::declare(self.owner, key, scope) {
             Ok(k) => k,
@@ -823,6 +853,7 @@ impl<'a> Registrar<'a> {
             looks_like: None,
             model: None,
             settings: settings::ItemSettings::default(),
+            worn: Vec::new(),
         }
     }
 
@@ -1636,6 +1667,8 @@ pub struct ItemBuilder<'r, 'a> {
     looks_like: Option<String>,
     model: Option<String>,
     settings: settings::ItemSettings,
+    /// The extra slots it's worn in.
+    worn: Vec<(String, worn::WornParts)>,
 }
 
 impl ItemBuilder<'_, '_> {
@@ -1780,6 +1813,7 @@ impl ItemBuilder<'_, '_> {
         let item: ItemRef = Box::leak(Box::new(item));
         reg.registry.items.register(item);
         reg.out.items.push(item);
+        reg.wears(item, self.worn);
         reg.out.look_alikes.push(LookAlike { kind: Kind::Item, modded: key.clone(), vanilla: shown.key.clone() });
         reg.out.client.push(ClientEntry {
             kind: Kind::Item,
@@ -1910,12 +1944,15 @@ fn register_all(registry: &mut Registry) {
     effects_tests::register_test_effects(&mut reg);
     #[cfg(test)]
     mobs::tests::register_test_mobs(&mut reg);
+    #[cfg(test)]
+    worn::tests::register_test_slots(&mut reg);
     let woven: Vec<&str> = super::VERSIONS.iter().map(|(id, _)| *id).filter(|id| replaced.as_deref() != Some(*id)).collect();
     package::load_dir(&mut reg, std::path::Path::new(package::MODS_DIR), &woven, instead);
     collect_client_code(&mut reg, &woven);
     data_and_late_pass(&mut reg, &woven);
     loot::check_declared(&mut reg);
     kept::register_type(&mut reg);
+    worn::apply(&mut reg);
     mobs::check_start(&mut reg);
     reg.build_tabs();
     let mistakes = reg.settings.mistakes();

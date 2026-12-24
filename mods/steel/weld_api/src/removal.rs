@@ -48,7 +48,12 @@ pub struct Names {
     pub biomes: BTreeMap<String, String>,
     /// Blocks that stay but stopped keeping things: their block entities go.
     pub unkept: HashSet<String>,
+    /// Mods whose values on items and creatures go (step9k.md §9).
+    pub values: HashSet<String>,
 }
+
+/// Where custom data has the mods' values.
+pub(crate) const VALUES_IN: [&str; 2] = [super::values::ROOT, super::values::ENTITY];
 
 /// The end of the name a scan counts such a block's items under: "gems:crate (items in it)".
 pub(crate) const ITEMS_IN: &str = " (items in it)";
@@ -56,12 +61,18 @@ pub(crate) const ITEMS_IN: &str = " (items in it)";
 impl Names {
     #[must_use]
     pub fn of(removed: &Removed) -> Self {
-        Self { blocks: removed.blocks().map(str::to_owned).collect(), items: removed.items().map(str::to_owned).collect(), unkept: removed.unkept().map(str::to_owned).collect(), biomes: removed.biomes().map(|(b, base)| (b.to_owned(), base.to_owned())).collect(), entries: removed.entries().filter_map(|(kind, n)| Some((Of::by_word(kind)?, n.to_owned()))).collect() }
+        Self { values: removed.mods.iter().filter(|(_, m)| m.values).map(|(id, _)| id.clone()).collect(), blocks: removed.blocks().map(str::to_owned).collect(), items: removed.items().map(str::to_owned).collect(), unkept: removed.unkept().map(str::to_owned).collect(), biomes: removed.biomes().map(|(b, base)| (b.to_owned(), base.to_owned())).collect(), entries: removed.entries().filter_map(|(kind, n)| Some((Of::by_word(kind)?, n.to_owned()))).collect() }
     }
 
     /// Whether a name is a removed block or item.
     pub(crate) fn any_name(&self, name: &str) -> bool {
         self.blocks.contains(name) || self.items.contains(name)
+    }
+
+    /// What a value's key is counted as when its mod goes: "example_gems's values".
+    pub(crate) fn value(&self, key: &str) -> Option<String> {
+        let owner = key.split_once(':')?.0;
+        self.values.contains(owner).then(|| format!("{owner}'s values"))
     }
 
     /// Whether a kind of entity is being removed.
@@ -88,6 +99,8 @@ pub enum FileKind {
     Region,
     PlayerData,
     PlayerStats,
+    /// Weld's own beside a player's: what they wear in extra slots (step9k.md). The values mods keep there go another way.
+    WeldPlayer,
 }
 
 /// A file holding removed content: how often each name occurs in it (a palette entry, a stack, a block state, a
@@ -273,6 +286,11 @@ pub(crate) fn scan_entity(entity: &PersistentEntity, names: &Names, found: &mut 
         walk_compound(&nbt, names, found);
         bare_component(Some(&entity.entity_type), &nbt, names, found);
     }
+    if !names.values.is_empty()
+        && let Some(custom) = read_nbt(&entity.custom_data_nbt)
+    {
+        values_in(&custom, names, found);
+    }
     for passenger in &entity.passengers {
         scan_entity(passenger, names, found);
     }
@@ -335,12 +353,25 @@ pub(crate) fn block_state_name(tag: &NbtTag) -> Option<String> {
     }
 }
 
+/// Counts the removed mods' values in custom data (or any compound that has some).
+fn values_in(c: &NbtCompound, names: &Names, found: &mut BTreeMap<String, usize>) {
+    if names.values.is_empty() {
+        return;
+    }
+    for values in VALUES_IN.iter().filter_map(|root| c.compound(root)) {
+        for name in values.iter().filter_map(|(key, _)| names.value(&key.to_str())) {
+            *found.entry(name).or_default() += 1;
+        }
+    }
+}
+
 pub(crate) fn walk_compound(c: &NbtCompound, names: &Names, found: &mut BTreeMap<String, usize>) {
     if let Some(item) = removed_stack(c, names) {
         // A removed stack goes whole, with whatever it holds.
         *found.entry(item.clone()).or_default() += 1;
         return;
     }
+    values_in(c, names, found);
     for (key, value) in c.iter() {
         let key = key.to_str();
         if BLOCK_STATE_KEYS.contains(&key.as_ref())
@@ -415,8 +446,18 @@ fn scan_players(players: &Path, names: &Names, out: &mut Scan) -> io::Result<()>
             if file.extension().is_some_and(|e| e == "tmp" || e == super::convert::NEW) {
                 continue; // SteelMC deletes `.tmp` unused (file_storage.rs:466-476); `.weld-new` is a removal's
             }
+            if file.extension().is_some_and(|e| e == "weld") {
+                match scan_weld_player(&file, names) {
+                    Ok(found) if !found.is_empty() => {
+                        out.affected.push(Affected { path: file, kind: FileKind::WeldPlayer, found, chunks: 0 });
+                    }
+                    Ok(_) => {}
+                    Err(e) => out.skipped.push((file, e.to_string())),
+                }
+                continue;
+            }
             if file.file_name().is_some_and(|n| n.to_string_lossy().contains(".weld")) {
-                continue; // Weld's own saved mod data (`<uuid>.weld`, api.md 9c): not a SteelMC player file
+                continue; // one Weld was writing, or an old one it couldn't read
             }
             out.player_files += 1;
             match scan_player_file(&file, names) {
@@ -460,6 +501,16 @@ fn scan_player_file(file: &Path, names: &Names) -> io::Result<BTreeMap<String, u
     }
     for pearl in &player.ender_pearls {
         scan_entity(&pearl.entity, names, &mut found);
+    }
+    Ok(found)
+}
+
+fn scan_weld_player(file: &Path, names: &Names) -> io::Result<BTreeMap<String, usize>> {
+    let mut found = BTreeMap::new();
+    let entries = super::saved::decode_file(&fs::read(file)?)?;
+    let versions = entries.get(super::worn::KEY).map_or_else(|| Ok(Vec::new()), |b| super::worn::decode(b))?;
+    for nbt in versions.iter().flat_map(|(_, worn)| worn).filter_map(|(.., item)| read_nbt(item)) {
+        walk_compound(&nbt, names, &mut found);
     }
     Ok(found)
 }

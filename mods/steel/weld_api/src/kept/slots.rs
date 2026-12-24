@@ -91,11 +91,21 @@ impl KeptLayout {
 
     /// Returns how many didn't fit.
     pub(super) fn insert(&self, slots: &mut [ItemStack], at: Range<usize>, item: &str, n: i32) -> Result<i32, String> {
-        let mut stack = made(item, n.max(0))?;
+        Ok(self.insert_stack(slots, at, made(item, n.max(0))?))
+    }
+
+    /// Returns how many didn't fit.
+    pub(super) fn insert_stack(&self, slots: &mut [ItemStack], at: Range<usize>, mut stack: ItemStack) -> i32 {
         if self.takes(&stack) {
             fill(slots, at, &mut stack);
         }
-        Ok(stack.count())
+        stack.count()
+    }
+
+    /// Sets or removes a value of what `item` answers; whether that changed it.
+    pub(super) fn put_value(&self, slots: &mut [ItemStack], at: Range<usize>, key: &str, value: Option<&[u8]>) -> Result<bool, String> {
+        let Some(stack) = slots[at].iter_mut().find(|s| !s.is_empty()) else { return Ok(false) };
+        super::super::values::put(stack, key, value).map_err(|why| format!("item data `{key}` isn't set: {why}"))
     }
 
     /// All `n` or none of them.

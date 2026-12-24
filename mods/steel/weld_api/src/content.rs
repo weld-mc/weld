@@ -56,6 +56,9 @@ pub struct ModContent {
     /// Its biomes' vanilla ones: what land of them becomes when they're taken out.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub biomes: BTreeMap<String, String>,
+    /// It keeps values on items or creatures (`values`): they go with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub values: bool,
     /// Folders still holding this mod's removed content that couldn't be converted (a damaged region; removal.md
     /// §1). Its names stay listed until a removal converts them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -98,6 +101,8 @@ pub struct RemovedMod {
     pub biomes: BTreeMap<String, String>,
     /// Blocks that are still there but keep nothing any more: what was in them goes.
     pub unkept: BTreeSet<String>,
+    /// The whole mod is gone, and it kept values on items or creatures.
+    pub values: bool,
     /// The content list's pending folders for this mod (removal.md §1).
     pub pending: Vec<String>,
 }
@@ -141,12 +146,13 @@ impl Removed {
         for (id, m) in &self.mods {
             if m.missing {
                 let version = if m.version.is_empty() { String::new() } else { format!(" {}", m.version) };
+                let values = if m.values { ", values on items and creatures" } else { "" };
                 let others = match each(&m.entries).count() {
                     0 => String::new(),
                     n => format!(", {n} other(s)"),
                 };
                 out.push(format!(
-                    "mod `{id}`{version} was removed, but this world was played with it ({} block(s), {} item(s){others})",
+                    "mod `{id}`{version} was removed, but this world was played with it ({} block(s), {} item(s){others}{values})",
                     m.blocks.len(),
                     m.items.len()
                 ));
@@ -200,6 +206,9 @@ impl ContentList {
         for biome in &registered.biomes.made {
             mod_entry(&mut list, biome.owner, versions).biomes.insert(biome.key.to_string(), biome.base.to_string());
         }
+        for id in &registered.valued {
+            mod_entry(&mut list, id, versions).values = true;
+        }
         list
     }
 
@@ -221,9 +230,11 @@ impl ContentList {
             for (kind, names) in &m.entries {
                 o.entries.entry(kind.clone()).or_default().extend(names.iter().cloned());
             }
+            let valued = o.values;
+            o.values |= m.values;
             o.biomes.extend(m.biomes.iter().map(|(k, v)| (k.clone(), v.clone())));
             // a pending removal whose names are all registered again is over (removal.md §1)
-            if o.blocks.iter().all(|(k, b)| m.blocks.get(k).is_some_and(|now| now.keeps || !b.keeps)) && o.items.keys().all(|k| m.items.contains_key(k)) && o.entries.iter().all(|(kind, names)| m.entries.get(kind).is_some_and(|now| names.is_subset(now))) {
+            if (m.values || !valued) && o.blocks.iter().all(|(k, b)| m.blocks.get(k).is_some_and(|now| now.keeps || !b.keeps)) && o.items.keys().all(|k| m.items.contains_key(k)) && o.entries.iter().all(|(kind, names)| m.entries.get(kind).is_some_and(|now| names.is_subset(now))) {
                 o.pending.clear();
             }
         }
@@ -298,6 +309,7 @@ impl ContentList {
                         entries: saved.entries.clone(),
                         biomes: saved.biomes.clone(),
                         unkept: BTreeSet::new(),
+                        values: saved.values,
                         pending: saved.pending.clone(),
                     },
                 );

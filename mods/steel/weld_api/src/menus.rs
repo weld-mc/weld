@@ -982,6 +982,21 @@ impl MenuContext<'_> {
         self.kept.remove(slot, n)
     }
 
+    /// Puts an item with its values in a slot; returns how many didn't fit.
+    pub fn insert_item(&self, slot: &str, item: super::values::Item) -> i32 {
+        self.kept.insert_item(slot, item)
+    }
+
+    /// Sets a value of the item in a slot, at once; read it with `charge.get(&ctx.item("wand"))`.
+    pub fn set_value<T: serde::Serialize + serde::de::DeserializeOwned>(&self, slot: &str, data: &super::values::ItemData<T>, value: T) {
+        self.kept.set_value(slot, data, value);
+    }
+
+    /// Removes one.
+    pub fn remove_value<T: serde::Serialize + serde::de::DeserializeOwned>(&self, slot: &str, data: &super::values::ItemData<T>) {
+        self.kept.remove_value(slot, data);
+    }
+
     /// Puts up to `n` of `item` in a slot (on what's there, if it's the same item); returns how many didn't
     /// fit. The slot's `accepts` is for the player, not for the mod.
     pub fn insert(&self, slot: &str, item: &str, n: i32) -> i32 {

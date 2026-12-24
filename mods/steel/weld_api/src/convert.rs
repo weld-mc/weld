@@ -29,6 +29,7 @@ use steel_registry::{REGISTRY, RegistryExt as _};
 use steel_utils::{ChunkPos, Identifier};
 
 use super::removal::{self, FileKind, Names, Scan};
+use super::worn;
 use crate::chunk::status::ChunkStatus;
 use crate::chunk_saver::{
     ChunkStorage, PersistentBlockEntity, PersistentBlockState, PersistentChunk, PersistentEntity, PersistentSection,
@@ -41,6 +42,8 @@ pub const NEW: &str = "weld-new";
 
 /// Item components whose holder sets name blocks or items.
 const HOLDER_SETS: [&str; 4] = ["minecraft:can_place_on", "minecraft:can_break", "minecraft:repairable", "minecraft:tool"];
+
+const CUSTOM_DATA: &str = "minecraft:custom_data";
 
 /// The block states SteelMC saves in entities and block entities (removal.md §5).
 const GOES_WHOLE: [&str; 2] = ["BlockState", "block_state"]; // falling block; block display, primed TNT
@@ -133,6 +136,7 @@ pub fn convert_file(original: &Path, kind: FileKind, worlds: &[WorldDir], names:
         }
         FileKind::PlayerData => convert_player(&bytes, names)?,
         FileKind::PlayerStats => convert_stats(&bytes, names)?,
+        FileKind::WeldPlayer => convert_weld_player(&bytes, names)?,
     };
     let new = new_path(original);
     write_synced(&new, &new_bytes)?;
@@ -144,6 +148,7 @@ pub fn convert_file(original: &Path, kind: FileKind, worlds: &[WorldDir], names:
         }
         FileKind::PlayerData => verify_player(&bytes, &written, &plan, names),
         FileKind::PlayerStats => verify_stats(&written, names),
+        FileKind::WeldPlayer => verify_weld_player(&bytes, &written, &plan, names),
     };
     match checked {
         Ok(notes) => Ok(Converted { original: original.to_owned(), new, kind, removed: plan.removed, notes }),
@@ -278,7 +283,9 @@ impl<'n> Cleaner<'n> {
         if stack && let Some(NbtTag::Compound(components)) = c.get_mut("components") {
             changed |= self.holder_sets(components);
         }
+        changed |= self.values_in(c);
         let mut drop = Vec::new();
+        let mut bare = false;
         for (key, value) in c.iter_mut() {
             let key = key.to_str();
             if is_block_state_key(&key) {
@@ -291,6 +298,11 @@ impl<'n> Cleaner<'n> {
                     }
                     let (verdict, ch) = self.compound(inner, in_list);
                     changed |= ch;
+                    // Custom data that had only removed values: none at all, so the item stacks with others again.
+                    if ch && key == "components" && inner.compound(CUSTOM_DATA).is_some_and(NbtCompound::is_empty) {
+                        inner.remove(CUSTOM_DATA);
+                        bare = inner.is_empty();
+                    }
                     if verdict == Verdict::Remove {
                         if in_list {
                             return (Verdict::Remove, true);
@@ -301,6 +313,9 @@ impl<'n> Cleaner<'n> {
                 NbtTag::List(list) => changed |= self.list(list),
                 _ => {}
             }
+        }
+        if bare {
+            c.remove("components");
         }
         for key in drop {
             if let Some(tag) = c.remove(&key) {
@@ -336,6 +351,28 @@ impl<'n> Cleaner<'n> {
             }
             _ => false,
         }
+    }
+
+    /// The removed mods' values go out of custom data.
+    fn values_in(&mut self, c: &mut NbtCompound) -> bool {
+        let names = self.names;
+        if names.values.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for root in removal::VALUES_IN {
+            let Some(NbtTag::Compound(values)) = c.get_mut(root) else { continue };
+            let gone: Vec<String> = values.iter().map(|(key, _)| key.to_str().into_owned()).filter(|key| names.value(key).is_some()).collect();
+            for key in &gone {
+                values.remove(key);
+                self.note(&names.value(key).expect("one of them"));
+            }
+            changed |= !gone.is_empty();
+            if !gone.is_empty() && values.is_empty() {
+                c.remove(root);
+            }
+        }
+        changed
     }
 
     /// Removed enchantments, attributes, sounds and the like go out of a kept item's components (step9g.md).
@@ -577,6 +614,13 @@ fn clean_entity(e: &mut PersistentEntity, cleaner: &mut Cleaner<'_>, plan: &mut 
             e.nbt_data = write_nbt(&nbt);
             edited = true;
         }
+    }
+    if !names.values.is_empty()
+        && let Some(mut custom) = read_nbt(&e.custom_data_nbt)
+        && cleaner.values_in(&mut custom)
+    {
+        e.custom_data_nbt = if custom.is_empty() { Vec::new() } else { write_nbt(&custom) };
+        edited = true;
     }
     let mut kept = Vec::with_capacity(e.passengers.len());
     for mut p in std::mem::take(&mut e.passengers) {
@@ -1096,6 +1140,82 @@ pub fn convert_player(bytes: &[u8], names: &Names) -> io::Result<(Vec<u8>, Plan)
     let mut plan = Plan { removed: cleaner.removed, ..Plan::default() };
     plan.pieces.insert(0, piece);
     Ok((encode_player_file(&file)?, plan))
+}
+
+/// What a player wears in extra slots (step9k.md), in every version of it.
+pub fn convert_weld_player(bytes: &[u8], names: &Names) -> io::Result<(Vec<u8>, Plan)> {
+    let mut entries = super::saved::decode_file(bytes)?;
+    let mut piece = PiecePlan::default();
+    let mut cleaner = Cleaner::new(names);
+    let mut versions = entries.get(worn::KEY).map_or_else(|| Ok(Vec::new()), |b| worn::decode(b))?;
+    let mut index = 0;
+    for (_, placed) in &mut versions {
+        placed.retain_mut(|(.., item)| {
+            let i = index;
+            index += 1;
+            let Some(mut nbt) = read_nbt(item) else {
+                piece.kept_be.push((i, false));
+                return true;
+            };
+            let (verdict, changed) = cleaner.compound(&mut nbt, false);
+            if verdict == Verdict::Remove {
+                cleaner.taking(&NbtTag::Compound(nbt));
+                return false;
+            }
+            if changed {
+                *item = write_nbt(&nbt);
+            }
+            piece.kept_be.push((i, changed));
+            true
+        });
+    }
+    if versions.iter().all(|(_, placed)| placed.is_empty()) {
+        entries.remove(worn::KEY);
+    } else {
+        entries.insert(worn::KEY.to_owned(), worn::encode(&versions)?);
+    }
+    piece.stacks = cleaner.stacks;
+    let mut plan = Plan { removed: cleaner.removed, ..Plan::default() };
+    plan.pieces.insert(0, piece);
+    Ok((super::saved::encode_file(&entries)?, plan))
+}
+
+fn verify_weld_player(old: &[u8], new: &[u8], plan: &Plan, names: &Names) -> Result<Vec<String>, String> {
+    let read = |bytes: &[u8]| -> io::Result<_> {
+        let mut entries = super::saved::decode_file(bytes)?;
+        let versions = entries.remove(worn::KEY).map_or_else(|| Ok(Vec::new()), |b| worn::decode(&b))?;
+        Ok((entries, versions.into_iter().flat_map(|(_, placed)| placed).collect::<Vec<worn::Placed>>()))
+    };
+    let ((old_values, old), (new_values, new)) =
+        (read(old).map_err(|e| e.to_string())?, read(new).map_err(|e| format!("doesn't decode: {e}"))?);
+    let piece = &plan.pieces[&0];
+    if old_values != new_values {
+        return Err("what mods keep for the player changed".into());
+    }
+    let mut left = BTreeMap::new();
+    let stacks = |all: &[worn::Placed]| all.iter().filter_map(|(.., i)| read_nbt(i)).map(|n| count_compound(&n, names)).sum::<usize>();
+    new.iter().filter_map(|(.., i)| read_nbt(i)).for_each(|n| removal::walk_compound(&n, names, &mut left));
+    if !left.is_empty() {
+        return Err(format!("still names {left:?}"));
+    }
+    if stacks(&old) != stacks(&new) + piece.stacks {
+        return Err(format!("{} worn stack(s) became {}, but {} were taken out", stacks(&old), stacks(&new), piece.stacks));
+    }
+    if new.len() != piece.kept_be.len() {
+        return Err("the kept worn items don't match the plan".into());
+    }
+    for ((slot, n, item), &(i, edited)) in new.iter().zip(&piece.kept_be) {
+        let before = &old[i];
+        if (slot, n) != (&before.0, &before.1) {
+            return Err(format!("the item worn as {} moved", before.0));
+        }
+        if edited {
+            changed_stacks_decode(&before.2, item, names).map_err(|e| format!("worn as {slot}: {e}"))?;
+        } else if *item != before.2 {
+            return Err(format!("the unedited item worn as {slot} changed"));
+        }
+    }
+    Ok(Vec::new())
 }
 
 fn player_entities(f: &PlayerDataFile) -> Vec<&PersistentEntity> {

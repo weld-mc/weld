@@ -1740,8 +1740,11 @@ impl weld::api::registrar::Host for State {
         };
         self.ops.push(Op::Data(scope, key));
     }
-    fn declare_mob_data(&mut self, key: String) {
-        self.ops.push(Op::Data(super::saved::Scope::Mob, key));
+    fn declare_entity_data(&mut self, key: String) {
+        self.ops.push(Op::Data(super::saved::Scope::Entity, key));
+    }
+    fn declare_item_data(&mut self, key: String) {
+        self.ops.push(Op::Data(super::saved::Scope::Item, key));
     }
     fn declare_permission(&mut self, name: String) {
         self.ops.push(Op::Permission(name));
@@ -2142,7 +2145,7 @@ pub struct UseCall {
     player_name: String,
     player_id: String,
     hand: super::hooks::Hand,
-    held: steel_registry::item_stack::ItemStack,
+    held: Held,
     pos: super::hooks::Pos,
     state: BlockView,
     face: super::hooks::Face,
@@ -2227,7 +2230,7 @@ pub struct EventCall {
     id: String,
     pos: super::hooks::Pos,
     state: BlockView,
-    tool: steel_registry::item_stack::ItemStack,
+    tool: Held,
     messages: Vec<String>,
     gifts: Vec<(String, i32)>,
     hud: Vec<(super::hud::ModHud, super::hud::Change)>,
@@ -2249,7 +2252,7 @@ impl EventCall {
             id: player.gameprofile.id().to_string(),
             pos,
             state: BlockView::air(),
-            tool: steel_registry::item_stack::ItemStack::empty(),
+            tool: Held::new(steel_registry::item_stack::ItemStack::empty()),
             messages: Vec::new(),
             gifts: Vec::new(),
             hud: Vec::new(),
@@ -2323,7 +2326,7 @@ pub struct TickCall {
 /// What a WebAssembly `on_drops` hook is lent (the `drops-context` resource).
 pub struct DropsCall {
     world: Arc<crate::world::World>,
-    tool: steel_registry::item_stack::ItemStack,
+    tool: Held,
     explosion: Option<f32>,
     pos: super::hooks::Pos,
     state: BlockView,
@@ -2343,6 +2346,13 @@ mod hook_wire {
             W::Block(name) => With::Block(name),
             W::Item(name) => With::Item(name),
             W::Color(rgb) => With::Color(rgb),
+        }
+    }
+
+    pub(super) const fn from_hand(h: w::Hand) -> Hand {
+        match h {
+            w::Hand::Main => Hand::Main,
+            w::Hand::Off => Hand::Off,
         }
     }
 
@@ -2438,6 +2448,10 @@ impl weld::api::hooks::Host for State {
     fn find_entity(&mut self, id: String) -> Option<weld::api::hooks::EntityInfo> {
         super::entities::find(&id).map(|e| entity_info(super::events_ii::EntityView::shared(e)))
     }
+    fn entity_held(&mut self, id: String, hand: weld::api::hooks::Hand) -> Option<Resource<Held>> {
+        let held = super::events_ii::EntityView::shared(super::entities::find(&id)?).held(hook_wire::from_hand(hand))?;
+        Some(self.lend(held))
+    }
     fn entity_attribute(&mut self, id: String, attribute: String) -> Option<f64> {
         super::events_ii::EntityView::shared(super::entities::find(&id)?).attribute(attribute)
     }
@@ -2467,11 +2481,11 @@ impl weld::api::hooks::Host for State {
     fn entity_target(&mut self, id: String) -> Option<weld::api::hooks::EntityInfo> {
         super::mob_code::target(super::entities::find(&id)?.as_ref()).map(|e| entity_info(super::events_ii::EntityView::shared(e)))
     }
-    fn mob_data(&mut self, id: String, key: String) -> Option<Vec<u8>> {
-        super::saved::wasm_mob(self.owner, &id, &key)
+    fn entity_data(&mut self, id: String, key: String) -> Option<Vec<u8>> {
+        super::saved::wasm_entity(self.owner, &id, &key)
     }
-    fn set_mob_data(&mut self, id: String, key: String, value: Option<Vec<u8>>) {
-        super::saved::wasm_set_mob(self.owner, &id, &key, value);
+    fn set_entity_data(&mut self, id: String, key: String, value: Option<Vec<u8>>) {
+        super::saved::wasm_set_entity(self.owner, &id, &key, value);
     }
     fn change_entity(&mut self, id: String, what: weld::api::hooks::EntityChange) {
         use super::dimensions::To;
@@ -2491,6 +2505,8 @@ impl weld::api::hooks::Host for State {
             W::Stop => Ask::Stop,
             W::Send((dimension, pos)) => Ask::Send { dimension, to: To::Pos(hook_wire::from_pos(pos).into()) },
             W::SendToGround((dimension, x, z)) => Ask::Send { dimension, to: To::Ground(x, z) },
+            W::Give(item) => Ask::Give(super::values::wasm_item(self.owner, item.name, item.count, item.values)),
+            W::WearOut((hand, n)) => Ask::WearOut { hand: hook_wire::from_hand(hand), n },
             W::Hurt((kind, amount, by)) => Ask::Hurt { kind, amount, by },
             W::Change((attribute, name, how, amount, lasting)) => {
                 Ask::Attribute { attribute, name, to: Some((hook_wire::change_how(how), amount)), lasting }
@@ -2537,6 +2553,12 @@ impl weld::api::hooks::HostWorld for State {
     fn spawn(&mut self, r: Resource<WorldCall>, kind: String, pos: weld::api::hooks::Pos) {
         if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
             w.spawn(kind, hook_wire::from_pos(pos));
+        }
+    }
+    fn drop_item(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, item: weld::api::hooks::NewItem) {
+        let item = super::values::wasm_item(self.owner, item.name, item.count, item.values);
+        if let Some(w) = self.lent(&r).and_then(WorldCall::view) {
+            w.drop_item(hook_wire::from_pos(pos), item);
         }
     }
     fn drop_loot(&mut self, r: Resource<WorldCall>, pos: weld::api::hooks::Pos, table: String) {
@@ -2730,6 +2752,14 @@ impl weld::api::hooks::HostHeldItem for State {
     fn in_tag(&mut self, r: Resource<Held>, tag: String) -> bool {
         self.lent(&r).is_some_and(|h| h.in_tag(&tag))
     }
+    fn data(&mut self, r: Resource<Held>, key: String) -> Option<Vec<u8>> {
+        super::values::wasm_get(self.owner, self.lent(&r)?, &key)
+    }
+    fn set_data(&mut self, r: Resource<Held>, key: String, value: Option<Vec<u8>>) {
+        if let Some(held) = self.lent(&r).cloned() {
+            super::values::wasm_set(self.owner, &held, &key, value);
+        }
+    }
     fn drop(&mut self, r: Resource<Held>) -> wasmtime::Result<()> {
         self.table.delete(r)?;
         Ok(())
@@ -2814,6 +2844,16 @@ macro_rules! kept_calls {
         fn insert(&mut self, r: Resource<$ty>, slot: String, item: String, n: i32) -> i32 {
             let kept = self.lent(&r).map($kept);
             self.on_kept(kept, n, |k| k.insert(&slot, &item, n))
+        }
+        fn insert_item(&mut self, r: Resource<$ty>, slot: String, item: weld::api::hooks::NewItem) -> i32 {
+            let item = super::values::wasm_item(self.owner, item.name, item.count, item.values);
+            let kept = self.lent(&r).map($kept);
+            self.on_kept(kept, item.count, |k| k.insert_item(&slot, &item))
+        }
+        fn set_item_data(&mut self, r: Resource<$ty>, slot: String, key: String, value: Option<Vec<u8>>) {
+            let Some(key) = super::values::full_key(self.owner, &key) else { return };
+            let kept = self.lent(&r).map($kept);
+            self.on_kept(kept, (), |k| k.put_value(&slot, &key, value.as_deref()));
         }
         fn move_items(&mut self, r: Resource<$ty>, from: String, to: String, n: i32) -> bool {
             let kept = self.lent(&r).map($kept);
@@ -2913,8 +2953,8 @@ impl weld::api::hooks::HostUseContext for State {
         hook_wire::hand(self.lent(&r).map_or(super::hooks::Hand::Main, |c| c.hand))
     }
     fn held(&mut self, r: Resource<UseCall>) -> Resource<Held> {
-        let stack = self.lent(&r).map(|c| c.held.clone()).unwrap_or_else(steel_registry::item_stack::ItemStack::empty);
-        self.lend(Held::new(stack))
+        let held = self.lent(&r).map(|c| c.held.clone());
+        self.lend(held.unwrap_or_else(|| Held::new(steel_registry::item_stack::ItemStack::empty())))
     }
     fn pos(&mut self, r: Resource<UseCall>) -> weld::api::hooks::Pos {
         hook_wire::pos(self.lent(&r).map_or(super::hooks::Pos { x: 0, y: 0, z: 0 }, |c| c.pos))
@@ -2969,8 +3009,8 @@ impl weld::api::hooks::HostUseContext for State {
 
 impl weld::api::hooks::HostDropsContext for State {
     fn tool(&mut self, r: Resource<DropsCall>) -> Resource<Held> {
-        let stack = self.lent(&r).map(|c| c.tool.clone()).unwrap_or_else(steel_registry::item_stack::ItemStack::empty);
-        self.lend(Held::new(stack))
+        let held = self.lent(&r).map(|c| c.tool.clone());
+        self.lend(held.unwrap_or_else(|| Held::new(steel_registry::item_stack::ItemStack::empty())))
     }
     fn explosion(&mut self, r: Resource<DropsCall>) -> Option<f32> {
         self.lent(&r).and_then(|c| c.explosion)
@@ -3075,7 +3115,7 @@ pub(crate) fn call_used(live: Option<&mut Live>, n: u32, ctx: &super::hooks::Use
         player_name: ctx.player_name(),
         player_id: ctx.player_id(),
         hand: ctx.hand,
-        held: ctx.held.stack.clone(),
+        held: ctx.held.clone(),
         pos: ctx.pos,
         state: ctx.state,
         face: ctx.face,
@@ -3174,7 +3214,7 @@ impl weld::api::hooks::HostMenuContext for State {
 
 /// A WebAssembly mod's `on_drops` hook number `n`.
 pub(crate) fn call_drops(live: Option<&mut Live>, n: u32, ctx: &super::hooks::DropsContext<'_>) -> Result<super::hooks::Drops, String> {
-    let call = DropsCall { world: Arc::clone(ctx.world), tool: ctx.tool.stack.clone(), explosion: ctx.explosion, pos: ctx.pos, state: ctx.state };
+    let call = DropsCall { world: Arc::clone(ctx.world), tool: ctx.tool.clone(), explosion: ctx.explosion, pos: ctx.pos, state: ctx.state };
     let ((drops,), _): ((weld::api::hooks::Drops,), DropsCall) = call_hook(live, "call-drops", call, |c| (n, c))?;
     Ok(hook_wire::drops(drops))
 }
@@ -3292,8 +3332,8 @@ macro_rules! event_state {
 macro_rules! event_tool {
     ($ty:ident) => {
         fn tool(&mut self, r: Resource<$ty>) -> Resource<Held> {
-            let stack = self.lent(&r).map(|c| c.0.tool.clone()).unwrap_or_else(steel_registry::item_stack::ItemStack::empty);
-            self.lend(Held::new(stack))
+            let held = self.lent(&r).map(|c| c.0.tool.clone());
+            self.lend(held.unwrap_or_else(|| Held::new(steel_registry::item_stack::ItemStack::empty())))
         }
     };
 }
@@ -3408,8 +3448,8 @@ event_host!(HostUseEvent, UseEventCall {
         }
     }
     fn held(&mut self, r: Resource<UseEventCall>) -> Resource<Held> {
-        let stack = self.lent(&r).map(|c| c.0.tool.clone()).unwrap_or_else(steel_registry::item_stack::ItemStack::empty);
-        self.lend(Held::new(stack))
+        let held = self.lent(&r).map(|c| c.0.tool.clone());
+        self.lend(held.unwrap_or_else(|| Held::new(steel_registry::item_stack::ItemStack::empty())))
     }
     fn block(&mut self, r: Resource<UseEventCall>) -> Option<weld::api::hooks::Pos> {
         self.lent(&r).and_then(|c| c.2).map(|(pos, _)| hook_wire::pos(pos.into()))
@@ -3537,7 +3577,7 @@ pub(crate) fn call_block_break(live: Option<&mut Live>, n: u32, ev: &super::even
     // A before event can't change the world: its call has no `world`, so no owner is needed.
     let mut call = EventCall::new(&ev.player.get_world(), "", ev.player, ev.pos.into());
     call.state = BlockView { state: ev.state };
-    call.tool = ev.tool().stack;
+    call.tool = ev.tool().clone();
     let ((verdict,), BreakCall(call)): ((weld::api::hooks::Verdict,), BreakCall) = call_hook(live, "call-block-break", BreakCall(call), |c| (n, c))?;
     deliver(ev.player, "", call, &ev.asked);
     Ok(match verdict {
@@ -3550,7 +3590,7 @@ pub(crate) fn call_block_break(live: Option<&mut Live>, n: u32, ev: &super::even
 pub(crate) fn call_block_broken(live: Option<&mut Live>, n: u32, ev: &super::events::BrokenEvent<'_>) -> Result<(), String> {
     let mut call = EventCall::new(ev.world, ev.owner, ev.player, ev.pos.into());
     call.state = BlockView { state: ev.state };
-    call.tool = ev.tool().stack;
+    call.tool = ev.tool().clone();
     let ((), BrokenCall(call)): ((), BrokenCall) = call_hook(live, "call-block-broken", BrokenCall(call), |c| (n, c))?;
     deliver(ev.player, ev.owner, call, &ev.asked);
     Ok(())
@@ -3663,7 +3703,7 @@ pub struct MobCall {
 pub struct MobUseCall {
     mob: MobCall,
     player: weld::api::hooks::EntityInfo,
-    held: steel_registry::item_stack::ItemStack,
+    held: Held,
     taken: i32,
 }
 
@@ -3694,8 +3734,8 @@ impl weld::api::hooks::HostMobUseContext for State {
         self.lent(&r).map(|c| c.player.clone()).unwrap_or_else(no_entity)
     }
     fn held(&mut self, r: Resource<MobUseCall>) -> Resource<Held> {
-        let stack = self.lent(&r).map(|c| c.held.clone()).unwrap_or_else(steel_registry::item_stack::ItemStack::empty);
-        self.lend(Held::new(stack))
+        let held = self.lent(&r).map(|c| c.held.clone());
+        self.lend(held.unwrap_or_else(|| Held::new(steel_registry::item_stack::ItemStack::empty())))
     }
     fn take_held(&mut self, r: Resource<MobUseCall>, n: i32) -> i32 {
         let Ok(call) = self.table.get_mut(&r) else { return 0 };
@@ -3720,7 +3760,7 @@ pub(crate) fn call_mob_tick(live: Option<&mut Live>, n: u32, ctx: &super::mobs::
 
 /// A WebAssembly mod's mob's `on_use` number `n`: whether it did something.
 pub(crate) fn call_mob_use(live: Option<&mut Live>, n: u32, ctx: &super::mobs::MobUseContext<'_>) -> Result<bool, String> {
-    let call = MobUseCall { mob: MobCall::new(ctx.me(), ctx.parts()), player: entity_info(ctx.player()), held: ctx.held().stack.clone(), taken: 0 };
+    let call = MobUseCall { mob: MobCall::new(ctx.me(), ctx.parts()), player: entity_info(ctx.player()), held: ctx.held().clone(), taken: 0 };
     let ((did,), call): ((bool,), MobUseCall) = call_hook(live, "call-mob-use", call, |c| (n, c))?;
     ctx.take_held(call.taken);
     Ok(did)
@@ -3829,7 +3869,7 @@ fn no_entity() -> weld::api::hooks::EntityInfo {
 /// HUD changes are sent now; gifts and breaks go back to the event, applied unless a mod cancels.
 pub(crate) fn call_use(live: Option<&mut Live>, n: u32, ev: &super::events_ii::UseEvent<'_>) -> Result<super::events_ii::UseVerdict, String> {
     let mut call = EventCall::new(ev.world, ev.owner, ev.player, ev.pos());
-    call.tool = ev.held.stack.clone();
+    call.tool = ev.held.clone();
     if let Some((_, _, state)) = ev.block {
         call.state = BlockView { state };
     }
@@ -5341,6 +5381,7 @@ mod tests {
         let packaged = ModBlockBehavior::new(Box::new(DefaultBlockBehavior::new(&vanilla_blocks::STONE)), BlockHooks { owner, on, keeps: true, holds: false });
         let player = |name: &'static str, id| crate::test_support::TestPlayerBuilder::new(Arc::clone(world), name, id).build();
         let (one, two) = (player("Woven", 1), player("Packaged", 2));
+        world.players.insert(Arc::clone(&one));
         world.players.insert(Arc::clone(&two));
         super::super::saved::test_world(world);
         let store = |pos| KeptStore::at(world, pos).expect("a block entity");
@@ -5382,6 +5423,26 @@ mod tests {
         let clicks = crate::mods::weld_api::sounds::HEARD.take();
         assert_eq!(clicks.len(), 14, "each click, for its player: {clicks:?}");
         assert!(clicks.iter().all(|(name, at, ..)| name == "minecraft:ui.button.click" && at.is_none()));
+        // Values on items: the same in both, under each mod's own name.
+        for (expected, in_hand) in [(Some("1"), "0"), (Some("2"), "10"), (Some("3"), "20"), (None, "30")] {
+            for (pos, p, name) in [(a, &one, "weld_test_kept:charge"), (b, &two, "hello_wasm:charge")] {
+                p.inventory.lock().set_selected_item(ItemStack::with_count(&vanilla_items::FEATHER, 5));
+                let hit = BlockHitResult { location: pos.get_center(), direction: Direction::Up, block_pos: pos, miss: false, inside: false, world_border_hit: false };
+                let mut inv = InventoryAccess::new(Arc::clone(&p.inventory), InteractionHand::MainHand);
+                if pos == a {
+                    BLOCK_BEHAVIORS.get_behavior(depot).use_item_on(state, world, pos, p, InteractionHand::MainHand, &hit, &mut inv);
+                } else {
+                    packaged.use_item_on(state, world, pos, p, InteractionHand::MainHand, &hit, &mut inv);
+                }
+                let value = |stack: &ItemStack| super::super::values::of(stack, name).map(|v| String::from_utf8(v).unwrap());
+                assert_eq!(value(store(pos).items().lock().get_item(5)).as_deref(), expected, "{name}");
+                assert_eq!(value(p.inventory.lock().get_selected_item()).as_deref(), Some(in_hand), "{name}");
+            }
+        }
+        for p in [&one, &two] {
+            p.inventory.lock().set_selected_item(ItemStack::empty());
+        }
+        assert_eq!(look(a, &one), look(b, &two), "and nothing is left of them");
         // Pulling from the one above, at its own pace.
         for pos in [a, b] {
             store(pos.above()).items().lock().set_item(4, ItemStack::with_count(&vanilla_items::COAL, 32));
@@ -5972,6 +6033,27 @@ mod tests {
         crate::mods::weld_api::dimensions::went::changed(&player, world, &steel_utils::Identifier::vanilla_static("the_nether"));
         let maps: i32 = (0..36).map(|n| player.inventory.lock().get_item(n).clone()).filter(|s| s.is(&steel_registry::vanilla_items::MAP)).map(|s| s.count).sum();
         assert_eq!(maps, 2, "a map from on_dimension_changed");
+        // Values on items, and wear (step 9k-1).
+        {
+            world.players.insert(Arc::clone(&player));
+            super::super::saved::test_world(world);
+            use steel_registry::item_stack::ItemStack;
+            use steel_registry::vanilla_items::{CLOCK, COMPASS, SHEARS};
+
+            use crate::entity::Entity as _;
+            let value = |stack: &ItemStack| super::super::values::of(stack, "hello_wasm:charge").map(|v| String::from_utf8(v).unwrap());
+            player.inventory.lock().set_selected_item(ItemStack::with_count(&CLOCK, 2));
+            player.inventory.lock().set_offhand_item(ItemStack::new(&SHEARS));
+            for n in ["1", "2"] {
+                assert_eq!(ev.use_event(&ev.item_use, "on_item_use", &player, world, InteractionHand::MainHand, None, None), UseVerdict::Pass);
+                assert_eq!(value(player.inventory.lock().get_selected_item()).as_deref(), Some(n));
+            }
+            assert_eq!(player.inventory.lock().get_offhand_item().get_damage_value(), 6, "worn twice by three");
+            let compasses: Vec<_> = (0..36).map(|n| player.inventory.lock().get_item(n).clone()).filter(|s| s.is(&COMPASS)).filter_map(|s| value(&s)).collect();
+            assert_eq!(compasses, ["100", "200"], "each its own value, so they don't stack");
+            let sticks = crate::test_support::dropped_items(world, player.position());
+            assert_eq!(sticks.len(), 2, "dropped at the player");
+        }
         let health = player.get_health();
         let fall = crate::entity::damage::DamageSource::environment(&steel_registry::vanilla_damage_types::FALL);
         player.hurt_server(world, &fall, 6.0);

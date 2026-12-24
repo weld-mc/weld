@@ -3,6 +3,26 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## Next (branch `holiday`): Phase 2 step 9k, values on things and extra slots
+
+Design: `docs/design/step9k.md`.
+- **Values on items**: `let mined = reg.item_data::<u32>("mined")`, then `mined.update(&ev.tool(), |n| *n = Some(n.unwrap_or(0) + 1))`. Any type
+  `serde` can write. They go where the item goes: chests, the ground, other players. For what a player uses, holds or mines with, and for the
+  items in a block or on a screen: `ctx.set_value("wand", &charge, 100)`. At most 2 KB each. The players' games see them.
+- **Items made with values**: `Item::new("example_gems:wand").count(2).with(&charge, 100)`, for `ev.player().give(..)`, `world.drop_item(pos, ..)` and
+  `ctx.insert_item("slot", ..)`.
+- `ev.player().held(Hand::Main)`: the item in anyone's hand, with its values and enchantments. `ev.player().wear_out(Hand::Main, 1)` wears it as use does.
+- **Values on creatures**: `let mood = reg.entity_data::<String>("mood")`, `mood.set(&ev.entity(), ..)`, for every mob, vanilla's too, and for players.
+- **A removed mod's values** are taken out of a save as its items are, wherever they are, so the items stack with others again.
+- **Extra slots** to wear things in: `reg.item("ruby_ring")..extra_slot("ring", |w| w)`. Eight names mean the same to every mod: `head`, `necklace`, `back`,
+  `belt`, `hands`, `ring`, `feet`, `charm`; `reg.extra_slot("ring").count(2).register()` for more than one, or for a slot of the mod's own. Other items go in
+  by the tag `weld:worn/ring`. One item in a slot, at most 27 slots.
+- What's worn drops at death as armour does, unless `keepInventory` is on or the item is worn with `.keeps_on_death()`.
+- **The server's owner** decides how many there are: `[extra_slots]` in `config/weld/weld_api.toml`, 0 for none. What was in a slot that's gone goes back to
+  its player, with a line in chat. `/weld worn` shows what you wear, `/weld worn of <player>` what others do, `.. clear` empties it (operators).
+- **A player's Weld file that can't be read refuses the join**, as SteelMC's own does. Until now it counted as empty and was then lost.
+- WebAssembly mods: the same calls (`weld:api@0.1.19`).
+
 ## Next (branch `holiday`): Phase 2 step 9j, biomes and dimensions
 
 Design: `docs/design/step9j.md`. Nothing new in Weld Client; players without it see the biomes too.
@@ -54,7 +74,7 @@ Design: `docs/design/step9i.md`. Needs Weld Client 0.1.15 on servers with mods' 
   `.on_hurt(..)` and `.on_death(..)`.
 - **Orders**: `me.walk_to(pos, 1.0)` and `me.look_at(id)` with `.orders()` in its goals, `me.attack(id)`, `me.stop()`; `me.order()` says how
   the walk goes (`Walking`, `Arrived`, `NoWay`, ..), `me.target()` whom it fights.
-- **Values kept with a mob**: `let home = reg.mob_data::<(i32, i32, i32)>("home")`, `home.set(&ctx.me(), ..)`, saved with it.
+- **Values kept with a mob**: `let home = reg.entity_data::<(i32, i32, i32)>("home")`, `home.set(&ctx.me(), ..)`, saved with it.
 - **Mobs that appear by themselves**: `.spawn(Spawn::in_biomes("#minecraft:is_mountain").up_to(2).every(120).group(1..=3))` while playing, near
   players; `.in_new_chunks(2.0)` with new land, about so many groups in 100 chunks. Creatures under the open sky, monsters in the dark. For
   mods' mobs only; vanilla's animals stay where they were for a seed.

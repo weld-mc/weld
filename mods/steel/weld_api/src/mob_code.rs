@@ -449,7 +449,7 @@ pub(crate) fn used(mob: &ModMobEntity, owner: ModRef, code: &Code, player: &Play
     let ctx = MobUseContext {
         mob: MobContext { view: EntityView::of(mob), world: &world, owner: owner.id() },
         player,
-        held: Held::new(stack),
+        held: Held::in_hand(stack, player, hand),
         taken: Cell::new(0),
     };
     let done = owner.enter_writing("on_use (mob)", Limits::from_settings(), |live| match hook {

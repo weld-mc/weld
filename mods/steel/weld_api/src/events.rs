@@ -436,7 +436,7 @@ impl LeftEvent<'_> {
 fn main_hand(player: &Player) -> Held {
     let inv = player.inventory.lock();
     let stack = inv.get_item_in_hand(steel_utils::types::InteractionHand::MainHand);
-    Held::new(stack.copy_with_count(stack.count))
+    Held::in_hand(stack.clone(), player, steel_utils::types::InteractionHand::MainHand)
 }
 
 pub(crate) type BreakHandler = Arc<dyn Fn(&BreakEvent<'_>) -> Verdict + Send + Sync>;

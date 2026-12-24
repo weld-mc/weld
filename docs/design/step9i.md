@@ -102,7 +102,7 @@ ctx.world().spawn(&golem, pos);
 - **Animals**: `reg.animal("ruby_beetle").food("#example_gems:beetle_food")` adds babies, breeding (the child is of the same type) and
   following food; `.goals(|g| g.like_a_cow())` fills in the usual list.
 - **`ctx.me()`** is an `EntityView` (9b) with more: `walk_to`, `look_at`, `attack`, `target()`, `stop`, `play("stomp")`, and
-  values kept with it: `let anger = reg.mob_data::<u32>("anger")`, `anger.get(me)`, `anger.set(me, 3)`, as 9c's others.
+  values kept with it: `let anger = reg.entity_data::<u32>("anger")`, `anger.get(me)`, `anger.set(me, 3)`, as 9c's others.
 - **Files**: `geo/ruby_golem.geo.json`, `animations/ruby_golem.animation.json` and `textures/entity/ruby_golem.png` under
   `assets/<mod>/`. Animations go by name: `idle`, `walk` (in step with the legs' swing), `attack`, `death`; any other
   one is for `play`; `play` on "idle", "walk" or "death" is refused in the log, as they go by themselves *(Claude's)*. With a `death` animation the mob doesn't tip over; it has the usual 20 ticks. Without a geo file the mob is a plain box of its size with the missing texture, and one warning.

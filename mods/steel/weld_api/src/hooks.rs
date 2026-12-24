@@ -135,15 +135,21 @@ pub enum Hand {
     Off,
 }
 
-/// An item stack a hook looks at (a copy: hooks don't change inventories in step 6).
+/// An item stack a hook looks at: a copy, whose values (`Registrar::item_data`) can be changed when it's in a hand.
 #[derive(Debug, Clone)]
 pub struct Held {
     pub(super) stack: ItemStack,
+    /// Whose hand it's in, where a hook may change it (`values`).
+    pub(super) at: Option<super::values::At>,
 }
 
 impl Held {
     pub(super) const fn new(stack: ItemStack) -> Self {
-        Self { stack }
+        Self { stack, at: None }
+    }
+    /// What `entity` has in a hand.
+    pub(super) fn in_hand(stack: ItemStack, entity: &dyn crate::entity::Entity, hand: steel_utils::types::InteractionHand) -> Self {
+        Self { stack, at: super::values::At::new(entity, hand) }
     }
 
     /// The item's key, as "minecraft:stick"; "minecraft:air" for an empty hand.
@@ -298,6 +304,15 @@ impl World<'_> {
         let stacks = stacks(self.owner, list);
         if !stacks.is_empty() {
             super::writes::queue(self.world, super::writes::Change::Drop { pos: pos.into(), stacks });
+        }
+    }
+
+    /// Drops an item with its values, as `drop_items`: `world.drop_item(pos, Item::new("gems:wand").with(&charge, 100))`.
+    pub fn drop_item(&self, pos: Pos, item: super::values::Item) {
+        match item.stack() {
+            Ok(stack) if stack.is_empty() => {}
+            Ok(stack) => super::writes::queue(self.world, super::writes::Change::Drop { pos: pos.into(), stacks: vec![stack] }),
+            Err(why) => log::error!("[Weld API] mod `{}`: nothing is dropped: {why}", self.owner),
         }
     }
 
@@ -798,6 +813,7 @@ impl BlockHooks {
         held: ItemStack,
     ) -> Option<(Used, AfterUse)> {
         let hook = self.on.used.as_ref()?;
+        let used = hand;
         let hand = match hand {
             steel_utils::types::InteractionHand::MainHand => Hand::Main,
             steel_utils::types::InteractionHand::OffHand => Hand::Off,
@@ -807,7 +823,7 @@ impl BlockHooks {
             world,
             owner: self.owner.id(),
             hand,
-            held: Held::new(held),
+            held: Held::in_hand(held, player, used),
             pos: pos.into(),
             state: State { state },
             face: face.into(),
@@ -900,7 +916,7 @@ impl BlockHooks {
 }
 
 /// An item as `/give` writes it: a name, or one with components, `minecraft:potion[potion_contents={potion:"minecraft:water"}]`.
-fn item_from(text: &str) -> Result<ItemStack, String> {
+pub(crate) fn item_from(text: &str) -> Result<ItemStack, String> {
     if !text.contains('[') {
         let item = text.parse::<Identifier>().ok().and_then(|id| REGISTRY.items.by_key(&id));
         return item.map(ItemStack::new).ok_or_else(|| "is not an item".to_owned());

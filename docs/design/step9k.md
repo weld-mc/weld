@@ -1,6 +1,6 @@
 # 9k. Extra slots, and values on things
 
-**Draft 2** (2026-12-24; a self-review and one round by two fresh reviewers folded in, see the end), written during the
+**Draft 3** (2026-12-24; a self-review and two rounds by fresh reviewers folded in, see the end), written during the
 holiday; the choices marked *(Claude's)* are easy to change later and wait for Sjims's look. Two things mods build on elsewhere: **slots to wear
 more** (rings, amulets, belts: Curios, Trinkets, Accessories) and **values kept on an item or a creature** (Cardinal
 Components). Both forms, one source. After 9j. Its place in the outline: `api.md` §6.
@@ -47,7 +47,8 @@ Facts about SteelMC are from `steel-work/steel-core/src` (upstream `b28464f2a`, 
 | P1: in SteelMC's player file, as slots 100 and up | one file, the removal tool reads it already | an `i8` number that must mean the same next year; SteelMC may refuse them any day |
 | P2: **Weld's file per player**, by slot name | ours, by name | two files: a crash between the two writes can double or lose an item that just moved |
 
-**Chosen: P2.** Weld's file is written first, so such a crash doubles rather than loses *(Claude's)*. The same is true of a chest and a player today.
+**Chosen: P2.** Neither order of writing is safe alone: putting on and taking off go opposite ways. So Weld's file, written first, holds what's worn **twice: as of the last save and as of
+this one, each with a hash of the player file it goes with**; a load takes the one whose hash fits the file SteelMC read. If Weld's write fails, SteelMC's isn't done either.
 
 **How does an effect last while a thing is worn?**
 
@@ -74,24 +75,28 @@ reg.on_block_broken(move |ev| {
 - `get`, `set`, `remove`, `update`, as the other values have. `get` works on every `Held`. **Changing works on a `Held` that knows
   its place**: a player's hand (what they use, hold, mine and hit with), a slot of a menu or a block, a worn slot. Else
   nothing changes and the log says so once per mod.
-- The `Held` a hook gets, and its copies, share the call's pending changes: `get` sees what was just set. They're applied when the hook
-  returns, key by key, **if that place still has the same item**: same kind, same components but for `weld_item`, count and wear. So two keys, or two mods
-  at one event, don't undo each other. A `Held` kept beyond its hook only reads.
+- **In a hand, or worn**: one more kind of queued change (`writes::Change`), so a hook that fails or a use that's cancelled changes nothing, as with all other data, and `get`
+  sees what this call, or another mod at the same event, just set. Applied when the hook returns, key by key, **if that place still has the same item**: same kind, same components but for
+  `weld_item` and wear; the count doesn't matter. Order: values, then wear, then what the hook takes. So two keys, or two mods at one event, don't undo each other.
+- **In a slot of a menu or a block: at once**, as every other call on those slots, which are locked for the hook (packages: in their copy). By the slot's own calls, `ctx.set_value("wand", &charge, 100)` and
+  `remove_value`, as `ctx.item(..)` answers a copy. The player's hand is as in every other hook.
+- **Which hooks give a place**: use of an item, block or entity, `on_used`, `on_block_broken`, a mob's use, menus and blocks that keep items, worn things. **Which only read**: `on_drops` (its tool is
+  a copy from before the wear), loot, a command's argument, `on_block_break` (nothing has happened yet). A `Held` kept beyond its hook only reads.
 - A stack of more than one gets it whole *(Claude's)*.
 - A write that changes nothing is left out: each change to a held item starts its swing animation and the breaking of a block again.
 - **Making an item that has one**: `Item::new("gems:wand").count(2).with(&charge, 100)`, taken wherever hooks take an item's name today
-  (`give`, `insert`, drops, loot). `EntityView::held(Hand)` gives a `Held` with its place, so a sword can count kills.
-- `Held::wear_out(n)`: takes durability, as use does (Unbreaking, and it breaks at 0).
+  (`give`, `insert`, drops, loot). `EntityView::held(Hand)` gives a `Held` with its place, so a sword
+  can count kills. It's copied before the mod is entered, as names are today; `None` when it can't be known (a player found by id whose inventory is in use).
+- `EntityView::wear_out(hand, n)`: takes durability, as use does (Unbreaking, and it breaks at 0).
 - **At most 2 KB** each, 8 KB per item: more is refused with a line in the log, the old value stays.
 - The client gets it with the item, and a creative player can change it: said in the docs.
 
 ### 2. Values on creatures
 
-`reg.entity_data::<T>("mood")` works on every entity that's saved, with an `EntityView`. `mob_data` stays, as the same thing.
+`reg.entity_data::<T>("mood")` works on every entity that's saved, with an `EntityView`. It takes the place of 9i's `mob_data`, which was never released.
 
 - Kept in `custom_data_nbt` under `weld_entity` → `<mod>:<key>` (its own name: an item that becomes an entity hands over its custom data).
-- **Values from before** (`weld_values` in a mod's mob) are moved when the mob is loaded. An older Weld doesn't find them then: said in the changelog.
-- On a player it's kept in their Weld file, beside `player_data`. A key is declared once per mod, so the two can't meet.
+- On a player it's kept in their Weld file, beside `player_data`. **A key declared both so and as `player_data` is an error at start**: they would meet.
 
 | Kept over | death | a change of dimension | a change of domain | becoming another kind (zombie to drowned) |
 |---|---|---|---|---|
@@ -153,22 +158,27 @@ reg.item("ruby_ring").copy_of("minecraft:gold_nugget").stack_size(1)
 - **Tooltip**: "Worn as a ring:" and what it does, drawn by Weld Client under the item's own, so nothing is stored and it works on tagged items. "+4 Max Health" is the game's own
   text; the slot's name is Weld's, English unless a pack translates it.
 - **Binding**: stays on, except in creative. **Vanishing**: gone at death.
-- **Commands**: `/weld worn` for everyone; `/weld worn <player>` and `/weld worn <player> clear [slot]` with a permission.
+- **Commands**: `/weld worn` for everyone; `/weld worn of <player>` and `/weld worn of <player> clear [slot]` with a permission (built with `of`: SteelMC's permissions go by a command's fixed words).
 
 ### 5. How it's kept and run
 
 - **`WornStore`**, one per (domain, player): a container with every slot, in the start's order, and **leftovers** beside it: unknown items as bytes, by slot.
   With RAM storage for players it isn't forgotten when they leave.
+- **Effects** are renewed when the player has none of that kind, or has one of our level or lower with 0 to 220 ticks left; never over an endless or a stronger one. Ending one
+  (our level, 300 ticks or less) puts back the weaker one the game keeps hidden below it. A potion's sparks stay as they are.
 - **What's applied** (which modifiers, which effects) is on the entity itself (a field in `LivingEntityBase`, as `weld_told`), so a new `Player` starts with nothing.
 - **At the player's tick**: if nobody has marked the store as changed and no `on_tick` or renewal is due, nothing. Else: copy the items under the lock, let go, compare with
   what's applied, change modifiers and effects, then call hooks. No hook runs under a lock.
 - **Store and inventory are always locked together**, sorted (`ContainerLockGuard::lock_all`), wherever an item moves between them.
-- **Modifiers** are named `weld:<mod>/worn/<item>/<slot>/<n>` *(not saved)*. They go on before health is set: at a load and at the return from the End, for
-  which 9g-3's own hook moves to the head too (a bug there today: extra health is refilled for free).
+- **Modifiers** are named `weld:<mod>/worn/<item>/<slot>/<n>` *(not saved)*. They go on before health is set: at a load in 9g-3's hook, and at the return from the End
+  **before the call to `restore_all_respawn_state_from`** in `restore_respawn_state_from`, where 9g-3's lasting changes go too (a bug there today: extra health is refilled for free). Not in that function's
+  head: SteelMC then adds permanent modifiers and stops the server on one that's there already.
 - **Saved** as `weld:worn` in the player's Weld file: `Vec<(slot, number, item)>`.
-- **A file that can't be read refuses the join**, as SteelMC does with its own; only a missing one is empty. Comes first.
+- **A file that can't be read refuses the join**, as SteelMC does with its own, and stays where it is, so the next join is refused too until an admin moves it; only a missing one is empty. Comes first.
 - **A slot that's gone** (dropped by a mod, fewer than before, taken away in the settings): given back at the first tick in that domain, into the inventory or at their feet,
   with a line in chat. Not in the load: that fills the inventory afterwards.
+- *(Built, Claude's)* Where neither version's hash fits SteelMC's file (someone changed it by hand), the newest counts. The owner's setting is one per slot:
+  `extra_slots.<name>` in Weld's own settings.
 
 ### 6. For packages
 
@@ -184,14 +194,16 @@ numbers of the hooks; a resource `worn-context`; exports `call-worn-tick`, `call
 | K2 | the inventory left through the button with an item on the cursor | it's lost at a disconnect | closed properly first; test in the game |
 | K3 | a modifier stays after the item is gone | stronger forever | not saved; compared over all that's worn |
 | K4 | health cut, or refilled, at a join or the return from the End | hearts lost or won | modifiers before health; a test at 21 of 24 for each |
-| K5 | the effect ends a potion's, or stays | a potion gone; night vision for good | E2; ended only if the level is ours and it has 15 seconds or less |
+| K5 | the effect ends a potion's, or stays | a potion gone; night vision for good | E2 and its rules in §5; tests: a weaker long potion under it, a stronger one over it, an endless one, milk |
 | K6 | a slot that's gone with an item in it | lost item | given back at the first tick; tests: dropped, 2 to 1, 0 in the settings |
 | K7 | an unknown item (its mod left out for a while) | lost item | kept as bytes beside the slots, back when it's known and there's room, else given |
 | K8 | the client's screen and the server's differ | flicker | one each and bound are in the bundle; test in the game with a stack and a cursed ring |
 | K9 | a value set on an item that moved meanwhile | the wrong item changed, or doubled | the same place and item, under the lock |
 | K10 | two values set in one hook, or by two mods | one is lost | applied key by key; tests |
 | K11 | big values | large packets, slow saves | limits, refused with a line |
-| K12 | a `.weld` file that can't be read for a moment | all worn items deleted | the join is refused |
+| K12 | a `.weld` file that can't be read | all worn items deleted | the join is refused, twice in a row too |
+| K14 | a crash between the two files | an item lost or doubled | two versions with hashes; a test stops between the writes, both ways |
+| K15 | a value set on a block's slot, whose item the hook then moves | the value lost | applied at once there |
 | K13 | `on_put_on` takes off and `on_taken_off` puts on | endless | a change made by a hook is seen at the next tick |
 
 ### 8. Budgets
@@ -206,13 +218,13 @@ numbers of the hooks; a resource `worn-context`; exports `call-worn-tick`, `call
 
 | What's stored | In | A mod removed | A slot dropped | Renamed (`migrate_rename`) | An older Weld |
 |---|---|---|---|---|---|
-| Worn items | the player's Weld file, `weld:worn` | its items go, as in a chest | given back | an item's as everywhere; a slot's too | keeps the entry, writes it back |
+| Worn items | the player's Weld file, `weld:worn` | its items go, as in a chest | given back | an item's as everywhere; a slot isn't renamed: its items are given back | keeps the entry, writes it back |
 | Item values | the item's custom data | go | | the key isn't renamed | stay in the item |
 | Creature values | the entity's custom data | go | | the same | stay, not found |
 
-**The removal tool** needs three things: a kind of file more (`FileKind::WeldPlayer`: scan, convert, verify); the **mods' ids** beside the names of their content, since a mod with only
-values has none; and one rule in the walker that takes `weld_item`/`weld_entity` → `<mod>:…` out of stacks and entities everywhere (ender chests, shulker boxes, vehicles, pearls), and
-the emptied compounds with them, so items stack again.
+**The removal tool** needs three things: a kind of file more (`FileKind::WeldPlayer`: scan, convert, verify); the **ids of mods that keep
+values** in the content list (only those, or every mod left out would ask what to do), used when the whole mod is gone; and one rule in the walker that takes `weld_item`/`weld_entity` → `<mod>:…` out of stacks and entities everywhere (ender chests, shulker boxes, vehicles, pearls), and
+the emptied compounds and component with them, so items stack again. For entities that's a field the walker doesn't read today (`custom_data_nbt`), and `weld_values` in chunks not loaded since.
 
 ### 10. Not in 9k
 
@@ -223,7 +235,7 @@ the emptied compounds with them, so items stack again.
 ### 11. Steps
 
 1. **9k-1 Values on items**, `Item::new`, `held`, `wear_out`, and removal by mod id.
-2. **9k-2 Values on creatures**, with the move from `weld_values`.
+2. **9k-2 Values on creatures**.
 3. **9k-3 Slots, only kept**: unreadable files, the store, saving, death, giving back, removal, the commands. No item lost or doubled, tested alone.
 4. **9k-4 What worn things do**: modifiers, effects, hooks, rules, right-click.
 5. **9k-5 The screen**: menu, button, key, tooltip. Example Gems: a ruby ring (two hearts), and the ruby pickaxe counts what it mined.
@@ -240,3 +252,6 @@ the emptied compounds with them, so items stack again.
 
 **Round 1** (two fresh reviewers: facts, and the API): 30 findings, all but a few folded in. The largest: worn things stopped working after a respawn; endless effects swallowed potions; a file
 unreadable for a moment would have deleted what's worn; two values set in one hook lost one; `mob_data`'s old values were forgotten; removal was much smaller on paper than in the code.
+
+**Round 2** (one fresh reviewer): ten findings, all folded in. The largest: writing Weld's file first still loses what's taken off; a value on a block's slot was lost when the hook moved the item; values were
+refused after ordinary wear; the planned hook for the End would have stopped the server.

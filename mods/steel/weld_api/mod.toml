@@ -760,6 +760,16 @@ call_args = true
 async = true
 hook = "player_saving"
 
+# What a dying player wears in extra slots drops with their inventory (step9k.md).
+[[inject]]
+file = "steel-core/src/player/mod.rs"
+target = "Player::die"
+at = "before"
+call = "award_custom_stat"
+count = 1
+fn_args = true
+hook = "died"
+
 # ...and forgotten once the player has left (their saves are done by then).
 [[inject]]
 file = "steel-core/src/server/player_admission.rs"
@@ -875,6 +885,14 @@ target = "decode_player_file"
 file = "steel-core/src/player/player_data_storage/mod.rs"
 visibility = "crate"
 target = "encode_player_file"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "item_to_nbt_bytes"
+[[widen]]
+file = "steel-core/src/player/player_data_storage/mod.rs"
+visibility = "crate"
+target = "item_from_nbt_bytes"
 [[widen]]
 file = "steel-core/src/player/player_data_storage/mod.rs"
 visibility = "crate"

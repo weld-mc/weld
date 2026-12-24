@@ -865,6 +865,10 @@ pub(crate) mod tests {
         let (op, plain) = (m.t.join_op(), m.t.join(PLAIN, "Plain"));
         let op = m.t.player(&op);
         assert!(m.t.run(&m.t.player(&plain), "weld config").is_err(), "ops only");
+        // The same command, and the one part of it that's for everyone (step9k.md).
+        for (command, everyone) in [("weld worn", true), ("weld worn of Plain", false), ("weld worn of Plain clear ring", false), ("weld locate biome x", false)] {
+            assert_eq!(m.t.run(&m.t.player(&plain), command).is_ok(), everyone, "{command}");
+        }
         let run = |command: &str| {
             let (mut execution, mut stop) = m.t.start(&op, command).unwrap();
             let start = Instant::now();

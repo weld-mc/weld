@@ -475,7 +475,7 @@ pub fn register(reg: &mut Registrar) {
 
     // Step 9i: a ruby golem, from its egg or `/summon example_gems:ruby_golem`. It strolls about, fights blazes and whoever hits it, and
     // drops a few rubies. It guards the place where it was made and goes back there, mends itself slowly, and a ruby mends it at once.
-    let home = reg.mob_data::<(i32, i32, i32)>("home");
+    let home = reg.entity_data::<(i32, i32, i32)>("home");
     reg.mob("ruby_golem")
         .size(1.4, 2.7)
         .health(60.0)

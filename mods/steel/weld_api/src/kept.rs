@@ -32,6 +32,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
 
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use simdnbt::FromNbtTag as _;
 use simdnbt::borrow::{BaseNbtCompound, NbtCompound as BorrowedCompound};
 use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
@@ -1034,6 +1036,35 @@ impl Kept {
         left
     }
 
+    /// Puts an item with its values in a slot, as `insert`; returns how many didn't fit.
+    pub fn insert_item(&self, slot: &str, item: super::values::Item) -> i32 {
+        let at = self.layout.slot(slot);
+        let stack = item.stack().unwrap_or_else(|e| panic!("{e}"));
+        let n = stack.count();
+        let left = self.with(|c| self.layout.insert_stack(c.items_mut(), at, stack));
+        self.changed.set(self.changed.get() || left < n);
+        left
+    }
+
+    /// Sets a value of the item in a slot (of a grid, of its first), at once: `ctx.set_value("wand", &charge, 100)`. Read it with
+    /// `charge.get(&ctx.item("wand"))`.
+    pub fn set_value<T: Serialize + DeserializeOwned>(&self, slot: &str, data: &super::values::ItemData<T>, value: T) {
+        if let Some((key, bytes)) = data.bytes(&value) {
+            self.put_value(slot, key, Some(&bytes));
+        }
+    }
+
+    /// Removes one.
+    pub fn remove_value<T: Serialize + DeserializeOwned>(&self, slot: &str, data: &super::values::ItemData<T>) {
+        self.put_value(slot, data.key(), None);
+    }
+
+    fn put_value(&self, slot: &str, key: &str, value: Option<&[u8]>) {
+        let at = self.layout.slot(slot);
+        let changed = self.with(|c| self.layout.put_value(c.items_mut(), at, key, value)).unwrap_or_else(|e| panic!("{e}"));
+        self.changed.set(self.changed.get() || changed);
+    }
+
     /// Moves `n` items from one slot to another, all or nothing: `false` (and nothing moved) when `from` has
     /// fewer or `to` has no room for them.
     pub fn move_items(&self, from: &str, to: &str, n: i32) -> bool {
@@ -1217,6 +1248,14 @@ impl KeptCopy {
     pub(crate) fn insert(&mut self, slot: &str, item: &str, n: i32) -> Result<i32, String> {
         let at = self.layout.find_slot(slot)?;
         self.layout.insert(&mut self.slots, at, item, n)
+    }
+    pub(crate) fn insert_item(&mut self, slot: &str, item: &super::values::Item) -> Result<i32, String> {
+        let at = self.layout.find_slot(slot)?;
+        Ok(self.layout.insert_stack(&mut self.slots, at, item.stack()?))
+    }
+    pub(crate) fn put_value(&mut self, slot: &str, key: &str, value: Option<&[u8]>) -> Result<(), String> {
+        let at = self.layout.find_slot(slot)?;
+        self.layout.put_value(&mut self.slots, at, key, value).map(drop)
     }
     pub(crate) fn move_items(&mut self, from: &str, to: &str, n: i32) -> Result<bool, String> {
         let (from, to) = (self.layout.find_slot(from)?, self.layout.find_slot(to)?);

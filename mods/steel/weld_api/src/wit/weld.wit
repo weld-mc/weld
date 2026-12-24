@@ -70,6 +70,17 @@ interface hooks {
         /// The level (0 without it).
         enchantment: func(id: string) -> s32;
         in-tag: func(tag: string) -> bool;
+        /// Its value for a declared key (`declare-item-data`, 0.1.19), with what this call changed; none when unset.
+        data: func(key: string) -> option<list<u8>>;
+        /// Sets or removes it, when the hook returns, for an item in a hand; nothing (and a warning) for any other.
+        set-data: func(key: string, value: option<list<u8>>);
+    }
+
+    /// An item to make (0.1.19): its name, how many, and its values by declared key.
+    record new-item {
+        name: string,
+        count: s32,
+        values: list<tuple<string, list<u8>>>,
     }
 
     /// A block state.
@@ -125,6 +136,10 @@ interface hooks {
         send(tuple<string, pos>),
         /// The same, to the highest free ground near a column.
         send-to-ground(tuple<string, s32, s32>),
+        /// An item for a player; what doesn't fit drops.
+        give(new-item),
+        /// Uses of the item in its hand.
+        wear-out(tuple<hand, s32>),
     }
 
     /// How a mob's `walk-to` goes (0.1.19).
@@ -139,14 +154,16 @@ interface hooks {
     entity-enchantment: func(id: string, enchantment: string) -> u32;
     entity-effect: func(id: string, effect: string) -> option<tuple<u32, s32>>;
     change-entity: func(id: string, what: entity-change);
+    /// What it has in a hand (0.1.19); none when it's gone or that can't be known now.
+    entity-held: func(id: string, hand: hand) -> option<held-item>;
     /// Whether it's a young one.
     entity-is-baby: func(id: string) -> bool;
     entity-order: func(id: string) -> option<mob-order>;
     /// Whom it fights, by id.
     entity-target: func(id: string) -> option<entity-info>;
-    /// A mod's mob's saved value for a declared key (0.1.19); none when unset or gone.
-    mob-data: func(id: string, key: string) -> option<list<u8>>;
-    set-mob-data: func(id: string, key: string, value: option<list<u8>>);
+    /// An entity's saved value for a declared key (0.1.19); none when unset or gone.
+    entity-data: func(id: string, key: string) -> option<list<u8>>;
+    set-entity-data: func(id: string, key: string, value: option<list<u8>>);
     /// Whether a player, by id, has completed an advancement (0.1.19), as of their last tick; false when they're offline.
     has-advancement: func(player-id: string, advancement: string) -> bool;
 
@@ -171,6 +188,8 @@ interface hooks {
         schedule-tick: func(pos: pos, delay: s32);
         /// Drops items (key, count) as a broken block does.
         drop-items: func(pos: pos, items: list<tuple<string, s32>>);
+        /// Drops an item with its values (0.1.19).
+        drop-item: func(pos: pos, item: new-item);
         /// Rolls a loot table and drops what it gives (0.1.19).
         drop-loot: func(pos: pos, table: string);
         /// Puts a new mob at a block (0.1.19), when the hook returns.
@@ -227,6 +246,10 @@ interface hooks {
         remove: func(slot: string, n: s32) -> s32;
         /// Puts up to `n` of `item` in; returns how many didn't fit.
         insert: func(slot: string, item: string, n: s32) -> s32;
+        /// Puts an item with its values in (0.1.19); returns how many didn't fit.
+        insert-item: func(slot: string, item: new-item) -> s32;
+        /// Sets or removes a value of the item in a slot, at once (0.1.19).
+        set-item-data: func(slot: string, key: string, value: option<list<u8>>);
         /// Moves `n`, all or nothing.
         move-items: func(%from: string, to: string, n: s32) -> bool;
         /// Turns `n` of one slot into `m` of `item` in another, both or neither.
@@ -376,6 +399,10 @@ interface hooks {
         remove: func(slot: string, n: s32) -> s32;
         /// Puts up to `n` of `item` in; returns how many didn't fit.
         insert: func(slot: string, item: string, n: s32) -> s32;
+        /// Puts an item with its values in (0.1.19); returns how many didn't fit.
+        insert-item: func(slot: string, item: new-item) -> s32;
+        /// Sets or removes a value of the item in a slot, at once (0.1.19).
+        set-item-data: func(slot: string, key: string, value: option<list<u8>>);
         /// Moves `n`, all or nothing.
         move-items: func(%from: string, to: string, n: s32) -> bool;
         /// Turns `n` of one slot into `m` of `item` in another, both or neither (0.1.18).
@@ -1178,8 +1205,10 @@ interface registrar {
     /// Declares a chunk or block data key (a separate enum: a new case would change `data-scope` for older mods).
     enum place-scope { chunk, block }
     declare-place-data: func(scope: place-scope, key: string);
-    /// Declares a key kept with the mods' mobs (0.1.19).
-    declare-mob-data: func(key: string);
+    /// Declares a key kept with entities (0.1.19).
+    declare-entity-data: func(key: string);
+    /// Declares a key kept on items (0.1.19).
+    declare-item-data: func(key: string);
     /// Declares a permission, `<mod id>.<name>` (0.1.16): lowercase letters, digits, `_` and `-`, dots between
     /// parts, once per mod; not under `command`, which the mod's commands use.
     declare-permission: func(name: string);

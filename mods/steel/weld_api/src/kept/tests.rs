@@ -149,6 +149,7 @@ pub(crate) fn register_test_blocks(reg: &mut Registrar<'_>) {
         reg.block("crate").copy_of("minecraft:stone").drops(Loot::itself()).keeps(grid).number("charge", 100).keeps_items_when_broken().register();
     reg.block_item(crate_block);
     // Gives and takes, and pulls from one above it. `hello_wasm` has the same.
+    let charge = reg.item_data::<i32>("charge");
     let _ = reg
         .block("depot")
         .copy_of("minecraft:stone")
@@ -160,8 +161,21 @@ pub(crate) fn register_test_blocks(reg: &mut Registrar<'_>) {
         .accepts("minecraft:coal")
         .number("heat", 10_000)
         .number("power", 100)
-        .on_used(|ctx| {
+        .on_used(move |ctx| {
             let kept = ctx.kept().expect("it keeps something");
+            // Values on items (step 9k-1): a slot's at once, the hand's after the hook.
+            if ctx.held().is("minecraft:feather") {
+                let had = charge.get(&kept.item("coal"));
+                match had {
+                    None => {
+                        kept.insert_item("coal", crate::mods::weld_api::values::Item::new("minecraft:coal").count(2).with(&charge, 1));
+                    }
+                    Some(3) => kept.remove_value("coal", &charge),
+                    Some(n) => kept.set_value("coal", &charge, n + 1),
+                }
+                charge.set(&ctx.held(), had.unwrap_or(0) * 10);
+                return Used::Handled;
+            }
             let moved = if ctx.held().is("minecraft:stick") { ctx.give("items", 10) } else { ctx.put_held("items", 5) };
             let cooked = kept.cooked("smelting", "items").map_or(0, |c| c.ticks + c.count + c.item.len() as i32);
             kept.set_data("heat", 1000 * moved + cooked + kept.fuel_ticks("items") + kept.slots("items").len() as i32);

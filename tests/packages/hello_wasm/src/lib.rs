@@ -94,7 +94,7 @@ pub fn register(reg: &mut Registrar) {
     let jolt = reg.effect("jolt").name("A Jolt").instant(|ctx| ctx.entity().hurt("minecraft:magic", ctx.level() as f32)).register();
     let _ = reg.potion("odd").effect(dizzy, 100, 2).effect(jolt, 1, 3).name("Oddness").register();
     // A mob (step 9i-1), and its code (9i-4): fed, it remembers how much, heals by it, and goes somewhere.
-    let fed = reg.mob_data::<i32>("fed");
+    let fed = reg.entity_data::<i32>("fed");
     let bug = reg
         .mob("glow_bug")
         .kind(MobKind::Monster)
@@ -271,6 +271,7 @@ pub fn register(reg: &mut Registrar) {
         .register();
     let kept = reg.block("crate").copy_of("minecraft:stone").drops(Loot::itself()).keeps(grid).number("charge", 100).keeps_items_when_broken().register();
     reg.block_item(kept);
+    let charge = reg.item_data::<i32>("charge");
     let _ = reg
         .block("depot")
         .copy_of("minecraft:stone")
@@ -282,8 +283,21 @@ pub fn register(reg: &mut Registrar) {
         .accepts("minecraft:coal")
         .number("heat", 10_000)
         .number("power", 100)
-        .on_used(|ctx| {
+        .on_used(move |ctx| {
             let kept = ctx.kept().expect("it keeps something");
+            // Values on items (step 9k-1): a slot's at once, the hand's after the hook.
+            if ctx.held().is("minecraft:feather") {
+                let had = charge.get(&kept.item("coal"));
+                match had {
+                    None => {
+                        kept.insert_item("coal", Item::new("minecraft:coal").count(2).with(&charge, 1));
+                    }
+                    Some(3) => kept.remove_value("coal", &charge),
+                    Some(n) => kept.set_value("coal", &charge, n + 1),
+                }
+                charge.set(&ctx.held(), had.unwrap_or(0) * 10);
+                return Used::Handled;
+            }
             let moved = if ctx.held().is("minecraft:stick") { ctx.give("items", 10) } else { ctx.put_held("items", 5) };
             let cooked = kept.cooked("smelting", "items").map_or(0, |c| c.ticks + c.count + c.item.len() as i32);
             kept.set_data("heat", 1000 * moved + cooked + kept.fuel_ticks("items") + kept.slots("items").len() as i32);
@@ -517,6 +531,19 @@ pub fn register(reg: &mut Registrar) {
         if ev.from() != ev.to() {
             ev.give("minecraft:map", 2);
         }
+    });
+    // Values on items, and wear (step 9k-1).
+    reg.on_item_use(move |ev| {
+        if !ev.held().is("minecraft:clock") {
+            return UseVerdict::Pass;
+        }
+        charge.update(&ev.held(), |c| *c = Some(c.unwrap_or(0) + 1));
+        // Seen in the same call, by the other way to the same item too.
+        let now = ev.player().held(Hand::Main).and_then(|held| charge.get(&held));
+        ev.player().wear_out(Hand::Off, 3);
+        ev.player().give(Item::new("minecraft:compass").with(&charge, now.unwrap_or(0) * 100));
+        ev.world().drop_item(ev.pos(), Item::new("minecraft:stick").count(4).with(&charge, 7));
+        UseVerdict::Pass
     });
 }
 

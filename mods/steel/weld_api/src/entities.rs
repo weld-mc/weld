@@ -8,9 +8,12 @@ use std::sync::Arc;
 
 use steel_registry::attribute::AttributeRef;
 use steel_registry::damage_type::DamageTypeRef;
+use steel_registry::equipment::EquipmentSlot;
+use steel_registry::item_stack::ItemStack;
 use steel_registry::mob_effect::MobEffectRef;
 use steel_registry::{REGISTRY, RegistryExt as _};
 use steel_utils::Identifier;
+use steel_utils::types::InteractionHand;
 use uuid::Uuid;
 
 use crate::entity::damage::DamageSource;
@@ -19,6 +22,7 @@ use crate::world::World;
 
 use super::attributes::Change;
 use super::events_ii::EntityView;
+use super::hooks::Hand;
 use super::mob_code::{LookAt, Tell};
 use super::mobs::Order;
 use super::sounds::did_you_mean;
@@ -40,6 +44,12 @@ pub(crate) enum Do {
     Tell(super::mob_code::Tell),
     /// To another dimension, or elsewhere in this one (`dimensions::send`).
     Send { dimension: String, to: super::dimensions::To },
+    /// A value of the item in its hand, if it's still the one seen (`values`).
+    Value { hand: InteractionHand, seen: ItemStack, key: &'static str, value: Option<Vec<u8>> },
+    /// Wear of the item in its hand.
+    WearOut { hand: InteractionHand, n: i32 },
+    /// Items for a player.
+    Give(ItemStack),
 }
 
 /// The same with names, as the interface has it.
@@ -59,6 +69,8 @@ pub(crate) enum Ask {
     Attack(String),
     Stop,
     Send { dimension: String, to: super::dimensions::To },
+    WearOut { hand: Hand, n: i32 },
+    Give(super::values::Item),
 }
 
 macro_rules! find {
@@ -102,6 +114,8 @@ impl Ask {
             Self::Attack(id) => Do::Tell(Tell::Attack(uuid(&id)?)),
             Self::Stop => Do::Tell(Tell::Stop),
             Self::Send { dimension, to } => Do::Send { dimension, to },
+            Self::WearOut { hand, n } => Do::WearOut { hand: if hand == Hand::Main { InteractionHand::MainHand } else { InteractionHand::OffHand }, n },
+            Self::Give(item) => Do::Give(item.stack()?),
         })
     }
 }
@@ -174,8 +188,30 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
         }
         return;
     }
+    if let Do::Give(stack) = what {
+        if let Some(player) = entity.as_player().filter(|_| !stack.is_empty()) {
+            player.add_item_or_drop(stack, crate::player::player_inventory::Prediction::ServerOnly);
+        }
+        return;
+    }
     let Some(living) = entity.as_living_entity() else { return };
+    let slot = |hand| if hand == InteractionHand::MainHand { EquipmentSlot::MainHand } else { EquipmentSlot::OffHand };
     match what {
+        Do::Value { hand, seen, key, value } => {
+            living.with_equipment_slot_mut(slot(hand), &mut |stack| super::values::apply(stack, &seen, key, value.as_deref()));
+        }
+        Do::WearOut { hand, n } if n > 0 => {
+            let (free, mut broke) = (living.has_infinite_materials(), None);
+            living.with_equipment_slot_mut(slot(hand), &mut |stack| {
+                let item = stack.item;
+                if stack.hurt_and_break(n, free) {
+                    broke = Some(item);
+                }
+            });
+            if let Some(item) = broke {
+                living.on_equipped_item_broken(item, slot(hand));
+            }
+        }
         Do::Effect { effect, ticks, level } => {
             // Levels count from 1, as players see them; below 0 ticks is for good.
             let amplifier = i32::try_from(level.clamp(1, 256) - 1).unwrap_or(0);
@@ -198,7 +234,7 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
             entity.hurt(world, &source, amount);
         }
         Do::Attribute { attribute, name, to, lasting } => super::attributes::change(living, owner, attribute, &name, to, lasting),
-        Do::Advancement { .. } | Do::Play { .. } | Do::Tell(_) | Do::Send { .. } => {}
+        Do::WearOut { .. } | Do::Advancement { .. } | Do::Play { .. } | Do::Tell(_) | Do::Send { .. } | Do::Give(_) => {}
     }
 }
 
@@ -275,6 +311,16 @@ impl EntityView<'_> {
     /// Ends an effect, when the hook returns.
     pub fn end_effect(&self, effect: impl AsRef<str>) {
         self.ask(Ask::EndEffect(effect.as_ref().to_owned()));
+    }
+    /// Gives a player an item, with its values, when the hook returns: `ev.player().give(Item::new("gems:wand").with(&charge, 100))`. What
+    /// doesn't fit drops at their feet. Nothing for anyone else.
+    pub fn give(&self, item: super::values::Item) {
+        self.ask(Ask::Give(item));
+    }
+    /// Wears the item in a hand by `n` uses, when the hook returns, as using it does: Unbreaking spares some, it breaks at the end, and
+    /// not in Creative.
+    pub fn wear_out(&self, hand: Hand, n: i32) {
+        self.ask(Ask::WearOut { hand, n });
     }
     /// Heals it, when the hook returns: 2.0 is one heart. The dead stay dead.
     pub fn heal(&self, amount: f32) {

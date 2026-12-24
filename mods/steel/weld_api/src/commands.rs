@@ -30,7 +30,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use simdnbt::owned::NbtTag;
-use steel_registry::items::ItemRef;
 use steel_utils::nbt::to_canonical_snbt;
 use steel_utils::text::DisplayResolutor;
 use text_components::TextComponent;
@@ -1006,7 +1005,7 @@ fn run(
     answer.map_err(red)
 }
 
-fn seen(entities: Vec<SharedEntity>) -> Vec<(SharedEntity, [ItemRef; 2])> {
+fn seen(entities: Vec<SharedEntity>) -> Vec<(SharedEntity, super::events_ii::Hands)> {
     entities
         .into_iter()
         .map(|e| {
@@ -1158,7 +1157,7 @@ pub(crate) enum Value {
     Rotation([f32; 2]),
     Players(Vec<OnlinePlayer>),
     /// Each with what it holds, read before the mod is entered (`EntityView::of`).
-    Entities(Vec<(SharedEntity, [ItemRef; 2])>),
+    Entities(Vec<(SharedEntity, super::events_ii::Hands)>),
     Profiles(Vec<Profile>),
     Names(Vec<String>),
     Block(State),
@@ -1466,7 +1465,7 @@ impl CommandArgs {
     pub fn opt_entities(&self, name: &str) -> Result<Option<Vec<EntityView<'_>>>, CommandError> {
         match self.value(name, "entities")? {
             None => Ok(None),
-            Some(Value::Entities(v)) => Ok(Some(v.iter().map(|(e, hands)| EntityView { seen: super::events_ii::Seen::Lent(e.as_ref()), hands: *hands }).collect())),
+            Some(Value::Entities(v)) => Ok(Some(v.iter().map(|(e, hands)| EntityView { seen: super::events_ii::Seen::Lent(e.as_ref()), hands: hands.clone() }).collect())),
             Some(other) => Err(self.wrong(name, "entities", other.shape())),
         }
     }
