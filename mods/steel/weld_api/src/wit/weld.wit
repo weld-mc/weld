@@ -95,7 +95,18 @@ interface hooks {
         with-property: func(name: string, value: string) -> option<block-state>;
         /// Whether the block is in a tag, by its full name (0.1.19).
         in-tag: func(tag: string) -> bool;
+        /// Its number, the same for as long as the server runs (0.1.19).
+        number: func() -> u32;
     }
+
+    /// The state with a number, and what it is: its block, and each property with its value (0.1.19). The latter never changes while the
+    /// server runs, so a mod need ask only once.
+    state-numbered: func(number: u32) -> block-state;
+    state-about: func(number: u32) -> tuple<string, list<tuple<string, string>>>;
+
+    /// A tick for one block (0.1.19), with what nearly every hook asks: where it is, and its state's number.
+    record tick { hook: u32, random: bool, at: pos, state: u32, ctx: tick-context }
+    record block-tick { hook: u32, at: pos, state: u32, ctx: block-context }
 
     /// A block's default state, as "minecraft:redstone_lamp"; none if there's no such block (0.1.2).
     state-of: func(block: string) -> option<block-state>;
@@ -1639,7 +1650,7 @@ world weld-mod {
     import registrar;
     import log;
     import hooks;
-    use hooks.{pos, block-state, placing-context, use-context, drops-context, placed-context, neighbor-context, tick-context, block-context, used, drops};
+    use hooks.{pos, block-state, placing-context, use-context, drops-context, placed-context, neighbor-context, tick-context, block-context, tick, block-tick, used, drops};
     use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event, menu-context, key-context, message-context};
     use hooks.{damage-event, hurt-event, server-event, use-event, use-verdict, chat-event, player-event, happens, happening};
     use hooks.{command-event, suggest-context, effect-context, worn-context, mob-context, mob-use-context};
@@ -1664,6 +1675,9 @@ world weld-mod {
     export call-random-ticks: func(ticks: list<tuple<u32, tick-context>>);
     /// A world tick's `on-block-tick`s of this mod's blocks, in one call (0.1.18), as `call-random-ticks`.
     export call-block-ticks: func(ticks: list<tuple<u32, block-context>>);
+    /// Both with more in them (0.1.19), and `call-tick` in one with the random ones; without these, the three above run.
+    export call-ticks: func(ticks: list<tick>);
+    export call-working-blocks: func(ticks: list<block-tick>);
     /// The game events' handlers (0.1.3), by number.
     export call-block-break: func(hook: u32, ev: borrow<break-event>) -> verdict;
     export call-block-broken: func(hook: u32, ev: borrow<broken-event>);

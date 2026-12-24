@@ -38,20 +38,12 @@ fn level(entity: &dyn Entity, name: &str) -> u32 {
     let slots = EquipmentSlot::ALL.into_iter().filter(|slot| it.matching_slot(*slot));
     if let Some(player) = entity.as_player() {
         // Read while a mod runs, so a lock another thread holds isn't waited for (as `events_ii::hands_inside`).
-        let inventory = (0..20).find_map(|n| {
-            if n > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            player.inventory.try_lock()
-        });
+        let inventory = super::events_ii::patiently(|| player.inventory.try_lock());
         return inventory.map_or(0, |inv| slots.map(|slot| on(inv.get_ref(slot))).max().unwrap_or(0));
     }
     let Some(living) = entity.as_living_entity() else { return 0 };
-    let mut best = 0;
-    for slot in slots {
-        living.with_equipment_slot(slot, &mut |stack| best = best.max(on(stack)));
-    }
-    best
+    let equipment = super::events_ii::patiently(|| living.living_base().equipment().try_lock());
+    equipment.map_or(0, |e| slots.map(|slot| on(e.get_ref(slot))).max().unwrap_or(0))
 }
 
 impl EntityView<'_> {

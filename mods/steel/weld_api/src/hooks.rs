@@ -256,6 +256,21 @@ impl State {
         Self { state: steel_registry::vanilla_blocks::AIR.default_state() }
     }
 
+    /// Its number while the server runs, for packages.
+    pub(super) const fn number(self) -> u32 {
+        self.state.0 as u32
+    }
+
+    /// The state with a number; air for one that isn't any's.
+    pub(super) fn numbered(number: u32) -> Self {
+        u16::try_from(number).ok().map(BlockStateId).filter(|&s| REGISTRY.blocks.by_state_id(s).is_some()).map_or_else(Self::air, |state| Self { state })
+    }
+
+    /// Its block, and each property with its value.
+    pub(super) fn about(self) -> (String, Vec<(String, String)>) {
+        (self.block(), REGISTRY.blocks.properties(self.state).map(|(name, value)| (name.to_owned(), value.to_owned())).collect())
+    }
+
     /// The block at `pos` in `world`.
     pub(super) fn at(world: &Arc<SteelWorld>, pos: Pos) -> Self {
         Self { state: world.get_block_state(pos.into()) }
@@ -1090,6 +1105,7 @@ struct Spent {
     suggest_time: Duration,
     /// The last per-call warning (commands, suggestions): at most once a minute.
     last_call_warning: Option<Instant>,
+    last_wait_warning: Option<Instant>,
 }
 
 /// How a call's time counts (api.md 9d).
@@ -1122,21 +1138,17 @@ pub(crate) enum CommandRun<R> {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
     /// Over this in one tick: a warning in the log (at most once a minute per mod).
-    budget: Duration,
+    pub(crate) budget: Duration,
     /// Over this in one tick: a failure.
     pub(crate) limit: Duration,
     /// Over the budget this many ticks in a row: a failure.
-    ticks: u32,
+    pub(crate) ticks: u32,
 }
 
 impl Limits {
     pub(crate) fn from_settings() -> Self {
-        let s = super::companion::settings();
-        Self {
-            budget: Duration::from_millis(s.tick_budget_ms),
-            limit: Duration::from_millis(s.tick_limit_ms),
-            ticks: s.over_budget_ticks,
-        }
+        let (budget, limit, ticks) = super::companion::limits();
+        Self { budget: Duration::from_millis(budget), limit: Duration::from_millis(limit), ticks }
     }
 }
 
@@ -1160,6 +1172,18 @@ impl Spent {
             );
         }
         None
+    }
+
+    /// A hook that had to wait until the mod was done in another world: not the mod's time, but the server's all the same.
+    fn waited(&mut self, id: &str, hook: &str, waited: Duration, limits: Limits) {
+        if waited > limits.budget && self.last_wait_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            self.last_wait_warning = Some(Instant::now());
+            log::warn!(
+                "[Weld API] mod `{id}`: `{hook}` waited {} ms because the mod was busy in another world, so both worlds were held up. \
+                 This warning repeats at most once a minute.",
+                waited.as_millis()
+            );
+        }
     }
 
     /// Whether this tick's suggestion calls are over the budget already (the next one is skipped).
@@ -1487,10 +1511,17 @@ impl ModRef {
         if self.is_off() {
             return None;
         }
-        let mut guarded = self.0.lock.lock();
+        let mut waited = Duration::ZERO;
+        let mut guarded = self.0.lock.try_lock().unwrap_or_else(|| {
+            let start = Instant::now();
+            let guarded = self.0.lock.lock();
+            waited = start.elapsed();
+            guarded
+        });
         if self.is_off() {
             return None;
         }
+        guarded.spent.waited(self.id(), hook, waited, limits);
         // Timed after the lock: waiting for another call into the mod isn't the mod's time.
         let tick = TICK.load(Ordering::Relaxed);
         let left = if timing == Timing::PerTick { guarded.spent.left(tick, limits) } else { limits.limit };
@@ -1640,6 +1671,44 @@ mod tests {
     use crate::bootstrap::init_globals;
     use crate::test_support::fresh_test_world;
 
+    /// What each part of a call costs (step10.md §2). Run at `opt-level = 3`, by name, with `--test-threads=1`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn call_parts_timing() {
+        init_globals();
+        let time = |what: &str, f: &mut dyn FnMut()| {
+            const N: u32 = 1_000_000;
+            let mut runs: Vec<f64> = (0..7)
+                .map(|_| {
+                    let start = Instant::now();
+                    (0..N).for_each(|_| f());
+                    start.elapsed().as_nanos() as f64 / f64::from(N)
+                })
+                .collect();
+            runs.sort_by(f64::total_cmp);
+            println!("part: {what}: {:.1} ns", runs[3]);
+        };
+        let mod_ref = ModRef::of("test_parts");
+        let fixture = fresh_test_world("weld_call_parts");
+        let world = &fixture.world;
+        crate::test_support::insert_ready_full_chunk(world, steel_utils::ChunkPos::new(0, 0));
+        let pos = BlockPos::new(1, 64, 1);
+        let held = ItemStack::new(&vanilla_items::DIAMOND_SWORD);
+        time("the clock, once", &mut || _ = std::hint::black_box(Instant::now()));
+        time("the settings", &mut || _ = std::hint::black_box(Limits::from_settings()));
+        time("the lock", &mut || _ = std::hint::black_box(mod_ref.0.lock.lock()));
+        time("catching a panic", &mut || _ = std::hint::black_box(catch_unwind(AssertUnwindSafe(|| std::hint::black_box(1)))));
+        time("the change list", &mut || {
+            super::super::writes::open(64);
+            _ = std::hint::black_box(super::super::writes::close());
+        });
+        time("a block read in the world", &mut || _ = std::hint::black_box(world.get_block_state(pos)));
+        time("a stack copied", &mut || _ = std::hint::black_box(held.clone()));
+        time("a whole call", &mut || _ = std::hint::black_box(mod_ref.enter("test", Limits::from_settings(), |_| Ok(1))));
+        time("a whole call that may change things", &mut || _ = std::hint::black_box(mod_ref.enter_writing("test", Limits::from_settings(), |_| Ok(1))));
+        super::super::companion::tests::limits_timing();
+    }
+
     #[test]
     fn a_hook_runs_and_no_mod_runs_inside_one() {
         let a = ModRef::of("test_inside_a");
@@ -1676,6 +1745,26 @@ mod tests {
             t.join().unwrap();
         }
         assert_eq!(most.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_long_wait_for_a_mod_is_told() {
+        let m = ModRef::of("test_long_wait");
+        let (inside, is_inside) = std::sync::mpsc::channel();
+        let warned = || m.0.lock.lock().spent.last_wait_warning.is_some();
+        assert_eq!(m.call("quick", || 1), Some(1));
+        assert!(!warned());
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                m.call("slow", || {
+                    inside.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(200));
+                })
+            });
+            is_inside.recv().unwrap();
+            assert_eq!(m.call("other", || 2), Some(2), "it runs, only later");
+        });
+        assert!(warned());
     }
 
     #[test]

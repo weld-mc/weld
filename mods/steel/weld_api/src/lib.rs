@@ -68,6 +68,7 @@ mod woodwork;
 pub use woodwork::strip;
 mod block_states;
 mod own_states;
+mod compiled;
 mod seats;
 pub mod bundle;
 pub mod client_check;

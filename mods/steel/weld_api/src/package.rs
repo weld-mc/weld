@@ -2250,6 +2250,8 @@ fn engine() -> &'static Engine {
     ENGINE.get_or_init(|| {
         let mut config = Config::new();
         config.epoch_interruption(true);
+        // Bookkeeping for calls that wait for each other, which Weld has none of.
+        config.concurrency_support(false);
         Engine::new(&config).expect("wasmtime's default settings are valid")
     })
 }
@@ -2287,11 +2289,9 @@ pub(crate) struct Live {
     instance: wasmtime::component::Instance,
     /// The hook exports found so far, typed: finding one by name and checking its type costs more than the call.
     exports: Vec<(&'static str, Box<dyn std::any::Any + Send + Sync>)>,
-    /// `call-random-ticks`, once looked for: `None` inside for a package built before 0.1.3.
-    random_ticks: Option<Option<RandomTicksFunc>>,
+    /// Which exports it has, of those that packages built for an older weld_api lack.
+    has: Vec<(&'static str, bool)>,
 }
-
-type RandomTicksFunc = wasmtime::component::TypedFunc<(Vec<(u32, Resource<TickCall>)>,), ()>;
 
 impl std::fmt::Debug for Live {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2301,10 +2301,10 @@ impl std::fmt::Debug for Live {
 
 /// Compiles a package and runs its `register`, returning what it asked for, its weld_api version, and
 /// the instance, kept running for its hooks.
-fn run_register(package: &Package, owner: &'static str, settings: &mut super::settings_file::ModSettings) -> Result<(Vec<Op>, String, Live), String> {
+fn run_register(package: &Package, owner: &'static str, settings: &mut super::settings_file::ModSettings, compiled: &mut super::compiled::Cache) -> Result<(Vec<Op>, String, Live), String> {
     let engine = engine();
     let wasm = package.wasm.as_deref().ok_or("it has no code")?;
-    let component = Component::new(engine, wasm).map_err(|e| format!("its code doesn't load: {e:#}"))?;
+    let component = compiled.component(engine, wasm).map_err(|e| format!("its code doesn't load: {e:#}"))?;
     let api = check_imports(engine, &component, &package.manifest)?;
     let linker = linker(engine, &component).map_err(|e| format!("linking: {e:#}"))?;
     let stdout = LogPipe::new(owner, false);
@@ -2356,7 +2356,7 @@ fn run_register(package: &Package, owner: &'static str, settings: &mut super::se
         return Err(format!("used the interface wrongly: {m}"));
     }
     let ops = std::mem::take(&mut state.ops);
-    Ok((ops, api, Live { store, instance, exports: Vec::new(), random_ticks: None }))
+    Ok((ops, api, Live { store, instance, exports: Vec::new(), has: Vec::new() }))
 }
 
 /// Why a call into a package failed: the mod's panic message if it printed one, or the trap.
@@ -2718,6 +2718,12 @@ impl State {
 }
 
 impl weld::api::hooks::Host for State {
+    fn state_numbered(&mut self, number: u32) -> Resource<BlockView> {
+        self.lend(BlockView::numbered(number))
+    }
+    fn state_about(&mut self, number: u32) -> (String, Vec<(String, String)>) {
+        BlockView::numbered(number).about()
+    }
     fn state_of(&mut self, block: String) -> Option<Resource<BlockView>> {
         let state = BlockView::of(&block)?;
         Some(self.lend(state))
@@ -3248,6 +3254,9 @@ impl weld::api::hooks::HostBlockState for State {
     fn in_tag(&mut self, r: Resource<BlockView>, tag: String) -> bool {
         self.lent(&r).is_some_and(|b| b.in_tag(&tag))
     }
+    fn number(&mut self, r: Resource<BlockView>) -> u32 {
+        self.lent(&r).map_or(0, |b| b.number())
+    }
     fn drop(&mut self, r: Resource<BlockView>) -> wasmtime::Result<()> {
         self.table.delete(r)?;
         Ok(())
@@ -3558,6 +3567,15 @@ impl Live {
         // The epoch advances every millisecond (`start_ticker`); at least one, so a call can start.
         self.store.set_epoch_deadline(u64::try_from(left.as_millis()).unwrap_or(u64::MAX).max(1));
     }
+
+    fn has(&mut self, export: &'static str) -> bool {
+        if let Some((_, has)) = self.has.iter().find(|(name, _)| *name == export) {
+            return *has;
+        }
+        let has = self.instance.get_func(&mut self.store, export).is_some();
+        self.has.push((export, has));
+        has
+    }
 }
 
 /// Calls a package's `call-used`/`call-drops` export with a lent context: sets the call's deadline, runs
@@ -3772,44 +3790,41 @@ pub(crate) fn call_neighbor_changed(live: Option<&mut Live>, n: u32, ctx: &super
 /// A WebAssembly mod's `on_scheduled_tick` (or, `random`, `on_random_tick`) hook number `n`.
 pub(crate) fn call_tick(live: Option<&mut Live>, random: bool, n: u32, ctx: &super::hooks::TickContext<'_>) -> Result<(), String> {
     let kept = ctx.kept().map(super::kept::Kept::copy);
-    let call = TickCall { world: Arc::clone(ctx.world), owner: ctx.owner, pos: ctx.pos, state: ctx.state, kept };
-    let ((), call): ((), TickCall) = call_hook(live, "call-tick", call, |c| (n, random, c))?;
-    put_back(ctx.kept(), call.kept.as_ref());
+    call_ticks(live, random, vec![(n, tick_call(ctx, kept.clone()))])?;
+    put_back(ctx.kept(), kept.as_ref());
     Ok(())
 }
 
-/// A world tick's random ticks on one package's blocks, in one call (`hooks::run_random_ticks`). The contexts are
-/// handed over owned; the guest drops each after its hook. A package built before 0.1.3 has no
-/// `call-random-ticks`: each runs through `call-tick` instead.
+fn tick_call(ctx: &super::hooks::TickContext<'_>, kept: Option<SharedCopy>) -> TickCall {
+    TickCall { world: Arc::clone(ctx.world), owner: ctx.owner, pos: ctx.pos, state: ctx.state, kept }
+}
+
+/// A world tick's random ticks on one package's blocks, in one call (`hooks::run_random_ticks`).
 pub(crate) fn call_random_ticks(live: Option<&mut Live>, ticks: &[(u32, super::hooks::TickContext<'_>, Option<SharedCopy>)]) -> Result<(), String> {
+    call_ticks(live, true, ticks.iter().map(|(n, ctx, kept)| (*n, tick_call(ctx, kept.clone()))).collect())
+}
+
+/// Ticks in one call. The contexts are handed over owned; the guest drops each after its hook. A package built before 0.1.19 has no
+/// `call-ticks` and gets them bare, one built before 0.1.3 one by one.
+fn call_ticks(live: Option<&mut Live>, random: bool, ticks: Vec<(u32, TickCall)>) -> Result<(), String> {
     let live = live.ok_or("it has no running WebAssembly instance")?;
-    let func = *live.random_ticks.get_or_insert_with(|| live.instance.get_typed_func(&mut live.store, "call-random-ticks").ok());
-    let Some(func) = func else {
-        // Such a package can't ask for what its blocks keep either.
-        for (n, ctx, _) in ticks {
-            call_tick(Some(&mut *live), true, *n, ctx)?;
-        }
-        return Ok(());
-    };
-    let state = live.store.data_mut();
-    let list: Vec<_> = ticks
-        .iter()
-        .map(|(n, c, kept)| (*n, state.lend(TickCall { world: Arc::clone(c.world), owner: c.owner, pos: c.pos, state: c.state, kept: kept.clone() })))
-        .collect();
-    state.stdout.start_call();
-    state.stderr.start_call();
-    let result = func.call(&mut live.store, (list,));
-    let state = live.store.data_mut();
-    state.stdout.end_call();
-    state.stderr.end_call();
-    if !state.ops.is_empty() {
-        state.ops.clear();
-        return Err("it called the registrar from a hook, after registration ended".to_owned());
+    if live.has("call-ticks") {
+        let state = live.store.data_mut();
+        let list: Vec<_> = ticks
+            .into_iter()
+            .map(|(hook, c)| weld::api::hooks::Tick { hook, random, at: hook_wire::pos(c.pos), state: c.state.number(), ctx: state.lend(c) })
+            .collect();
+        return call_export(live, "call-ticks", (list,));
     }
-    if let Some(m) = state.misuse.pop() {
-        return Err(m);
+    if random && live.has("call-random-ticks") {
+        let state = live.store.data_mut();
+        let list: Vec<_> = ticks.into_iter().map(|(n, c)| (n, state.lend(c))).collect();
+        return call_export(live, "call-random-ticks", (list,));
     }
-    result.map_err(|e| failure(&e, &live.store.data().stderr.recent()))
+    for (n, call) in ticks {
+        let ((), _): ((), TickCall) = call_hook(Some(&mut *live), "call-tick", call, |c| (n, random, c))?;
+    }
+    Ok(())
 }
 
 /// A world tick's `on_block_tick`s of one package's blocks, in one call (`kept::run_block_ticks`): each hook's number, its
@@ -3821,9 +3836,14 @@ pub(crate) fn call_block_ticks(
     ticks: Vec<(u32, super::hooks::Pos, BlockView, SharedCopy)>,
 ) -> Result<(), String> {
     let live = live.ok_or("it has no running WebAssembly instance")?;
+    let more = live.has("call-working-blocks");
     let state = live.store.data_mut();
-    let list: Vec<(u32, Resource<BlockCall>)> =
-        ticks.into_iter().map(|(n, pos, block, kept)| (n, state.lend(BlockCall { world: Arc::clone(world), owner, pos, state: block, kept }))).collect();
+    let lent = ticks.into_iter().map(|(n, pos, block, kept)| (n, pos, block, state.lend(BlockCall { world: Arc::clone(world), owner, pos, state: block, kept })));
+    if more {
+        let list: Vec<_> = lent.map(|(hook, pos, block, ctx)| weld::api::hooks::BlockTick { hook, at: hook_wire::pos(pos), state: block.number(), ctx }).collect();
+        return call_export(live, "call-working-blocks", (list,));
+    }
+    let list: Vec<(u32, Resource<BlockCall>)> = lent.map(|(n, _, _, ctx)| (n, ctx)).collect();
     call_export(live, "call-block-ticks", (list,))
 }
 
@@ -5377,13 +5397,13 @@ fn start_ticker() {
 }
 
 /// Loads one already-read package: runs its `register` and replays it into `reg` as mod `id`.
-fn load_one(reg: &mut Registrar<'_>, package: Package) {
+fn load_one(reg: &mut Registrar<'_>, package: Package, compiled: &mut super::compiled::Cache) {
     let owner: &'static str = Box::leak(package.manifest.id.clone().into_boxed_str());
     reg.owner = owner;
     reg.out.mods.push(owner);
     // A data-only package registers nothing: its files are read with the other mods' (`data`).
     let ran = match &package.wasm {
-        Some(_) => run_register(&package, owner, reg.settings.of(owner)).map(|(ops, api, live)| (Some((ops, live)), api)),
+        Some(_) => run_register(&package, owner, reg.settings.of(owner), compiled).map(|(ops, api, live)| (Some((ops, live)), api)),
         None => Ok((None, package.manifest.weld_api.clone())),
     };
     match ran {
@@ -5455,15 +5475,17 @@ pub(crate) fn load_dir(reg: &mut Registrar<'_>, dir: &Path, woven: &[&str], inst
 }
 
 fn load_packages(reg: &mut Registrar<'_>, packages: Vec<Package>, woven: &[&str]) {
+    let mut compiled = super::compiled::Cache::of_server();
     if packages.is_empty() {
-        return;
+        return compiled.clean();
     }
     let (ordered, errors) = load_order(packages, woven);
     reg.errors.extend(errors);
     start_ticker();
     for p in ordered {
-        load_one(reg, p);
+        load_one(reg, p, &mut compiled);
     }
+    compiled.clean();
 }
 
 /// A step of a chunk's making, from a package.
@@ -5663,6 +5685,35 @@ pub(crate) mod tests {
             return None;
         };
         Some(std::fs::read(Path::new(&dir).join(name)).unwrap_or_else(|e| panic!("reading test package {name}: {e}")))
+    }
+
+    /// From the cache a package is the same one: it registers, and its code runs (step10.md, 10-1).
+    #[test]
+    fn a_package_from_the_cache_runs() {
+        use crate::mods::weld_api::compiled::Cache;
+        use crate::mods::weld_api::hooks::{Limits, ModRef};
+
+        let _serial = one_at_a_time();
+        let Some(bytes) = test_package("hello_wasm.weld") else { return };
+        let dir = std::env::temp_dir().join(format!("weld-compiled-package-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut blocks = Vec::new();
+        for start in 0..2 {
+            let mut registry = Registry::new_vanilla();
+            let mut reg = Registrar::new(&mut registry);
+            let mut cache = Cache::at(Some(dir.clone()));
+            let began = std::time::Instant::now();
+            load_one(&mut reg, read_package("hello_wasm.weld", &bytes).unwrap(), &mut cache);
+            println!("start {start}: {} ms", began.elapsed().as_millis());
+            cache.clean();
+            assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+            let read = ModRef::of("hello_wasm").enter("test", Limits::from_settings(), |live| call_apply_settings(live, Vec::new()));
+            assert_eq!(read, Some(Vec::new()));
+            blocks.push(registry.blocks.iter().count());
+        }
+        assert_eq!(blocks[0], blocks[1]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6525,6 +6576,68 @@ pub(crate) mod tests {
             println!("weld: {kind}, {batch} a world tick, {threads} thread(s): {each:.2} µs per random tick, as each thread sees it");
         }
         assert!(!ModRef::of("hello_wasm").is_off());
+    }
+
+    /// What each part of a call into a package costs (step10.md §2), as `hooks::tests::call_parts_timing`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn package_parts_timing() {
+        use crate::mods::weld_api::hooks::{Limits, ModRef, Pos, State as BlockView};
+        use steel_registry::vanilla_blocks::REDSTONE_LAMP;
+
+        let _serial = one_at_a_time();
+        crate::bootstrap::init_globals();
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        if !load_test_package(&mut reg) {
+            return;
+        }
+        let owner = ModRef::of("hello_wasm");
+        let fixture = crate::test_support::fresh_test_world("wasm_parts");
+        let world = &fixture.world;
+        // Each part many times inside one call into the mod; the limit is only looked at after.
+        let time = |what: &str, n: u32, f: &mut dyn FnMut(&mut Live)| {
+            let limits = Limits { budget: Duration::from_secs(60), limit: Duration::from_secs(60), ticks: 1000 };
+            let mut runs: Vec<f64> = (0..7)
+                .map(|_| {
+                    owner
+                        .enter("measure", limits, |live| {
+                            let live = live.unwrap();
+                            let start = std::time::Instant::now();
+                            (0..n).for_each(|_| f(live));
+                            Ok(start.elapsed().as_nanos() as f64 / f64::from(n))
+                        })
+                        .unwrap()
+                })
+                .collect();
+            runs.sort_by(f64::total_cmp);
+            println!("package part: {what}: {:.1} ns", runs[3]);
+        };
+        let tick = |block: steel_registry::blocks::BlockRef| TickCall {
+            world: Arc::clone(world),
+            owner: "hello_wasm",
+            pos: Pos { x: 1, y: 64, z: 1 },
+            state: BlockView { state: block.default_state() },
+            kept: None,
+        };
+        time("a context lent and taken back", 1_000_000, &mut |live| {
+            let state = live.store.data_mut();
+            let lent = state.lend(tick(&REDSTONE_LAMP));
+            state.table.delete(lent).unwrap();
+        });
+        time("the log's two pipes", 1_000_000, &mut |live| {
+            let state = live.store.data();
+            state.stdout.start_call();
+            state.stderr.start_call();
+            state.stdout.end_call();
+            state.stderr.end_call();
+        });
+        time("the deadline", 1_000_000, &mut |live| live.set_deadline(Duration::from_secs(60)));
+        time("the smallest call", 100_000, &mut |live| drop(call_apply_settings(Some(live), Vec::new()).unwrap()));
+        // It asks for the state and one of its properties, and gives the state back: three crossings.
+        time("call-tick, a handler that reads a property", 50_000, &mut |live| {
+            let ((), _): ((), TickCall) = call_hook(Some(live), "call-tick", tick(&REDSTONE_LAMP), |c| (0u32, true, c)).unwrap();
+        });
     }
 
     #[test]

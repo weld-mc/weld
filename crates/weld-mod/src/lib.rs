@@ -103,7 +103,7 @@ pub mod happenings {
         /// The block that will stand there.
         #[must_use]
         pub fn state(&self) -> State {
-            State(self.0.state())
+            State::from(self.0.state())
         }
         /// The item it's placed from.
         #[must_use]
@@ -381,7 +381,7 @@ pub mod happenings {
         /// The fluid, as its block: `ev.state().is("minecraft:lava")`.
         #[must_use]
         pub fn state(&self) -> State {
-            State(self.0.state())
+            State::from(self.0.state())
         }
     }
 
@@ -1077,7 +1077,7 @@ pub mod events {
         /// The block.
         #[must_use]
         pub fn state(&self) -> State {
-            State(self.0.state())
+            State::from(self.0.state())
         }
         /// What's in the player's main hand.
         #[must_use]
@@ -1132,7 +1132,7 @@ pub mod events {
         /// The block that was broken.
         #[must_use]
         pub fn state(&self) -> State {
-            State(self.0.state())
+            State::from(self.0.state())
         }
         /// What's in the player's main hand.
         #[must_use]
@@ -1187,7 +1187,7 @@ pub mod events {
         /// The block as placed.
         #[must_use]
         pub fn state(&self) -> State {
-            State(self.0.state())
+            State::from(self.0.state())
         }
         /// Sends the player a chat message.
         pub fn tell_player(&self, message: &str) {
@@ -1976,7 +1976,7 @@ pub mod events_ii {
         /// The block's state, for a block use.
         #[must_use]
         pub fn state(&self) -> Option<State> {
-            self.0.state().map(State)
+            self.0.state().map(State::from)
         }
         /// The entity clicked, for an entity use.
         #[must_use]
@@ -3490,7 +3490,7 @@ pub mod commands {
         /// Whether a state passes.
         #[must_use]
         pub fn matches_state(&self, state: State) -> bool {
-            self.0.matches_state(&state.0)
+            self.0.matches_state(state.handle())
         }
     }
 
@@ -3638,7 +3638,7 @@ pub mod commands {
             /// A `score_holder` or `score_holders` argument.
             names, opt_names, get_names => Vec<String>, |v| v;
             /// A `block_state` argument.
-            block_state, opt_block_state, get_block_state => State, |v| State(v);
+            block_state, opt_block_state, get_block_state => State, |v| State::from(v);
             /// A `block_test` argument.
             block_test, opt_block_test, get_block_test => BlockTest, |v| BlockTest(v);
             /// An `item` argument (with its components; count 1).
@@ -5126,7 +5126,9 @@ pub mod state;
 /// Block hooks: what they get and answer, and the `World` they change. The same names and methods as woven
 /// mods' (`weld_api/src/hooks.rs`); here each call asks the server.
 pub mod hooks {
-    use std::cell::RefCell;
+    use std::cell::{OnceCell, RefCell};
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
 
     use super::host_hooks as host;
 
@@ -5223,39 +5225,80 @@ pub mod hooks {
     }
 
     /// A block state a hook looks at.
-    pub struct State(pub(crate) host::BlockState);
+    pub struct State {
+        /// Its number while the server runs, and the server's own handle: each only once it's needed, since asking costs more than most
+        /// hooks do.
+        number: OnceCell<u32>,
+        handle: OnceCell<host::BlockState>,
+    }
+
+    /// What a state is: its block, and each property with its value.
+    type About = Rc<(String, Vec<(String, String)>)>;
+
+    thread_local! {
+        /// By the state's number, which stands for the same as long as the server runs.
+        static ABOUT: RefCell<BTreeMap<u32, About>> = RefCell::default();
+    }
+    const MOST_ABOUT: usize = 4096;
+
+    impl From<host::BlockState> for State {
+        fn from(handle: host::BlockState) -> Self {
+            Self { number: OnceCell::new(), handle: handle.into() }
+        }
+    }
 
     impl State {
+        pub(crate) fn numbered(number: u32) -> Self {
+            Self { number: number.into(), handle: OnceCell::new() }
+        }
+        /// At least one of the two is there from the start.
+        pub(crate) fn handle(&self) -> &host::BlockState {
+            self.handle.get_or_init(|| host::state_numbered(*self.number.get().expect("a state has a number or a handle")))
+        }
+        fn into_handle(self) -> host::BlockState {
+            self.handle();
+            self.handle.into_inner().expect("just taken")
+        }
+        fn about(&self) -> About {
+            let number = *self.number.get_or_init(|| self.handle().number());
+            ABOUT.with_borrow_mut(|known| {
+                if known.len() >= MOST_ABOUT && !known.contains_key(&number) {
+                    known.clear();
+                }
+                Rc::clone(known.entry(number).or_insert_with(|| Rc::new(host::state_about(number))))
+            })
+        }
+
         /// A block's default state: `State::of("minecraft:redstone_lamp")`. `None` if there's no such block.
         #[must_use]
         pub fn of(block: &str) -> Option<Self> {
-            host::state_of(block).map(State)
+            host::state_of(block).map(Self::from)
         }
         /// This state with one property changed: `state.with("lit", "true")`. `None` if the block has no
         /// such property or value.
         #[must_use]
         pub fn with(&self, property: &str, value: &str) -> Option<Self> {
-            self.0.with_property(property, value).map(State)
+            self.handle().with_property(property, value).map(Self::from)
         }
         /// The block's key, as "example_gems:ruby_lamp".
         #[must_use]
         pub fn block(&self) -> String {
-            self.0.block()
+            self.about().0.clone()
         }
         /// Whether it's this block.
         #[must_use]
         pub fn is(&self, block: &str) -> bool {
-            self.0.block() == block
+            self.about().0 == block
         }
         /// A property's value ("true", "north", ...), if the block has it.
         #[must_use]
         pub fn property(&self, name: &str) -> Option<String> {
-            self.0.property(name)
+            self.about().1.iter().find(|(property, _)| property == name).map(|(_, value)| value.clone())
         }
         /// Whether the block is in this tag, `"minecraft:logs"` (a `#` in front is fine).
         #[must_use]
         pub fn in_tag(&self, tag: &str) -> bool {
-            self.0.in_tag(tag)
+            self.handle().in_tag(tag)
         }
     }
 
@@ -5267,11 +5310,11 @@ pub mod hooks {
         /// The block at a position.
         #[must_use]
         pub fn block_at(&self, at: Pos) -> State {
-            State(self.0.block_at(host_pos(at)))
+            State::from(self.0.block_at(host_pos(at)))
         }
         /// Sets the block at `pos` (with block updates).
         pub fn set_block(&self, at: Pos, state: State) {
-            self.0.set_block(host_pos(at), &state.0);
+            self.0.set_block(host_pos(at), state.handle());
         }
         /// Asks for a scheduled tick of this hook's block at `pos` in `delay_ticks` ticks.
         pub fn schedule_tick(&self, at: Pos, delay_ticks: i32) {
@@ -5475,6 +5518,8 @@ pub mod hooks {
     pub struct BlockContext<'a> {
         ctx: &'a host::BlockContext,
         kept: Kept,
+        at: Pos,
+        state: u32,
     }
 
     impl std::ops::Deref for BlockContext<'_> {
@@ -5488,17 +5533,17 @@ pub mod hooks {
         /// Where the block is.
         #[must_use]
         pub fn pos(&self) -> Pos {
-            pos(self.ctx.pos())
+            self.at
         }
         /// Its state.
         #[must_use]
         pub fn state(&self) -> State {
-            State(self.ctx.state())
+            State::numbered(self.state)
         }
         /// The block at another position.
         #[must_use]
         pub fn block_at(&self, at: Pos) -> State {
-            State(self.ctx.block_at(host_pos(at)))
+            State::from(self.ctx.block_at(host_pos(at)))
         }
         /// The world, to change it (applied when the hook returns).
         #[must_use]
@@ -5586,7 +5631,7 @@ pub mod hooks {
         /// The block's state.
         #[must_use]
         pub fn state(&self) -> State {
-            State(self.0.state())
+            State::from(self.0.state())
         }
         /// Whether the upper half of a two-high block was clicked; `pos` and `state` are the lower half's.
         #[must_use]
@@ -5608,7 +5653,7 @@ pub mod hooks {
         /// The block at another position.
         #[must_use]
         pub fn block_at(&self, at: Pos) -> State {
-            State(self.0.block_at(host_pos(at)))
+            State::from(self.0.block_at(host_pos(at)))
         }
         /// Sends the player a line in chat (when the hook returns).
         pub fn tell_player(&self, message: &str) {
@@ -5638,12 +5683,12 @@ pub mod hooks {
         /// Its state now.
         #[must_use]
         pub fn state(&self) -> State {
-            State(self.0.state())
+            State::from(self.0.state())
         }
         /// The state before: another block when it was just placed, this one when only its state changed.
         #[must_use]
         pub fn old_state(&self) -> State {
-            State(self.0.old_state())
+            State::from(self.0.old_state())
         }
         /// Whether a piston moved it here.
         #[must_use]
@@ -5653,7 +5698,7 @@ pub mod hooks {
         /// The block at another position.
         #[must_use]
         pub fn block_at(&self, at: Pos) -> State {
-            State(self.0.block_at(host_pos(at)))
+            State::from(self.0.block_at(host_pos(at)))
         }
         /// The world, to change it (applied when the hook returns).
         #[must_use]
@@ -5679,7 +5724,7 @@ pub mod hooks {
         /// Its state.
         #[must_use]
         pub fn state(&self) -> State {
-            State(self.0.state())
+            State::from(self.0.state())
         }
         /// The block that caused the update, as "minecraft:redstone_wire".
         #[must_use]
@@ -5689,7 +5734,7 @@ pub mod hooks {
         /// The block at another position.
         #[must_use]
         pub fn block_at(&self, at: Pos) -> State {
-            State(self.0.block_at(host_pos(at)))
+            State::from(self.0.block_at(host_pos(at)))
         }
         /// The world, to change it (applied when the hook returns).
         #[must_use]
@@ -5699,33 +5744,37 @@ pub mod hooks {
     }
 
     /// What `on_scheduled_tick` and `on_random_tick` hooks get.
-    pub struct TickContext<'a>(&'a host::TickContext);
+    pub struct TickContext<'a> {
+        ctx: &'a host::TickContext,
+        at: Pos,
+        state: u32,
+    }
 
     impl TickContext<'_> {
         /// The items and numbers the block keeps (`.keeps`, `.slot`, `.number`); none for a block that keeps nothing.
         #[must_use]
         pub fn kept(&self) -> Option<Kept> {
-            self.0.kept().map(Kept)
+            self.ctx.kept().map(Kept)
         }
         /// Where the block is.
         #[must_use]
         pub fn pos(&self) -> Pos {
-            pos(self.0.pos())
+            self.at
         }
         /// Its state.
         #[must_use]
         pub fn state(&self) -> State {
-            State(self.0.state())
+            State::numbered(self.state)
         }
         /// The block at another position.
         #[must_use]
         pub fn block_at(&self, at: Pos) -> State {
-            State(self.0.block_at(host_pos(at)))
+            State::from(self.ctx.block_at(host_pos(at)))
         }
         /// The world, to change it (applied when the hook returns).
         #[must_use]
         pub fn world(&self) -> World {
-            World(self.0.world())
+            World(self.ctx.world())
         }
     }
 
@@ -5744,7 +5793,7 @@ pub mod hooks {
         /// The state it would be placed in.
         #[must_use]
         pub fn state(&self) -> State {
-            State(self.0.state())
+            State::from(self.0.state())
         }
         /// The side of the other block that was clicked: `Up` when it goes on top of one.
         #[must_use]
@@ -5776,7 +5825,7 @@ pub mod hooks {
         /// The block at a position.
         #[must_use]
         pub fn block_at(&self, at: Pos) -> State {
-            State(self.0.block_at(host_pos(at)))
+            State::from(self.0.block_at(host_pos(at)))
         }
     }
 
@@ -5799,12 +5848,12 @@ pub mod hooks {
         /// The state being broken.
         #[must_use]
         pub fn state(&self) -> State {
-            State(self.0.state())
+            State::from(self.0.state())
         }
         /// The block at another position.
         #[must_use]
         pub fn block_at(&self, at: Pos) -> State {
-            State(self.0.block_at(host_pos(at)))
+            State::from(self.0.block_at(host_pos(at)))
         }
     }
 
@@ -5858,22 +5907,29 @@ pub mod hooks {
         ran.unwrap_or_else(|| panic!("the server asked for on_neighbor_changed hook {n}, which this mod never registered"));
     }
 
+    /// Older servers' ways in, which this package never sees: it needs a server with `state-about`.
     #[doc(hidden)]
-    pub fn __call_tick(n: u32, random: bool, ctx: &host::TickContext) {
-        let list = if random { &RANDOM } else { &SCHEDULED };
-        let ran = list.with_borrow(|v| v.get(n as usize).map(|h| h(&TickContext(ctx))));
-        ran.unwrap_or_else(|| panic!("the server asked for tick hook {n} (random: {random}), which this mod never registered"));
+    pub fn __call_tick(hook: u32, random: bool, ctx: &host::TickContext) {
+        run_tick(hook, random, &TickContext { ctx, at: pos(ctx.pos()), state: ctx.state().number() });
     }
 
     #[doc(hidden)]
     pub fn __call_random_ticks(ticks: Vec<(u32, host::TickContext)>) {
-        RANDOM.with_borrow(|v| {
-            for (n, ctx) in ticks {
-                let hook = v.get(n as usize).unwrap_or_else(|| panic!("the server asked for random tick hook {n}, which this mod never registered"));
-                hook(&TickContext(&ctx));
-                // `ctx` drops here: the server gets it back.
-            }
-        });
+        ticks.into_iter().for_each(|(hook, ctx)| __call_tick(hook, true, &ctx));
+    }
+
+    #[doc(hidden)]
+    pub fn __call_ticks(ticks: Vec<host::Tick>) {
+        for host::Tick { hook, random, at, state, ctx } in ticks {
+            run_tick(hook, random, &TickContext { ctx: &ctx, at: pos(at), state });
+            // `ctx` drops here: the server gets it back.
+        }
+    }
+
+    fn run_tick(n: u32, random: bool, ctx: &TickContext) {
+        let list = if random { &RANDOM } else { &SCHEDULED };
+        let ran = list.with_borrow(|v| v.get(n as usize).map(|h| h(ctx)));
+        ran.unwrap_or_else(|| panic!("the server asked for tick hook {n} (random: {random}), which this mod never registered"));
     }
 
     pub(super) fn add_block_tick(hook: BlockTickHook) -> u32 {
@@ -5882,10 +5938,15 @@ pub mod hooks {
 
     #[doc(hidden)]
     pub fn __call_block_ticks(ticks: Vec<(u32, host::BlockContext)>) {
+        __call_working_blocks(ticks.into_iter().map(|(hook, ctx)| host::BlockTick { hook, at: ctx.pos(), state: ctx.state().number(), ctx }).collect());
+    }
+
+    #[doc(hidden)]
+    pub fn __call_working_blocks(ticks: Vec<host::BlockTick>) {
         BLOCK.with_borrow(|v| {
-            for (n, ctx) in ticks {
+            for host::BlockTick { hook: n, at, state, ctx } in ticks {
                 let hook = v.get(n as usize).unwrap_or_else(|| panic!("the server asked for block tick hook {n}, which this mod never registered"));
-                hook(&BlockContext { kept: Kept(ctx.kept()), ctx: &ctx });
+                hook(&BlockContext { kept: Kept(ctx.kept()), ctx: &ctx, at: pos(at), state });
             }
         });
     }
@@ -5908,7 +5969,7 @@ pub mod hooks {
         PLACED_AS
             .with_borrow(|v| v.get(n as usize).map(|h| h(&PlacingContext(ctx))))
             .unwrap_or_else(|| panic!("the server asked for placed_as hook {n}, which this mod never registered"))
-            .map(|s| s.0)
+            .map(State::into_handle)
     }
     pub(super) fn add_drops(hook: DropsHook) -> u32 {
         DROPS.with_borrow_mut(|v| {
@@ -7405,6 +7466,12 @@ macro_rules! export {
             }
             fn call_block_ticks(ticks: ::std::vec::Vec<(u32, $crate::bindings::weld::api::hooks::BlockContext)>) {
                 $crate::hooks::__call_block_ticks(ticks)
+            }
+            fn call_ticks(ticks: ::std::vec::Vec<$crate::bindings::weld::api::hooks::Tick>) {
+                $crate::hooks::__call_ticks(ticks)
+            }
+            fn call_working_blocks(ticks: ::std::vec::Vec<$crate::bindings::weld::api::hooks::BlockTick>) {
+                $crate::hooks::__call_working_blocks(ticks)
             }
             fn call_block_break(hook: u32, ev: &$crate::bindings::weld::api::hooks::BreakEvent) -> $crate::bindings::weld::api::hooks::Verdict {
                 $crate::events::__call_block_break(hook, ev)

@@ -1009,7 +1009,7 @@ fn seen(entities: Vec<SharedEntity>) -> Vec<(SharedEntity, super::events_ii::Han
     entities
         .into_iter()
         .map(|e| {
-            let hands = EntityView::of(e.as_ref()).hands;
+            let hands = EntityView::of(e.as_ref()).hands().clone();
             (e, hands)
         })
         .collect()
@@ -1465,7 +1465,7 @@ impl CommandArgs {
     pub fn opt_entities(&self, name: &str) -> Result<Option<Vec<EntityView<'_>>>, CommandError> {
         match self.value(name, "entities")? {
             None => Ok(None),
-            Some(Value::Entities(v)) => Ok(Some(v.iter().map(|(e, hands)| EntityView { seen: super::events_ii::Seen::Lent(e.as_ref()), hands: hands.clone() }).collect())),
+            Some(Value::Entities(v)) => Ok(Some(v.iter().map(|(e, hands)| EntityView { seen: super::events_ii::Seen::Lent(e.as_ref()), hands: hands.clone().into() }).collect())),
             Some(other) => Err(self.wrong(name, "entities", other.shape())),
         }
     }

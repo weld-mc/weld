@@ -13,9 +13,8 @@
 //! strings, so Weld Client reads them with a plain `FriendlyByteBuf`.
 
 use std::io::{self, Cursor, Read as _, Write as _};
-#[cfg(not(test))]
-use std::sync::LazyLock;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use std::time::Duration;
 
 use steel_utils::codec::VarInt;
@@ -77,24 +76,59 @@ impl Default for Settings {
     }
 }
 
-/// The settings in use, ready to read on every hook call. The defaults until registration declared them (a world tool
-/// that builds no registry).
+/// The settings in use. The defaults until registration declared them (a world tool that builds no registry).
+struct Now {
+    all: RwLock<Arc<Settings>>,
+    /// The three every hook call reads, on their own: worlds tick side by side, and a lock and a count shared by all of them cost each
+    /// more than the rest of a small call.
+    budget: AtomicU64,
+    limit: AtomicU64,
+    ticks: AtomicU32,
+}
+
+impl Default for Now {
+    fn default() -> Self {
+        let now = Self { all: RwLock::default(), budget: AtomicU64::new(0), limit: AtomicU64::new(0), ticks: AtomicU32::new(0) };
+        now.set(Settings::default());
+        now
+    }
+}
+
+impl Now {
+    fn set(&self, settings: Settings) {
+        // First, so two at once can't leave the numbers of one with the rest of the other.
+        let mut all = self.all.write().unwrap_or_else(PoisonError::into_inner);
+        self.budget.store(settings.tick_budget_ms, Ordering::Relaxed);
+        self.limit.store(settings.tick_limit_ms, Ordering::Relaxed);
+        self.ticks.store(settings.over_budget_ticks, Ordering::Relaxed);
+        *all = Arc::new(settings);
+    }
+}
+
 #[cfg(not(test))]
-static NOW: LazyLock<RwLock<Arc<Settings>>> = LazyLock::new(RwLock::default);
+static NOW: LazyLock<Now> = LazyLock::new(Now::default);
 // SteelMC's tests share a process: a test that changes the settings changes them for itself.
 #[cfg(test)]
 thread_local! {
-    static NOW: RwLock<Arc<Settings>> = RwLock::default();
+    static NOW: Now = Now::default();
+}
+
+fn now<R>(read: impl FnOnce(&Now) -> R) -> R {
+    #[cfg(not(test))]
+    return read(&NOW);
+    #[cfg(test)]
+    NOW.with(read)
 }
 
 /// Weld's own settings as they are now: read them again rather than keeping them, since an admin can change them.
 #[must_use]
 pub fn settings() -> Arc<Settings> {
-    let read = |now: &RwLock<Arc<Settings>>| Arc::clone(&now.read().unwrap_or_else(PoisonError::into_inner));
-    #[cfg(not(test))]
-    return read(&NOW);
-    #[cfg(test)]
-    NOW.with(read)
+    now(|now| Arc::clone(&now.all.read().unwrap_or_else(PoisonError::into_inner)))
+}
+
+/// `tick_budget_ms`, `tick_limit_ms` and `over_budget_ticks` as they are now, for every hook call.
+pub(crate) fn limits() -> (u64, u64, u32) {
+    now(|now| (now.budget.load(Ordering::Relaxed), now.limit.load(Ordering::Relaxed), now.ticks.load(Ordering::Relaxed)))
 }
 
 /// Weld's own settings as declared, like any mod's.
@@ -115,7 +149,7 @@ impl Own {
     /// Puts the values in use, all at once.
     pub(crate) fn publish(&self) {
         // Weld's own reads: they don't make a setting one that waits for a restart
-        let new = Arc::new(not_registering(|| Settings {
+        let new = not_registering(|| Settings {
             require_companion: self.require_companion.get(),
             install_message: self.install_message.get(),
             install_link: self.install_link.get(),
@@ -125,12 +159,8 @@ impl Own {
             over_budget_ticks: self.over_budget_ticks.get(),
             missing_mods: self.missing_mods.get(),
             remove_mod_data: self.remove_mod_data.get(),
-        }));
-        let write = |now: &RwLock<Arc<Settings>>| *now.write().unwrap_or_else(PoisonError::into_inner) = new;
-        #[cfg(not(test))]
-        write(&NOW);
-        #[cfg(test)]
-        NOW.with(write);
+        });
+        now(|now| now.set(new));
     }
 }
 
@@ -335,8 +365,25 @@ fn read_string(data: &mut Cursor<&[u8]>, max: usize) -> io::Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// What reading the limits costs when worlds tick side by side, from the whole settings and on their own. (A test has settings of
+    /// its own on each thread; a server's are shared, as here.)
+    pub(crate) fn limits_timing() {
+        const N: u32 = 1_000_000;
+        static SHARED: LazyLock<Now> = LazyLock::new(Now::default);
+        let time = |threads: u32, f: fn()| {
+            let start = std::time::Instant::now();
+            std::thread::scope(|s| (0..threads).for_each(|_| _ = s.spawn(|| (0..N).for_each(|_| f()))));
+            start.elapsed().as_nanos() as f64 / f64::from(N)
+        };
+        for threads in [1, 3] {
+            let whole = time(threads, || _ = std::hint::black_box(Arc::clone(&SHARED.all.read().unwrap())));
+            let own = time(threads, || _ = std::hint::black_box((SHARED.budget.load(Ordering::Relaxed), SHARED.limit.load(Ordering::Relaxed))));
+            println!("part: the limits, {threads} world(s) at once: {whole:.1} ns from the settings, {own:.1} ns on their own");
+        }
+    }
 
     fn bundle(size: usize) -> Bundle {
         Bundle { bytes: (0..size).map(|i| i as u8).collect(), sha256: [7; 32], format: 3 }

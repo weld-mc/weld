@@ -3,6 +3,19 @@
 Each finished step gets a version (`MAJOR.MINOR.PATCH`: a phase is a minor version, a step a patch) and a section
 here. Versions before 0.2.1 weren't tagged per step; their history is in git and in `docs/design/`.
 
+## Next (branch `holiday`): Phase 2 step 10, performance
+
+Design and measurements: `docs/design/step10.md`.
+- **Packages start from a cache**: the server compiles each `.weld` once and keeps the result in `weld-cache/` beside `mods/`. The folder can be deleted at any
+  time; never copy one from somebody else, as what's in it runs without the sandbox.
+- **Calls into packages cost much less**, and a tick brings the block's position and state along instead of having the package ask. What a state is
+  (its block and properties) is asked for once and kept. Packages built before run as they did; build yours again to get all of it.
+- `entities_near` is about three times as fast, more with `.of(..)` or `.players()`.
+- **A long wait is told**: a hook that waited longer than `tick_budget_ms` because its mod was busy in another world is in the log, at most once a minute.
+- Fixed: reading what a creature holds, or its enchantments, inside a hook could stop the server for good if another thread was changing that creature's
+  equipment while waiting for the same mod. Such a read now gives up after 20 ms, and the item is unknown.
+- `weld steel check` gives SteelMC's tests that are known to fail by chance another try, by name.
+
 ## Next (branch `holiday`): Phase 2 step 9m, bags, worn things seen, signs, vanilla blocks that keep
 
 Design: `docs/design/step9m.md`.

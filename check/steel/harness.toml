@@ -6,6 +6,11 @@
 # chunks), committed so every check, here or on GitHub, measures the same chunks. Each run gets a fresh copy.
 world = "check/steel/bench-world"
 
+# SteelMC's tests that fail by chance, in plain SteelMC too: they get another try, and the report says so.
+# - A login test expects an error for a bad key. SteelMC's RSA library makes up a secret of random length instead, and about once in 100
+#   runs that is a good key's length. (The real login still refuses it: the challenge doesn't match.)
+by_chance = ["steel_login handlers::login::tests::decrypt_shared_secret_rejects_all_failures_alike"]
+
 [files]
 # A child module of `chunk_sender`, so it can build a `PreparedChunk` (its `readiness` is private).
 "steel-core/src/player/weld_check.rs" = "weld_check.rs"

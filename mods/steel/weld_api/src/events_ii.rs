@@ -47,12 +47,12 @@ use super::events::{Asked, Verdict, Who, after, events};
 use super::hooks::{Face, Hand, Held, Hook, Limits, ModRef, Pos, State, World};
 
 /// An entity, read when asked (a view for the handler's call, not a handle to keep: keep its `uuid()`, and find it again
-/// with `ctx.world().entity(id)`). What a mod does to one is in `entities`.
+/// with `ctx.world().entity(id)`; what a creature holds is read when it's first asked for). What a mod does to one is in `entities`.
 #[derive(Clone)]
 pub struct EntityView<'a> {
     pub(crate) seen: Seen<'a>,
-    /// What it held (main hand, off hand) when the view was made.
-    pub(crate) hands: Hands,
+    /// What it holds (main hand, off hand): a player's read when the view was made, others' when first asked for.
+    pub(crate) hands: std::sync::OnceLock<Hands>,
 }
 
 /// The main hand's item and the off hand's; `None` when it can't be known.
@@ -75,18 +75,32 @@ impl EntityView<'static> {
     }
 }
 
-/// What an entity holds, read while a mod runs: a player's inventory may be locked by a thread that waits for that mod,
-/// so this one doesn't wait for it (unknown, then).
-fn hands_inside(entity: &dyn Entity) -> Hands {
-    let Some(player) = entity.as_player() else { return EntityView::of(entity).hands };
-    let inventory = (0..20).find_map(|n| {
+/// A lock taken while a mod runs: another thread may hold it while it waits for that mod, so this gives up after 20 ms.
+pub(crate) fn patiently<T>(mut take: impl FnMut() -> Option<T>) -> Option<T> {
+    (0..20).find_map(|n| {
         if n > 0 {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        player.inventory.try_lock()
-    });
+        take()
+    })
+}
+
+/// What an entity holds, for a view made while a mod runs: a player's is read at once, anything else's when it's first asked for (most
+/// who look for creatures never ask).
+fn hands_inside(entity: &dyn Entity) -> std::sync::OnceLock<Hands> {
+    let Some(player) = entity.as_player() else { return std::sync::OnceLock::new() };
     // Copied first: who it is in is asked for without the lock.
-    let stacks = inventory.map(|inv| HANDS.map(|hand| inv.get_item_in_hand(hand).clone()));
+    let stacks = patiently(|| player.inventory.try_lock()).map(|inv| HANDS.map(|hand| inv.get_item_in_hand(hand).clone()));
+    stacks.map_or([None, None], |stacks| held(entity, stacks)).into()
+}
+
+/// What a creature holds, now. Inside a mod it's unknown when somebody keeps the lock.
+fn creatures_hands(entity: &dyn Entity) -> Hands {
+    use steel_registry::equipment::EquipmentSlot;
+    let Some(living) = entity.as_living_entity() else { return held(entity, [ItemStack::empty(), ItemStack::empty()]) };
+    let equipment = living.living_base().equipment();
+    let equipment = if super::hooks::inside_mod() { patiently(|| equipment.try_lock()) } else { Some(equipment.lock()) };
+    let stacks = equipment.map(|e| [EquipmentSlot::MainHand, EquipmentSlot::OffHand].map(|slot| e.get_ref(slot).clone()));
     stacks.map_or([None, None], |stacks| held(entity, stacks))
 }
 
@@ -112,16 +126,21 @@ impl<'a> EntityView<'a> {
     }
     /// Reads its hands, which locks a player's inventory: made before a mod is entered (`events::Asked`).
     pub(crate) fn of(entity: &'a dyn Entity) -> Self {
-        use steel_registry::equipment::EquipmentSlot;
-        let in_slot = |slot| {
-            let mut item = ItemStack::empty();
-            if let Some(living) = entity.as_living_entity() {
-                living.with_equipment_slot(slot, &mut |stack| item.clone_from(stack));
-            }
-            item
-        };
-        let hands = held(entity, [in_slot(EquipmentSlot::MainHand), in_slot(EquipmentSlot::OffHand)]);
-        Self { seen: Seen::Lent(entity), hands }
+        let hands = entity.as_player().map_or_else(
+            || creatures_hands(entity),
+            |player| {
+                let stacks = {
+                    let inventory = player.inventory.lock();
+                    HANDS.map(|hand| inventory.get_item_in_hand(hand).clone())
+                };
+                held(entity, stacks)
+            },
+        );
+        Self { seen: Seen::Lent(entity), hands: hands.into() }
+    }
+    /// The main hand's item and the off hand's.
+    pub(crate) fn hands(&self) -> &Hands {
+        self.hands.get_or_init(|| creatures_hands(self.entity()))
     }
 }
 
@@ -150,18 +169,18 @@ impl EntityView<'_> {
     /// without hands).
     #[must_use]
     pub fn main_hand(&self) -> String {
-        self.hands[0].as_ref().map_or_else(|| "minecraft:air".to_owned(), Held::item)
+        self.hands()[0].as_ref().map_or_else(|| "minecraft:air".to_owned(), Held::item)
     }
     /// What it holds in its off hand.
     #[must_use]
     pub fn off_hand(&self) -> String {
-        self.hands[1].as_ref().map_or_else(|| "minecraft:air".to_owned(), Held::item)
+        self.hands()[1].as_ref().map_or_else(|| "minecraft:air".to_owned(), Held::item)
     }
     /// The item in a hand, to read or change its values (`Registrar::item_data`) or look at its enchantments. `None` when it can't be
     /// known: a player found by id whose inventory is in use just then.
     #[must_use]
     pub fn held(&self, hand: Hand) -> Option<Held> {
-        self.hands[usize::from(hand == Hand::Off)].clone()
+        self.hands()[usize::from(hand == Hand::Off)].clone()
     }
     /// Whether it's a player.
     #[must_use]

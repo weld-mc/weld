@@ -132,6 +132,14 @@ pub(crate) fn register_test_blocks(reg: &mut Registrar<'_>) {
             ctx.set_signal(Some(ctx.data("count") % 16));
         })
         .register();
+    // Works, and changes nothing a neighbour sees.
+    let _ = reg
+        .block("silent_counter")
+        .copy_of("minecraft:stone")
+        .drops(Loot::nothing())
+        .keeps(counter)
+        .on_block_tick(|ctx| ctx.set_data("count", ctx.data("count") + 1))
+        .register();
     let _ = reg.block("other").copy_of("minecraft:stone").drops(Loot::nothing()).keeps(screen).register();
     // A chest whose item keeps what's in it.
     let grid = reg
@@ -815,7 +823,8 @@ fn block_tick_timing() {
         run_ticks(world, 1000);
         start.elapsed().as_nanos() / 1_000_000
     };
-    println!("a tick of one block: asleep {} ns, awake {} ns", time("mill"), time("counter"));
+    let (asleep, silent, signals) = (time("mill"), time("silent_counter"), time("counter"));
+    println!("a tick of one block: asleep {asleep} ns, awake {silent} ns, awake and with another comparator signal each time {signals} ns");
 }
 
 // ---- Grids, items that stay in, and moving things (9f-4; bugs F8, F12 to F14, F18, F19) ----

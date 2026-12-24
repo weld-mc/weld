@@ -297,19 +297,20 @@ impl Nearby<'_> {
         let (at, r) = (self.at, DVec3::splat(far));
         let (low, high) = (at - r, at + r);
         let away = |e: &dyn Entity| e.position().distance_squared(at);
-        let mut found = self.world.get_entities_in_aabb_matching(&WorldAabb::new(low.x, low.y, low.z, high.x, high.y, high.z), |e| {
+        let found = self.world.get_entities_in_aabb_matching(&WorldAabb::new(low.x, low.y, low.z, high.x, high.y, high.z), |e| {
             let kind = e.entity_type();
-            !e.is_removed()
+            of.as_ref().is_none_or(|of| match of {
+                Which::One(one) => std::ptr::eq(kind, *one),
+                Which::Tag(tag) => REGISTRY.entity_types.is_in_tag(kind, tag),
+            }) && !e.is_removed()
                 && !e.is_spectator()
                 && away(e) <= far * far
-                && of.as_ref().is_none_or(|of| match of {
-                    Which::One(one) => std::ptr::eq(kind, *one),
-                    Which::Tag(tag) => REGISTRY.entity_types.is_in_tag(kind, tag),
-                })
         });
-        found.sort_by(|a, b| away(a.as_ref()).total_cmp(&away(b.as_ref())));
-        found.truncate(MOST);
-        found
+        // Each distance once: asking an entity where it is takes a lock.
+        let mut by_distance: Vec<_> = found.into_iter().map(|e| (away(e.as_ref()), e)).collect();
+        by_distance.sort_by(|a, b| a.0.total_cmp(&b.0));
+        by_distance.truncate(MOST);
+        by_distance.into_iter().map(|(_, e)| e).collect()
     }
 }
 

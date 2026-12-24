@@ -46,6 +46,9 @@ struct Harness {
     /// Text appended to server files in every pass: server path -> text.
     #[serde(default)]
     append: BTreeMap<String, String>,
+    /// Tests of the server's own that fail by chance (`<binary> <path>`): they get `TRIES` more, any other failure is one.
+    #[serde(default)]
+    by_chance: Vec<String>,
     /// Benches to compare: cargo arguments for each.
     #[serde(default)]
     bench: Vec<Bench>,
@@ -69,7 +72,11 @@ struct Pass {
     /// Bench name -> change in percent against upstream (lowest round, mean, highest round).
     benches: BTreeMap<String, [f64; 3]>,
     flint: Option<bool>,
+    /// Tests that failed by chance (`Harness::by_chance`) and passed on another try.
+    retried: Vec<String>,
 }
+
+const TRIES: u32 = 3;
 
 /// Which passes to run.
 pub struct Options {
@@ -209,7 +216,7 @@ fn load_baseline(work: &Path, key: &str) -> Option<Pass> {
         _ => None,
     };
     let tests = lines.filter_map(|l| l.split_once('\t')).map(|(ok, t)| (t.to_string(), ok == "1")).collect();
-    Some(Pass { name: "upstream", tests, benches: BTreeMap::new(), flint })
+    Some(Pass { name: "upstream", tests, benches: BTreeMap::new(), flint, retried: Vec::new() })
 }
 
 /// A fresh copy of the bench world for this run.
@@ -256,6 +263,7 @@ fn run_pass(
 ) -> Result<(Pass, Vec<PathBuf>)> {
     let slug = name.replace(' ', "-");
     let mut tests = BTreeMap::new();
+    let mut retried = Vec::new();
     if run_tests {
         let log = logs.join(format!("{slug}-tests.log"));
         println!("weld check:   cargo test --workspace (log: {})", log.display());
@@ -263,6 +271,19 @@ fn run_pass(
         tests = parse_tests(&fs::read_to_string(&log)?);
         if tests.is_empty() {
             bail!("no test results in {}; the build probably failed", log.display());
+        }
+        for key in failed_by_chance(&tests, &h.by_chance) {
+            let test = key.split_once(' ').map_or(&*key, |(_, test)| test);
+            for n in 1..=TRIES {
+                let log = logs.join(format!("{slug}-again-{n}.log"));
+                println!("weld check:   `{test}` can fail by chance: try {n} of {TRIES} (log: {})", log.display());
+                run_logged(cargo(work).args(["test", "--workspace", "--no-fail-fast", "--", "--exact", test]), &log)?;
+                if parse_tests(&fs::read_to_string(&log)?).get(&key) == Some(&true) {
+                    tests.insert(key.clone(), true);
+                    retried.push(key);
+                    break;
+                }
+            }
         }
     }
 
@@ -294,7 +315,7 @@ fn run_pass(
         fs::copy(&built, &to).with_context(|| format!("copying {}", built.display()))?;
         programs.push(to);
     }
-    Ok((Pass { name, tests, benches: BTreeMap::new(), flint }, programs))
+    Ok((Pass { name, tests, benches: BTreeMap::new(), flint, retried }, programs))
 }
 
 /// The bench program cargo built, from its `--message-format=json` output.
@@ -409,6 +430,11 @@ fn run_logged(cmd: &mut Command, log: &Path) -> Result<bool> {
     Ok(status.success())
 }
 
+/// The failed tests that are known to fail by chance.
+fn failed_by_chance(tests: &BTreeMap<String, bool>, known: &[String]) -> Vec<String> {
+    known.iter().filter(|key| tests.get(*key) == Some(&false)).cloned().collect()
+}
+
 /// Test results from `cargo test` output: `<binary> <test path>` -> passed. Ignored tests are left out.
 fn parse_tests(log: &str) -> BTreeMap<String, bool> {
     let mut binary = String::new();
@@ -483,6 +509,9 @@ fn report(passes: &[Pass], changed: &[(String, String)], informational: &BTreeSe
                 text += &format!("    {b}\n");
             }
         }
+        for r in &pass.retried {
+            text += &format!("  failed by chance, passed on another try: {r}\n");
+        }
         for o in &on_purpose {
             text += &format!("  changed on purpose: {o}\n");
         }
@@ -545,7 +574,7 @@ test steel-utils\\src\\lib.rs - foo (line 3) ... ok
     fn the_saved_baseline_round_trips() {
         let work = std::env::temp_dir().join(format!("weld-check-baseline-{}", std::process::id()));
         fs::create_dir_all(work.join("target/weld-check")).unwrap();
-        let pass = Pass { name: "upstream", tests: parse_tests(TESTS), benches: BTreeMap::new(), flint: Some(true) };
+        let pass = Pass { name: "upstream", tests: parse_tests(TESTS), benches: BTreeMap::new(), flint: Some(true), retried: Vec::new() };
         save_baseline(&work, "abc 1", &pass).unwrap();
         let back = load_baseline(&work, "abc 1").unwrap();
         assert_eq!(back.tests, pass.tests);
@@ -582,18 +611,28 @@ test steel-utils\\src\\lib.rs - foo (line 3) ... ok
     }
 
     #[test]
+    fn only_the_tests_named_get_another_try() {
+        let mut tests = parse_tests(TESTS);
+        let known = ["steel_core chunk::tests::a".to_owned(), "steel_core not::here".to_owned()];
+        assert!(failed_by_chance(&BTreeMap::from([(known[0].clone(), true)]), &known).is_empty(), "it passed");
+        tests.insert(known[0].clone(), false);
+        tests.insert("steel_core another::one".into(), false);
+        assert_eq!(failed_by_chance(&tests, &known), [known[0].clone()]);
+    }
+
+    #[test]
     fn a_failing_test_fails_the_check_unless_a_mod_changes_it() {
-        let up = Pass { name: "upstream", tests: parse_tests(TESTS), benches: BTreeMap::new(), flint: None };
+        let up = Pass { name: "upstream", tests: parse_tests(TESTS), benches: BTreeMap::new(), flint: None, retried: Vec::new() };
         let mut tests = parse_tests(TESTS);
         tests.insert("steel_core chunk::tests::a".into(), false);
-        let with = Pass { name: "with mods", tests, benches: BTreeMap::new(), flint: None };
+        let with = Pass { name: "with mods", tests, benches: BTreeMap::new(), flint: None, retried: Vec::new() };
         let failing = report(&[up, with], &[], &BTreeSet::new());
         assert!(!failing.ok, "{}", failing.text);
 
-        let up = Pass { name: "upstream", tests: parse_tests(TESTS), benches: BTreeMap::new(), flint: None };
+        let up = Pass { name: "upstream", tests: parse_tests(TESTS), benches: BTreeMap::new(), flint: None, retried: Vec::new() };
         let mut tests = parse_tests(TESTS);
         tests.insert("steel_core chunk::tests::a".into(), false);
-        let with = Pass { name: "with mods", tests, benches: BTreeMap::new(), flint: None };
+        let with = Pass { name: "with mods", tests, benches: BTreeMap::new(), flint: None, retried: Vec::new() };
         let allowed = report(&[up, with], &[("food".into(), "tests::a".into())], &BTreeSet::new());
         assert!(allowed.ok, "{}", allowed.text);
         assert!(allowed.text.contains("changed on purpose"));

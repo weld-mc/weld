@@ -234,3 +234,46 @@ fn a_package_asks_and_changes_the_same() {
     // It went off without breaking anything.
     assert!(t.world.get_block_state(BlockPos::new(1, 64, 1)).get_block() == &v::GRASS_BLOCK);
 }
+
+/// Against looking at every one of them (step10.md, bug P8).
+#[test]
+fn entities_near_finds_the_same_as_a_plain_search() {
+    let (t, player) = field("weld_ask_near_many");
+    let mut next = 12345u32;
+    let mut random = |most: f64| {
+        next = next.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        f64::from(next >> 8) / f64::from(1 << 24) * most
+    };
+    let mut all: Vec<SharedEntity> = vec![player];
+    for _ in 0..60 {
+        all.push(pig(&t, 0.5 + random(15.0), 0.5 + random(15.0)));
+    }
+    let w = World { world: &t.world, owner: "weld_test", block: None };
+    for _ in 0..1000 {
+        let at = Pos { x: random(16.0) as i32, y: 63 + random(5.0) as i32, z: random(16.0) as i32 };
+        let blocks = random(12.0);
+        let mut plain: Vec<_> = all.iter().map(|e| (e.position().distance(middle(at)), e.uuid().to_string())).filter(|(d, _)| *d <= blocks).collect();
+        plain.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let plain: Vec<_> = plain.into_iter().map(|(_, id)| id).collect();
+        assert_eq!(w.entities_near(at, blocks).list().iter().map(EntityView::uuid).collect::<Vec<_>>(), plain, "{at:?}, {blocks}");
+    }
+}
+
+/// A thread that holds a creature's equipment may be waiting for the mod that asks about it.
+#[test]
+fn a_creatures_locked_hands_are_unknown_inside_a_mod() {
+    let (t, _player) = field("weld_ask_locked_hands");
+    let pig = pig(&t, 8.5, 8.5);
+    pig.with_equipment_slot_mut(steel_registry::equipment::EquipmentSlot::MainHand, &mut |s| *s = ItemStack::new(&vanilla_items::STICK));
+    let look = || {
+        ModRef::of("weld_test_hands").call("look", || {
+            let w = World { world: &t.world, owner: "weld_test_hands", block: None };
+            let near = w.entities_near(AT, 4.0).of("minecraft:pig").list();
+            (near[0].held(crate::mods::weld_api::hooks::Hand::Main).map(|h| h.item()), near[0].enchantment("minecraft:looting"))
+        })
+    };
+    let locked = pig.living_base().equipment().lock();
+    assert_eq!(look(), Some((None, 0)));
+    drop(locked);
+    assert_eq!(look(), Some((Some("minecraft:stick".to_owned()), 0)));
+}
