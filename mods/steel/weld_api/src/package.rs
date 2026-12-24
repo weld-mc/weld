@@ -4992,6 +4992,15 @@ mod tests {
         // Healed by the four it ate, and sent somewhere.
         assert_eq!(servant.as_living_entity().unwrap().get_health(), 14.0);
         assert_eq!(mob_code::order(servant.as_ref()), Some(Order::Waiting));
+        // The budget: 5 µs for a package's `on_tick` (step9i.md). It's printed; a busy machine is no failure.
+        let other = mob(&fixture.world, "test_servant", 12.0);
+        let it = other.downcast_ref::<ModMobEntity>().unwrap();
+        let start = std::time::Instant::now();
+        for _ in 0..20 * 5_000 {
+            mob_code::ticked(it, owner, &bug.code);
+            other.advance_tick_count();
+        }
+        println!("a package's on_tick: {:.2} µs", start.elapsed().as_secs_f64() * 1e6 / 5_000.0);
     }
 
     #[test]

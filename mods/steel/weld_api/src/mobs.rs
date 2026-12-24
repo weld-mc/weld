@@ -1593,4 +1593,48 @@ pub(crate) mod tests {
         assert_eq!(reg.errors.len(), 2, "{:?}", reg.errors);
         assert!(reg.errors[0].contains("minecraft:apple") && reg.errors[1].contains("item tag"), "{:?}", reg.errors);
     }
+
+    /// Against SteelMC's cow, with the same goals (the budget in step9i.md: 1.1 times). Run by name.
+    #[test]
+    #[ignore = "measures; run by name"]
+    fn mob_tick_timing() {
+        init_globals();
+        let fixture = fresh_test_world("mods_mob_timing");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        for x in 0..16 {
+            for z in 0..16 {
+                world.set_block(BlockPos::new(x, 64, z), steel_registry::vanilla_blocks::STONE.default_state(), steel_utils::types::UpdateFlags::UPDATE_NONE);
+            }
+        }
+        let herd = |kind: EntityTypeRef| -> Vec<SharedEntity> {
+            (0..20u8)
+                .map(|i| {
+                    let e = ENTITIES.create(kind, DVec3::new(2.0 + f64::from(i % 10), 65.0, 3.0 + f64::from(i / 10) * 6.0), Arc::downgrade(world)).unwrap();
+                    world.try_add_entity(Arc::clone(&e)).unwrap();
+                    e
+                })
+                .collect()
+        };
+        let beetle = REGISTRY.entity_types.by_key(&Identifier::new(OWNER, "test_beetle")).unwrap();
+        let (cows, beetles) = (herd(&vanilla_entities::COW), herd(beetle));
+        let mut took = [Vec::new(), Vec::new()];
+        for _ in 0..40 {
+            for (herd, took) in [&cows, &beetles].into_iter().zip(&mut took) {
+                let start = std::time::Instant::now();
+                for _ in 0..200 {
+                    for e in herd {
+                        e.as_living_entity().unwrap().ai_step(e);
+                        e.advance_tick_count();
+                    }
+                }
+                took.push(start.elapsed().as_secs_f64() * 1e9 / 4000.0);
+            }
+        }
+        let [cow, beetle] = took.map(|mut t| {
+            t.sort_by(f64::total_cmp);
+            t[t.len() / 2]
+        });
+        println!("a tick: cow {cow:.0} ns, a mod's animal {beetle:.0} ns, {:.2} times", beetle / cow);
+    }
 }

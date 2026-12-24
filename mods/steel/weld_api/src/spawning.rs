@@ -395,6 +395,30 @@ mod tests {
         assert_eq!((0..100).map(|_| attempt(world, mob, &more, near, &crowd, &mut random)).sum::<usize>(), 0);
     }
 
+    /// The budget (step9i.md): 1 ms in a tick with a try, 20 µs on average with 10 players and 20 kinds. Run by name.
+    #[test]
+    #[ignore = "measures; run by name"]
+    fn spawning_timing() {
+        init_globals();
+        let fixture = fresh_test_world("mods_spawning_timing");
+        let world = &fixture.world;
+        field(world);
+        let mob = mob_def("weld_api:test_golem");
+        let near = DVec3::new(8.5, 65.0, 8.5);
+        let mut random = rand::rng();
+        for (what, up_to) in [("places are found", 100_000), ("there are enough", 1), ("no place fits", 100_000)] {
+            let mut some = appears(world, up_to, (1, 1));
+            if what == "no place fits" {
+                some.biomes.clear();
+            }
+            let start = std::time::Instant::now();
+            for _ in 0..300 {
+                attempt(world, mob, &some, near, &[near], &mut random);
+            }
+            println!("a try, when {what}: {:.1} µs", start.elapsed().as_secs_f64() * 1e6 / 300.0);
+        }
+    }
+
     /// Room for its size, ground under it, nothing wet.
     #[test]
     fn a_place_must_fit() {
