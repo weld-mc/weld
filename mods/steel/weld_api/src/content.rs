@@ -56,6 +56,9 @@ pub struct ModContent {
     /// Its biomes' vanilla ones: what land of them becomes when they're taken out.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub biomes: BTreeMap<String, String>,
+    /// The vanilla blocks it keeps something in (`keep_in`): the blocks stay without it, what's in them goes.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub kept_in: BTreeSet<String>,
     /// It keeps values on items or creatures (`values`): they go with it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub values: bool,
@@ -147,12 +150,13 @@ impl Removed {
             if m.missing {
                 let version = if m.version.is_empty() { String::new() } else { format!(" {}", m.version) };
                 let values = if m.values { ", values on items and creatures" } else { "" };
+                let kept = if m.unkept.is_empty() { String::new() } else { format!(", what it kept in {}", m.unkept.iter().map(String::as_str).collect::<Vec<_>>().join(", ")) };
                 let others = match each(&m.entries).count() {
                     0 => String::new(),
                     n => format!(", {n} other(s)"),
                 };
                 out.push(format!(
-                    "mod `{id}`{version} was removed, but this world was played with it ({} block(s), {} item(s){others}{values})",
+                    "mod `{id}`{version} was removed, but this world was played with it ({} block(s), {} item(s){others}{kept}{values})",
                     m.blocks.len(),
                     m.items.len()
                 ));
@@ -206,6 +210,9 @@ impl ContentList {
         for biome in &registered.biomes.made {
             mod_entry(&mut list, biome.owner, versions).biomes.insert(biome.key.to_string(), biome.base.to_string());
         }
+        for kept in registered.kept.iter().filter(|(id, _)| **id < registered.vanilla_blocks).map(|(_, k)| k) {
+            mod_entry(&mut list, kept.owner(), versions).kept_in.insert(kept.key().to_string());
+        }
         for id in &registered.valued {
             mod_entry(&mut list, id, versions).values = true;
         }
@@ -232,9 +239,11 @@ impl ContentList {
             }
             let valued = o.values;
             o.values |= m.values;
+            let all_kept = o.kept_in.is_subset(&m.kept_in);
+            o.kept_in.extend(m.kept_in.iter().cloned());
             o.biomes.extend(m.biomes.iter().map(|(k, v)| (k.clone(), v.clone())));
             // a pending removal whose names are all registered again is over (removal.md §1)
-            if (m.values || !valued) && o.blocks.iter().all(|(k, b)| m.blocks.get(k).is_some_and(|now| now.keeps || !b.keeps)) && o.items.keys().all(|k| m.items.contains_key(k)) && o.entries.iter().all(|(kind, names)| m.entries.get(kind).is_some_and(|now| names.is_subset(now))) {
+            if (m.values || !valued) && all_kept && o.blocks.iter().all(|(k, b)| m.blocks.get(k).is_some_and(|now| now.keeps || !b.keeps)) && o.items.keys().all(|k| m.items.contains_key(k)) && o.entries.iter().all(|(kind, names)| m.entries.get(kind).is_some_and(|now| names.is_subset(now))) {
                 o.pending.clear();
             }
         }
@@ -273,6 +282,7 @@ impl ContentList {
             let left = entry.entries.get(Of::Biome.word()).cloned().unwrap_or_default();
             entry.biomes.retain(|b, _| left.contains(b));
             for b in &m.unkept {
+                entry.kept_in.remove(b);
                 if let Some(block) = entry.blocks.get_mut(b) {
                     block.keeps = false;
                 }
@@ -297,6 +307,8 @@ impl ContentList {
     pub fn split(&self, now: &Self, migrations: &Migrations) -> (Removed, Vec<String>) {
         let mut removed = Removed::default();
         let mut out = Vec::new();
+        // Another mod may keep something in the same block now: that takes over what it can.
+        let still = |b: &&String| !now.mods.values().any(|m| m.kept_in.contains(*b));
         for (id, saved) in &self.mods {
             let Some(current) = now.mods.get(id) else {
                 removed.mods.insert(
@@ -308,14 +320,14 @@ impl ContentList {
                         items: saved.items.keys().cloned().collect(),
                         entries: saved.entries.clone(),
                         biomes: saved.biomes.clone(),
-                        unkept: BTreeSet::new(),
+                        unkept: saved.kept_in.iter().filter(still).cloned().collect(),
                         values: saved.values,
                         pending: saved.pending.clone(),
                     },
                 );
                 continue;
             };
-            let mut gone = RemovedMod { version: saved.version.clone(), pending: saved.pending.clone(), biomes: saved.biomes.clone(), ..RemovedMod::default() };
+            let mut gone = RemovedMod { version: saved.version.clone(), pending: saved.pending.clone(), biomes: saved.biomes.clone(), unkept: saved.kept_in.iter().filter(still).cloned().collect(), ..RemovedMod::default() };
             for (key, block) in &saved.blocks {
                 let now_key = key.parse().map(|k: Identifier| migrations.renamed(&k).to_string()).unwrap_or_else(|_| key.clone());
                 let Some(now_block) = current.blocks.get(&now_key) else {
@@ -523,6 +535,26 @@ mod tests {
         assert_eq!((waiting.split(&now, &Migrations::default()).0.unkept().count(), &waiting.mods["gems"].pending[..]), (1, &folder[..]));
         saved.drop_removed(&mark, &[]);
         assert_eq!(saved, now, "asked once");
+    }
+
+    /// step9m.md §4: the block is vanilla's, so nothing else tells that a mod's items are in it.
+    #[test]
+    fn what_a_mod_kept_in_a_vanilla_block_is_asked_about() {
+        let mut saved = gems(&[]);
+        saved.mods.get_mut("gems").unwrap().kept_in.insert("minecraft:bookshelf".into());
+        let unkept = |now: &ContentList| saved.split(now, &Migrations::default()).0.unkept().map(str::to_owned).collect::<Vec<_>>();
+        assert!(unkept(&saved).is_empty());
+        assert_eq!(unkept(&gems(&[])), ["minecraft:bookshelf"], "the mod keeps nothing in it any more");
+        assert_eq!(unkept(&ContentList::default()), ["minecraft:bookshelf"], "the mod is gone");
+        assert!(saved.problems(&ContentList::default(), &Migrations::default())[0].contains("what it kept in minecraft:bookshelf"));
+        let other = ContentList { mods: [("other".to_owned(), ModContent { kept_in: ["minecraft:bookshelf".to_owned()].into(), ..ModContent::default() })].into(), ..ContentList::default() };
+        assert!(unkept(&other).is_empty(), "another mod took it over");
+
+        let text = toml::to_string(&saved).unwrap();
+        assert_eq!(toml::from_str::<ContentList>(&text).unwrap(), saved);
+        let mark = [super::super::swap::MarkMod { id: "gems".into(), missing: false, blocks: Vec::new(), items: Vec::new(), entries: Default::default(), unkept: vec!["minecraft:bookshelf".into()] }];
+        saved.drop_removed(&mark, &[]);
+        assert_eq!(saved, gems(&[]), "asked once");
     }
 
     #[test]

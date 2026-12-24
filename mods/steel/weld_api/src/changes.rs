@@ -129,6 +129,13 @@ impl<'a> Registrar<'a> {
         self.loot_changes.push((owner, table.to_owned(), loot));
     }
 
+    /// Keeps this screen's slots and bars in a vanilla block, every one of them: using it opens the screen, its items are saved, drop when
+    /// it's broken, and hoppers and comparators work with it. `reg.keep_in("minecraft:bookshelf", shelf)`. Not a block that keeps something
+    /// itself, as a chest, nor one in two parts, as a door; and take one players put down, not one the land is made of.
+    pub fn keep_in(&mut self, block: &str, menu: super::menus::ModMenu) {
+        super::kept::keep_in(self, block, menu);
+    }
+
     /// Records the current mod's place in load order the first time it changes drops or goes through blocks
     /// (both happen in `register`, in load order), so changes apply in that order even when one mod's come
     /// from the late pass and another's straight from `register`.
@@ -249,12 +256,13 @@ fn apply_changes(reg: &mut Registrar<'_>) {
 }
 
 /// Hook (`head` on `BlockBehaviorRegistry::set_behavior`): a changed vanilla block's incoming behaviour is
-/// wrapped in Weld's adapter, so its declared drops decide; every other method stays the block's own.
+/// wrapped in Weld's adapter, so its declared drops decide, or it keeps a screen (`keep_in`); every other method stays the block's own.
 pub fn wrap_changed_behavior(_registry: &mut BlockBehaviorRegistry, block: &mut BlockRef, behavior: &mut Box<dyn BlockBehavior>) -> Option<()> {
     let r = super::registered()?;
-    let owner = r.changed.get(&block.id())?.owner;
+    let kept = r.kept.get(&block.id()).filter(|_| block.id() < r.vanilla_blocks);
+    let owner = r.changed.get(&block.id()).map(|c| c.owner).or_else(|| kept.map(super::kept::KeptBlock::owner))?;
     let inner = std::mem::replace(behavior, Box::new(DefaultBlockBehavior::new(block)));
-    let hooks = hooks::BlockHooks { owner: hooks::ModRef::of(owner), on: hooks::HookSet::default(), keeps: false, holds: false, two_high: false };
+    let hooks = hooks::BlockHooks { owner: hooks::ModRef::of(owner), on: hooks::HookSet::default(), keeps: kept.is_some(), holds: false, two_high: false };
     *behavior = Box::new(super::adapter::ModBlockBehavior::around_vanilla(inner, hooks));
     None
 }
@@ -264,8 +272,9 @@ pub fn wrap_changed_behavior(_registry: &mut BlockBehaviorRegistry, block: &mut 
 /// for the blocks it has behaviours for, and are wrapped the same way).
 pub fn changed_defaults(registry: &mut BlockBehaviorRegistry) {
     let Some(r) = super::registered() else { return };
-    let mut ids: Vec<usize> = r.changed.keys().copied().collect();
+    let mut ids: Vec<usize> = r.changed.keys().chain(r.kept.keys().filter(|id| **id < r.vanilla_blocks)).copied().collect();
     ids.sort_unstable();
+    ids.dedup();
     for id in ids {
         if let Some(block) = steel_registry::REGISTRY.blocks.by_id(id) {
             registry.set_behavior(block, Box::new(DefaultBlockBehavior::new(block)));

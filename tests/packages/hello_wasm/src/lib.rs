@@ -280,6 +280,7 @@ pub fn register(reg: &mut Registrar) {
         .register();
     let kept = reg.block("crate").copy_of("minecraft:stone").drops(Loot::itself()).keeps(grid).number("charge", 100).keeps_items_when_broken().opens_in_hand().register();
     reg.block_item(kept);
+    reg.keep_in("minecraft:fletching_table", grid);
     let charge = reg.item_data::<i32>("charge");
     let _ = reg
         .block("depot")

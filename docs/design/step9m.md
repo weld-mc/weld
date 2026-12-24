@@ -88,9 +88,17 @@ wall half go together.
 
 ## 4. V: a vanilla block that keeps
 
-`reg.vanilla_block("minecraft:crafting_table").keeps(menu)`: only for blocks without a block entity of their own (else: "it has its own"), so not
-the enchanting table. Breaking drops what's in it, and pistons don't move it, wherever it stands (Weld Client is told). With its mod gone, SteelMC would throw what's in it away at the next save of
-the chunk, as the block itself is known: such a block counts as unknown content until the removal was answered, which **deletes** the items after a yes, as for a crate. Two mods that both want one block: a start error that names both.
+`reg.keep_in("minecraft:bookshelf", menu)` (*Claude's* name: `vanilla_block` already looks one up): every bookshelf keeps that screen's slots and bars, and using it opens the screen.
+Everything else stays vanilla's: its drops (with what's in it), its sounds, what else it does. A crafting table given one no longer opens its own screen.
+
+- **Refused**, each with its reason: a block with a block entity of its own (so not the enchanting table), one in two parts (doors, tall flowers), one without an item, and one another mod keeps something in.
+- **Made when it's used**, or placed: blocks that stood there before cost nothing until then, and loading a chunk doesn't look for them. Blocks the land is made of can be asked for, but each one the world
+  generates then has a block entity; the call's documentation says so.
+- **Pistons** leave it, as SteelMC does any block with a block entity. Weld Client is told (`vanilla_kept`, format 20), and that a click on it is the server's.
+- **With its mod gone** SteelMC would throw what's in it away at the chunk's next save, as it knows both the block and `weld:block`. So the content list names such blocks by mod (`kept_in`), and the start
+  stops and asks as for a block that stopped keeping things: after a yes the items go and the bookshelf stays. A chunk that still holds some counts as unknown content, so it stays on disk. When another
+  mod keeps something in the same block by then, that mod's screen takes over the slots with the same names.
+- Not in this step: `on_block_tick`, slots without a screen and shown items for a vanilla block. A screen's buttons work.
 
 ## 5. Bugs to expect
 

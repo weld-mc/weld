@@ -613,6 +613,17 @@ pub fn register(reg: &mut Registrar) {
     reg.item("ruby_pouch").copy_of("minecraft:leather").keeps(pouch).extra_slot("back", |w| w.drawn_on(BodyPart::Torso, 0.0, -0.35, -0.2)).register();
     reg.key("pouch").name("Open the pouch on your back").default_key("key.keyboard.o").on_pressed(|ctx| ctx.player().open_worn("back")).register();
 
+    // Step 9m-4: a vanilla block that keeps something. Every bookshelf has room for nine books, behind the ones you see.
+    let shelf = reg
+        .menu("bookshelf")
+        .slots("books", 8, 18, 9, 1)
+        .accepts_tag("minecraft:bookshelf_books")
+        .player_inventory(8, 50)
+        .shift_click("books", "player", Fill::Backward)
+        .shift_click("player", "books", Fill::Forward)
+        .register();
+    reg.keep_in("minecraft:bookshelf", shelf);
+
     // Step 9l-7: a crop. Ruby seeds grow on farmland as wheat does, in three steps, and give a ruby when ripe (its loot table asks for the age).
     let sprout = reg.block("ruby_sprout").copy_of("minecraft:wheat").crop(3).register();
     reg.item("ruby_seeds").copy_of("minecraft:wheat_seeds").places(sprout).register();

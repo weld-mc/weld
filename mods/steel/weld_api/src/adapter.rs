@@ -85,7 +85,10 @@ impl ModBlockBehavior {
                 return Some(super::loot::hook_drops_event(state.get_block(), context.world(), items));
             }
         }
-        Some(super::loot::drops(state, context).unwrap_or_default())
+        match super::loot::drops(state, context) {
+            None if self.changed_vanilla => self.base.get_drops(state, context),
+            declared => Some(declared.unwrap_or_default()),
+        }
     }
 
     /// `on_used`; the base when it passes or didn't run.

@@ -58,6 +58,9 @@ pub fn unknown_names(chunk: &PersistentChunk<'_>) -> Vec<String> {
         {
             out.push(format!("block entity type {key}"));
         }
+        if let Some(block) = kept_in_vanilla(be) {
+            out.push(format!("items kept in {block}"));
+        }
     }
     for entity in &chunk.entities {
         entity_names(entity, &mut out);
@@ -76,6 +79,18 @@ pub fn unknown_names(chunk: &PersistentChunk<'_>) -> Vec<String> {
     }
     out.dedup();
     out
+}
+
+/// The vanilla block a mod kept something in that this server keeps nothing in: SteelMC knows both the block and `weld:block`, and
+/// would leave out what's in it.
+fn kept_in_vanilla(be: &crate::chunk_saver::PersistentBlockEntity) -> Option<String> {
+    if be.entity_type.as_ref() != Some(&super::kept::type_key()) {
+        return None;
+    }
+    let block = super::removal::read_nbt(&be.nbt_data)?.string("block")?.to_str().into_owned();
+    let vanilla = block.strip_prefix("minecraft:")?;
+    let id = REGISTRY.blocks.by_key(&steel_utils::Identifier::new("minecraft", vanilla.to_owned()))?;
+    super::kept::KeptBlock::of(id).is_none().then_some(block)
 }
 
 fn entity_names(entity: &PersistentEntity, out: &mut Vec<String>) {
@@ -330,6 +345,23 @@ mod tests {
             nbt_data: Vec::new(),
         });
         assert_kept("block_entity", prepared, "block entity type gone:block_entity").await;
+    }
+
+    /// step9m.md §4: SteelMC knows both names, so only the block's saved name tells.
+    #[tokio::test]
+    async fn what_a_gone_mod_kept_in_a_vanilla_block() {
+        let kept = |block: &str| {
+            let mut nbt = NbtCompound::new();
+            nbt.insert("block", block);
+            let mut data = Vec::new();
+            nbt.write(&mut data);
+            PersistentBlockEntity { x: 1, y: 1, z: 1, entity_type: Some(id("weld:block")), nbt_data: data }
+        };
+        let mut prepared = chunk(ChunkPos::new(3, 2), false);
+        prepared.persistent.block_entities = vec![kept("minecraft:smithing_table")];
+        assert_kept("kept_in", prepared, "items kept in minecraft:smithing_table").await;
+        assert_eq!(super::kept_in_vanilla(&kept("minecraft:fletching_table")), None, "a mod keeps something in it");
+        assert_eq!(super::kept_in_vanilla(&kept("gems:crate")), None, "the start check's");
     }
 
     #[tokio::test]

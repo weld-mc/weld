@@ -347,16 +347,50 @@ impl KeptBlock {
         &self.key
     }
 
+    pub(crate) fn owner(&self) -> &'static str {
+        self.owner.id()
+    }
+
     /// What a block keeps, if it keeps something.
     pub(crate) fn of(block: BlockRef) -> Option<&'static Self> {
         super::registered()?.kept.get(&block.id())
     }
 }
 
+/// `Registrar::keep_in`: a vanilla block that keeps a screen's slots and bars (step9m.md §4).
+pub(crate) fn keep_in(reg: &mut super::Registrar<'_>, key: &str, menu: ModMenu) {
+    // A screen that failed to register has reported that itself.
+    let (Some(block), Some(_)) = (reg.vanilla_block_named(key, "keep_in:"), menu.0) else { return };
+    let two = block.properties.iter().any(|p| p.get_name() == "part" || p.get_name() == "half" && p.get_possible_value_names().contains(&"upper"));
+    let why = if reg.registry.block_entity_types.has_block_entity(block) {
+        Some("it keeps something of its own".to_owned())
+    } else if reg.registry.items.by_block(block).key == vanilla_items::AIR.key {
+        Some("it has no item, so nobody can put it down".to_owned())
+    } else if two {
+        Some("it takes up two blocks".to_owned())
+    } else {
+        reg.out.kept.get(&block.id()).map(|k| if k.owner.id() == reg.owner { "this mod asked for that twice".to_owned() } else { format!("mod `{}` keeps something in it too", k.owner.id()) })
+    };
+    if let Some(why) = why {
+        reg.error(format_args!("keep_in: nothing can be kept in \"{key}\": {why}"));
+        return;
+    }
+    let mut keeps = Keeps::default();
+    keeps.menu(menu);
+    match keeps.plan(reg, &block.key, false) {
+        Ok(Some((layout, menu))) => {
+            let name = super::translated_name("block", &block.key, &super::title_case(&block.key.path));
+            reg.out.kept.insert(block.id(), KeptBlock::new(block.key.clone(), layout, menu, false, name, ModRef::of(reg.owner), None));
+        }
+        Ok(None) => {}
+        Err(problems) => problems.into_iter().for_each(|p| reg.error(format_args!("keep_in \"{key}\": {p}"))),
+    }
+}
+
 /// Registers `weld:block` for every block that keeps something, after all of them. Also when there are none: a
 /// type this server doesn't know keeps old chunks on disk (`load`).
 pub(crate) fn register_type(reg: &mut super::Registrar<'_>) {
-    let mut blocks: Vec<BlockRef> = reg.out.blocks.iter().copied().filter(|b| reg.out.kept.contains_key(&b.id())).collect();
+    let mut blocks: Vec<BlockRef> = reg.out.kept.keys().filter_map(|id| reg.registry.blocks.by_id(*id)).collect();
     blocks.sort_unstable_by_key(|b| b.id());
     let entity_type = BlockEntityType { key: type_key(), valid_blocks: Box::leak(blocks.into_boxed_slice()) };
     reg.registry.block_entity_types.register(Box::leak(Box::new(entity_type)));
@@ -1584,7 +1618,8 @@ pub(crate) fn analog_signal(world: &World, pos: BlockPos) -> i32 {
 /// mod gave them something to keep have no block entity. They get one, so they work without being touched first.
 pub fn make_missing_entities(chunk: &FullChunkRef<'_>) -> Option<()> {
     let registered = super::registered().filter(|r| !r.kept.is_empty())?;
-    // Vanilla's states come first, so a section without modded blocks costs one comparison per palette entry.
+    // Vanilla's states come first, so a section without modded blocks costs one comparison per palette entry. A vanilla block that
+    // keeps something (`keep_in`) gets its own when it's first used: there may be thousands.
     let keeps = |s: BlockStateId| s.0 >= registered.vanilla_states && registered.kept.contains_key(&s.get_block().id()) && !super::own_states::is_upper(s);
     let corner = chunk.common().pos.0;
     let mut found = Vec::new();

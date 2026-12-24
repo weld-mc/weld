@@ -474,6 +474,7 @@ impl Registered {
             (16, items(|e| e.components.iter().any(|c| ["provides_trim_material", "jukebox_playable", "provides_banner_patterns"].contains(&&*c.path)))),
             (17, !self.mobs.is_empty()),
             (18, !self.slots.defs.is_empty()),
+            (20, self.kept.keys().any(|id| *id < self.vanilla_blocks)),
             (20, !self.thrown.is_empty() || !self.bags.is_empty() || self.mobs.iter().any(|m| m.ride.is_some()) || self.slots.wearable().any(|(_, w)| w.spec.glides)),
             (20, self.client.iter().any(|e| e.own.is_some() || e.places.is_some() || e.kind == Kind::Block && block_kinds::is_sign(&e.copy_of))),
             (20, items(|e| e.components.iter().any(|c| ["tool", "enchantable", "repairable", "equippable", "use_remainder"].contains(&&*c.path)))),

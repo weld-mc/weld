@@ -16,7 +16,9 @@ Design: `docs/design/step9m.md`.
 - **Signs**: `reg.wood(..)` also makes a sign and a hanging sign, both also on a wall, with vanilla's text, dyes, glow and wax; any set has them with
   `.sign()` and `.hanging_sign()`. The mod ships `textures/block/gemwood_sign.png`, `gemwood_hanging_sign.png` and the two items' pictures; the editing
   screen's (`textures/gui/signs/gemwood.png`, `textures/gui/hanging_signs/gemwood.png`) are the copied wood's unless it ships them too.
-- Example Gems: a Ruby Pouch, worn on the back and opened with O; the Ruby Crate opens in the hand; the Ruby Wings are seen; gemwood has signs.
+- **Vanilla blocks that keep something**: `reg.keep_in("minecraft:bookshelf", menu)` puts a mod's screen in a vanilla block, with its items saved, dropped and
+  reached by hoppers. Taking the mod out asks about what's in them first.
+- Example Gems: a Ruby Pouch, worn on the back and opened with O; the Ruby Crate opens in the hand; the Ruby Wings are seen; gemwood has signs; nine books fit in every bookshelf.
 
 ## Next (branch `holiday`): Phase 2 step 9l, what the top 100 mods still needed
 

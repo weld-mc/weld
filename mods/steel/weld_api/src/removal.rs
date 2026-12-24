@@ -223,7 +223,7 @@ fn scan_region(file: &Path, names: &Names) -> io::Result<RegionScan> {
                 *out.found.entry(k).or_default() += n;
             }
         }
-        out.other_unknown.extend(super::load::unknown_names(&chunk).into_iter().filter(|n| !names.any_name(bare_name(n)) && !names.entries.iter().any(|(_, e)| e == bare_name(n))));
+        out.other_unknown.extend(super::load::unknown_names(&chunk).into_iter().filter(|n| !names.any_name(bare_name(n)) && !names.unkept.contains(bare_name(n)) && !names.entries.iter().any(|(_, e)| e == bare_name(n))));
     }
     Ok(out)
 }
@@ -331,7 +331,7 @@ fn names_in_component(key: &str, value: &NbtTag, names: &Names, found: &mut BTre
 }
 
 /// An NBT blob as SteelMC writes it (`NbtCompound::write`); empty or unreadable is `None`.
-fn read_nbt(bytes: &[u8]) -> Option<NbtCompound> {
+pub(crate) fn read_nbt(bytes: &[u8]) -> Option<NbtCompound> {
     if bytes.is_empty() {
         return None;
     }

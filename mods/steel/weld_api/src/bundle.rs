@@ -237,6 +237,13 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
     if registered.kept.values().any(|k| !k.layout.shows.is_empty()) {
         let _ = writeln!(out, "  \"vanilla_block_entity_types\": {},", registered.vanilla_block_entity_types);
     }
+    // Format 20: the vanilla blocks a mod keeps something in: they take the click, and pistons leave them.
+    let mut kept: Vec<_> = registered.kept.iter().filter(|(id, _)| **id < registered.vanilla_blocks).collect();
+    if !kept.is_empty() {
+        kept.sort_unstable_by_key(|(id, _)| **id);
+        let names: Vec<String> = kept.iter().map(|(_, k)| k.key().to_string()).collect();
+        let _ = writeln!(out, "  \"vanilla_kept\": {},", serde_json::json!(names));
+    }
     // Format 12: the mods' sounds, and vanilla's count their numbers follow (bug G1).
     if !registered.sounds.is_empty() {
         let sounds = registered.sounds.iter().map(|s| serde_json::json!({ "id": s.id.to_string(), "range": s.range }));

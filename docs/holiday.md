@@ -100,7 +100,7 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.15.jar` (branch `holiday` t
 | 93 | 9l-8 | Put the ruby armour on, look at yourself (F5); enchant a piece; repair one with a ruby in an anvil | It is seen on you, red; the enchantments are those vanilla's would get; rubies repair it, diamonds don't |
 | 94 | 9l-8 | Craft a Ruby Pie (pumpkin pie, ruby, bowl) and eat it with a full stomach | It goes down in a second, heals for five seconds and leaves a bowl |
 | 95 | 9l-9 | Craft Ruby Darts (ruby, stick, feather, corner to corner) and throw some at a pig and at the ground | They look like darts in the air, take two hearts, make who is hit glow, and sparkle where they land |
-| 96 | 9l-9 | Craft Ruby Wings, right-click to put them on (back slot), jump off something high and jump again in the air | You glide as with an elytra (the wings aren't drawn on you); their durability goes down by one a second |
+| 96 | 9l-9 | Craft Ruby Wings, right-click to put them on (back slot), jump off something high and jump again in the air | You glide as with an elytra; their durability goes down by one a second |
 | 97 | 9l-9 | Click a ruby golem with an empty hand, walk about with it, up a hill, then sneak | You sit on its shoulders and steer it; it climbs whole blocks; you get off beside it |
 | 98 | 9l-9 | Click a grown ruby beetle, look up and walk, hold the jump key, then land from high up | It flies where you look and up with jump; the landing hurts neither of you |
 | 99 | 9l-9 | Hit a ruby golem and keep more than five blocks away from it | Now and then it throws a ruby dart at you |
@@ -115,6 +115,8 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.15.jar` (branch `holiday` t
 | 108 | 9m-3 | Craft gemwood signs (gemwood planks, a stick) and hanging signs (stripped gemwood logs, chains); put them on the ground, on a wall, under a block, and beside a block | Red signs in the way of the oak ones; the editing screen shows a red sign too |
 | 109 | 9m-3 | Write on one, dye it, use glow ink and then wax on it; leave and come back | The text stays as you made it; a waxed one can't be changed |
 | 110 | 9m-3 | Break each, also by taking the block it's on away | It drops the sign it was put up with |
+| 111 | 9m-4 | Use a bookshelf, one you place and one in a village or stronghold; put books in it, and try a stone; put a hopper under it; break it | A screen with nine slots that only takes books; the hopper empties it; broken, it drops what vanilla's does and the books in it |
+| 112 | 9m-4 | Push a bookshelf with a piston | It doesn't move, and isn't drawn anywhere else |
 
 ## Decided by Claude meanwhile (easy to change)
 

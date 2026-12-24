@@ -6201,6 +6201,13 @@ impl Registrar {
         host::change_drops(&block.block_key(), &nodes, &current);
     }
 
+    /// Keeps this screen's slots and bars in a vanilla block, every one of them: using it opens the screen, its items are saved, drop when
+    /// it's broken, and hoppers and comparators work with it. `reg.keep_in("minecraft:bookshelf", shelf)`. Not a block that keeps something
+    /// itself, as a chest, nor one in two parts, as a door; and take one players put down, not one the land is made of.
+    pub fn keep_in(&mut self, block: &str, menu: menus::ModMenu) {
+        host::keep_in(block, menu.0);
+    }
+
     /// Changes any other loot table, vanilla's or a mod's: chests, mobs, fishing and so on. `Loot::current()` is what it
     /// gives as it stands: `reg.change_loot("minecraft:chests/simple_dungeon", Loot::current().chance(0.3, |l|
     /// l.item("ruby:ruby")))`. For a mob, an enchantment's level is the one on its attacker's weapon.

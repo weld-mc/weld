@@ -1608,6 +1608,8 @@ interface registrar {
     /// The same for a loot table that isn't a block's (0.1.19).
     change-loot: func(table: string, loot: list<loot-node>, current: list<u32>);
     blocks-each: func(tag: option<string>, hook: u32);
+    /// A vanilla block keeps this screen's slots and bars (0.1.19).
+    keep-in: func(block: string, menu: u32);
     /// A block of any mod or vanilla, as `blocks-each` hands it over.
     record other-block {
         key: string,

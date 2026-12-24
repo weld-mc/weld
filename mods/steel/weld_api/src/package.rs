@@ -425,6 +425,8 @@ enum Op {
     Event(EventKind, u32),
     /// Changing another block's drops (0.1.5).
     ChangeDrops(String, super::loot::Loot),
+    /// A vanilla block that keeps a screen, by number.
+    KeepIn(String, u32),
     ChangeLoot(String, super::loot::Loot),
     /// A `blocks-each` handler (0.1.5): the tag, if any, and the handler number.
     Each(Option<String>, u32),
@@ -1963,6 +1965,9 @@ impl weld::api::registrar::Host for State {
         if let Some(loot) = self.changed_loot("change_drops", &block, loot, &current) {
             self.ops.push(Op::ChangeDrops(block, loot));
         }
+    }
+    fn keep_in(&mut self, block: String, menu: u32) {
+        self.ops.push(Op::KeepIn(block, menu));
     }
     fn change_loot(&mut self, table: String, loot: Vec<weld::api::loot::LootNode>, current: Vec<u32>) {
         if let Some(loot) = self.changed_loot("change_loot", &table, loot, &current) {
@@ -5221,6 +5226,7 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                 }
             }
             Op::ChangeDrops(block, loot) => reg.change_drops(block, loot),
+            Op::KeepIn(block, n) => reg.keep_in(&block, menus.get(n as usize).copied().unwrap_or(super::menus::ModMenu(None))),
             Op::ChangeLoot(table, loot) => reg.change_loot(&table, loot),
             Op::Menu(spec) => menus.push(replay_menu(reg, spec)),
             Op::Sound(name, subtitle, range) => {

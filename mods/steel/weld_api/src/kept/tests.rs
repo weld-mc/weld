@@ -148,6 +148,7 @@ pub(crate) fn register_test_blocks(reg: &mut Registrar<'_>) {
     let crate_block =
         reg.block("crate").copy_of("minecraft:stone").drops(Loot::itself()).keeps(grid).number("charge", 100).keeps_items_when_broken().register();
     reg.block_item(crate_block);
+    reg.keep_in("minecraft:fletching_table", grid);
     // Gives and takes, and pulls from one above it. `hello_wasm` has the same.
     let charge = reg.item_data::<i32>("charge");
     let _ = reg
@@ -1272,4 +1273,60 @@ fn without_weld_client_nothing_is_shown_until_a_restart() {
     assert!(super::still_on(true, &off));
     assert!(!super::still_on(false, &off));
     assert!(!super::still_on(true, &off), "a player without it may still be here");
+}
+
+/// step9m.md §4: a vanilla block with a mod's screen in it is still vanilla's in everything else.
+#[test]
+fn a_vanilla_block_keeps_a_screen() {
+    use steel_registry::blocks::block_state_ext::BlockStateExt as _;
+    use steel_registry::vanilla_blocks as v;
+
+    let s = scene("weld_kept_vanilla");
+    let world = &s.world.world;
+    let pos = BlockPos::new(8, 64, 8);
+    let table = v::FLETCHING_TABLE.default_state();
+    place(world, pos, &v::FLETCHING_TABLE);
+    assert!(table.has_block_entity() && !v::SMITHING_TABLE.default_state().has_block_entity());
+    let kept = super::KeptBlock::of(&v::FLETCHING_TABLE).expect("keeps something");
+    assert_eq!((kept.key().to_string().as_str(), kept.owner()), ("minecraft:fletching_table", "weld_test_kept"));
+    let store = KeptStore::at(world, pos).expect("made with the block");
+    store.items.lock().set_item(0, ItemStack::with_count(&vanilla_items::EMERALD, 5));
+
+    // One that stood there before the mod came gets its own when it's first asked for.
+    let full = |f: &dyn Fn(&crate::chunk::full_chunk::FullChunkRef<'_>) -> bool| world.chunk_map.with_full_chunk(ChunkPos::from_block_pos(pos), |c| f(&c)).expect("loaded");
+    assert!(full(&|c| c.get_block_entity(pos).is_some()));
+    assert!(super::open_screen(table, world, pos, &s.player).is_some(), "using it is the mod's");
+
+    // Broken: the block as vanilla drops it, and what was in it.
+    s.player.set_game_mode(steel_utils::types::GameType::Survival);
+    s.player.block_breaking.lock().destroy_block(&s.player, world, pos);
+    let mut dropped: Vec<String> = dropped_items(world, pos.get_center())
+        .iter()
+        .filter_map(|e| e.downcast_ref::<ItemEntity>().map(ItemEntity::get_item))
+        .map(|s| format!("{} {}", s.count(), s.item.key.path))
+        .collect();
+    dropped.sort();
+    assert_eq!(dropped, ["1 fletching_table", "5 emerald"]);
+}
+
+#[test]
+fn what_cant_keep_a_screen_is_refused_with_the_reason() {
+    let mut registry = steel_registry::Registry::new_vanilla();
+    let mut reg = Registrar::new(&mut registry);
+    reg.owner = "t";
+    let shelf = reg.menu("shelf").slots("items", 8, 18, 9, 1).player_inventory(8, 50).register();
+    for block in ["minecraft:chest", "minecraft:oak_door", "minecraft:water", "minecraft:nothing", "minecraft:bookshelf", "minecraft:bookshelf"] {
+        reg.keep_in(block, shelf);
+    }
+    reg.owner = "other";
+    reg.keep_in("minecraft:bookshelf", shelf);
+    let whys = ["keeps something of its own", "takes up two blocks", "has no item", "is not a vanilla block", "asked for that twice", "mod `t` keeps something in it too"];
+    assert_eq!(reg.errors.len(), whys.len(), "{:?}", reg.errors);
+    for (error, why) in reg.errors.iter().zip(whys) {
+        assert!(error.contains(why), "{error}");
+    }
+    assert_eq!(reg.out.kept.len(), 1);
+    assert_eq!(reg.out.bundle_format(), 20);
+    let content: serde_json::Value = serde_json::from_str(&crate::mods::weld_api::bundle::content_json(&reg.out, &Default::default())).unwrap();
+    assert_eq!(content["vanilla_kept"], serde_json::json!(["minecraft:bookshelf"]));
 }
