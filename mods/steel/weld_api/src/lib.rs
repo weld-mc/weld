@@ -55,6 +55,8 @@ pub mod gear;
 use gear::Gear;
 use loot::{Tier, Tool};
 pub mod recipe_kinds;
+pub mod thrown;
+mod ride;
 mod recipe_model;
 mod crops;
 pub mod carried;
@@ -396,6 +398,8 @@ pub struct Registered {
     pub carried: Vec<&'static str>,
     /// The mods' kinds of recipes by name, with their recipes (`Registrar::recipe_kind`).
     pub(crate) recipe_kinds: std::collections::HashMap<String, recipe_kinds::Recipes>,
+    /// The things that are thrown, by their items' names (`ItemBuilder::throws`).
+    pub(crate) thrown: std::collections::HashMap<Identifier, thrown::ThrowDef>,
     /// The mods' client parts (8f), in load order, checked (`client_check`).
     pub code: Vec<ClientCode>,
 }
@@ -467,6 +471,7 @@ impl Registered {
             (16, items(|e| e.components.iter().any(|c| ["provides_trim_material", "jukebox_playable", "provides_banner_patterns"].contains(&&*c.path)))),
             (17, !self.mobs.is_empty()),
             (18, !self.slots.defs.is_empty()),
+            (20, !self.thrown.is_empty() || self.mobs.iter().any(|m| m.ride.is_some()) || self.slots.wearable().any(|(_, w)| w.spec.glides)),
             (20, self.client.iter().any(|e| e.own.is_some() || e.places.is_some())),
             (20, items(|e| e.components.iter().any(|c| ["tool", "enchantable", "repairable", "equippable", "use_remainder"].contains(&&*c.path)))),
             (19, self.client.iter().any(|e| e.kind == Kind::Block && !block_kinds::plain(&e.copy_of))),
@@ -914,6 +919,7 @@ impl<'a> Registrar<'a> {
             settings: settings::ItemSettings::default(),
             worn: Vec::new(),
             places: None,
+            throws: None,
         }
     }
 
@@ -1775,7 +1781,7 @@ impl BlockBuilder<'_, '_> {
         if let Some(count) = own.as_ref().and_then(own_states::Made::many) {
             log::warn!("[Weld API] block \"{key}\" has {count} states; all mods' blocks share about 30,000");
         }
-        if !self.vanilla && !block_kinds::tags(reg.registry, source).is_empty() && !source.properties.is_empty() {
+        if !self.vanilla && !own.as_ref().is_some_and(|o| o.placing.spec.grows.is_some()) && !block_kinds::tags(reg.registry, source).is_empty() && !source.properties.is_empty() {
             log::warn!("[Weld API] block \"{key}\" copies \"{copy_key}\" without `vanilla_behavior()`: it has its shape, but does nothing it does");
         }
         if self.keeps.shows_items() && !block_kinds::can_show(&source.key) {
@@ -1924,6 +1930,7 @@ pub struct ItemBuilder<'r, 'a> {
     worn: Vec<(String, worn_code::WornBuilder)>,
     /// The block it places.
     places: Option<ModBlock>,
+    throws: Option<thrown::ThrowBuilder>,
 }
 
 impl ItemBuilder<'_, '_> {
@@ -1931,6 +1938,14 @@ impl ItemBuilder<'_, '_> {
 
     fn gear_spec(&mut self) -> &mut gear::GearSpec {
         &mut self.settings.gear
+    }
+
+    /// A right-click throws it: `.throws(|t| t.speed(2.0).damage(4.0).on_hit(|ev| ..))`. It flies and falls as a snowball, looks like the
+    /// item, and one is used up. `player.throw(Item::new("gems:dart"))` throws one from code, any entity can. Start from `minecraft:snowball`,
+    /// or from anything that has no use of its own.
+    pub fn throws(mut self, how: impl FnOnce(thrown::ThrowBuilder) -> thrown::ThrowBuilder) -> Self {
+        self.throws = Some(how(thrown::ThrowBuilder::default()));
+        self
     }
 
     /// It places this block, though it has a name of its own, as seeds do: `reg.item("tomato_seeds").copy_of("minecraft:wheat_seeds")
@@ -2104,6 +2119,9 @@ impl ItemBuilder<'_, '_> {
         }
         reg.out.items.push(item);
         gear::tag(reg, &spec, ModItem(Some(item)));
+        if let Some(throws) = self.throws {
+            thrown::register(reg, item, throws);
+        }
         reg.wears(item, self.worn);
         reg.out.look_alikes.push(LookAlike { kind: Kind::Item, modded: key.clone(), vanilla: shown.key.clone() });
         reg.out.client.push(ClientEntry {
@@ -2245,6 +2263,8 @@ fn register_all(registry: &mut Registry) {
     worn::tests::register_test_slots(&mut reg);
     #[cfg(test)]
     worn_code::tests::register_test_items(&mut reg);
+    #[cfg(test)]
+    thrown::tests::register_test_items(&mut reg);
     #[cfg(test)]
     searches::tests::register_test_search(&mut reg);
     let woven: Vec<&str> = super::VERSIONS.iter().map(|(id, _)| *id).filter(|id| replaced.as_deref() != Some(*id)).collect();

@@ -517,6 +517,10 @@ pub fn register(reg: &mut Registrar) {
         .on_tick(100, move |ctx| {
             let (me, at) = (ctx.me(), ctx.pos());
             me.heal(1.0);
+            // Step 9l-9: whom it can't reach gets a dart.
+            if let Some(target) = me.target().filter(|t| t.exact_pos().distance(me.exact_pos()) > 5.0) {
+                me.throw_at(Item::new("example_gems:ruby_dart"), &target);
+            }
             let Some((x, y, z)) = home.get(&me) else { return home.set(&me, (at.x, at.y, at.z)) };
             if me.target().is_none() && (at.x - x).abs().max((at.z - z).abs()) > 12 {
                 me.walk_to(Pos { x, y, z }, 1.0);
@@ -533,6 +537,9 @@ pub fn register(reg: &mut Registrar) {
             ctx.world().sound(ctx.pos(), "minecraft:entity.iron_golem.repair").play();
             true
         })
+        // Step 9l-9: any other click gets on its shoulders, and it goes where its rider walks.
+        .rideable(0.5)
+        .seat(2.5, -0.3)
         // Its walk, its blow and its end play by themselves; this one when it's hit.
         .on_hurt(|ev| ev.entity().play("shiver"))
         .register();
@@ -544,6 +551,10 @@ pub fn register(reg: &mut Registrar) {
         .sounds(MobSounds::of("minecraft:silverfish"))
         .food("#example_gems:beetle_food")
         .goals(|g| g.like_a_cow())
+        // Step 9l-9: a grown one is stronger than it looks, and flies with who sits on it.
+        .rideable(1.2)
+        .flies_ridden()
+        .seat(0.45, 0.0)
         .drops(Loot::new().chance(0.25, |l| l.item("example_gems:ruby")))
         .spawn_egg()
         .spawn(Spawn::in_biomes("#minecraft:is_forest").in_new_chunks(4.0).group(2..=4))
@@ -576,6 +587,18 @@ pub fn register(reg: &mut Registrar) {
             ev.player().show_above_hotbar("That was a good pie.");
         }
     });
+
+    // Step 9l-9: a dart to throw, which marks whom it hits, and wings for the back slot.
+    reg.item("ruby_dart").copy_of("minecraft:snowball").throws(|t| {
+        t.speed(2.2).spread(0.5).damage(4.0).sound("minecraft:entity.arrow.shoot").on_hit(move |ev| {
+            if let Some(hit) = ev.entity() {
+                hit.give_effect("minecraft:glowing", 100, 1);
+            }
+            ev.world().particles(ev.projectile().pos(), sparkle).count(4).spread(0.3).send();
+        })
+    }).register();
+    reg.extra_slot("back").register();
+    reg.item("ruby_wings").copy_of("minecraft:gold_nugget").durability(300).repaired_with("example_gems:ruby").extra_slot("back", |w| w.glides()).register();
 
     // Step 9l-7: a crop. Ruby seeds grow on farmland as wheat does, in three steps, and give a ruby when ripe (its loot table asks for the age).
     let sprout = reg.block("ruby_sprout").copy_of("minecraft:wheat").crop(3).register();

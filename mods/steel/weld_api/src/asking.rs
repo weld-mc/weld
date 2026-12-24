@@ -473,6 +473,8 @@ pub(crate) enum More {
     Feed(i32, f32),
     Xp(i32),
     Take(String, u32),
+    /// Another entity's id.
+    Ride(String),
 }
 
 impl More {
@@ -502,6 +504,11 @@ pub(crate) fn change(owner: &str, entity: &SharedEntity, what: More) {
             wrong(owner, "a player can't be renamed or removed");
         }
         More::Name(name) => entity.set_custom_name(name.filter(|n| !n.is_empty()).map(TextComponent::plain)),
+        More::Ride(on) => {
+            if let Some(on) = entities::find(&on) {
+                super::ride::ride(entity, &on);
+            }
+        }
         More::Remove => entity.set_removed(RemovalReason::Discarded),
         More::Stays(stays) => {
             if let Some(mob) = entity.as_mob() {
@@ -663,7 +670,7 @@ impl EntityView<'_> {
     pub fn take_items(&self, item: impl AsRef<str>, n: u32) {
         self.more(More::Take(item.as_ref().to_owned(), n));
     }
-    fn more(&self, what: More) {
+    pub(crate) fn more(&self, what: More) {
         entities::ask(self.entity(), Ask::More(what));
     }
 }

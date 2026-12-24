@@ -121,7 +121,7 @@ fn get_off(player: &Player, seat: &dyn Entity, pos: BlockPos, stand: bool) {
 /// teleport, a bed, death) puts them elsewhere.
 pub fn player_stops_riding(player: &Player) -> Option<()> {
     let seat = player.vehicle()?;
-    let (pos, _) = seat_of(seat.as_ref())?;
+    let Some((pos, _)) = seat_of(seat.as_ref()) else { return super::ride::player_stops(player) };
     get_off(player, seat.as_ref(), pos, player.wants_to_stop_riding());
     Some(())
 }
@@ -148,10 +148,11 @@ pub fn seat_tick<E: Entity + ?Sized>(seat: &E) -> Option<()> {
 pub(crate) fn stand_up(player: &Player) {
     if player.is_sleeping() {
         player.stop_sleep_in_bed(true, true);
-    } else if let Some(seat) = player.vehicle()
-        && let Some((pos, _)) = seat_of(seat.as_ref())
-    {
-        get_off(player, seat.as_ref(), pos, true);
+    } else if let Some(seat) = player.vehicle() {
+        match seat_of(seat.as_ref()) {
+            Some((pos, _)) => get_off(player, seat.as_ref(), pos, true),
+            None => super::ride::get_off(player, seat.as_ref()),
+        }
     }
 }
 

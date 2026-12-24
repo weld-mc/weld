@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "equipment",
+  "pattern": [
+    "RsR",
+    "m m",
+    "m m"
+  ],
+  "key": {
+    "R": "#c:gems/ruby",
+    "s": "minecraft:string",
+    "m": "minecraft:phantom_membrane"
+  },
+  "result": {
+    "id": "example_gems:ruby_wings"
+  }
+}

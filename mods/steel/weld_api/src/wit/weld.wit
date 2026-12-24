@@ -144,6 +144,10 @@ interface hooks {
         send-to-ground(tuple<string, s32, s32>),
         /// An item for a player; what doesn't fit drops.
         give(new-item),
+        /// One of an item that's thrown, at somebody (by id) or where it looks.
+        throw(tuple<new-item, option<string>>),
+        /// On another entity, by id.
+        ride(string),
         /// Uses of the item in its hand.
         wear-out(tuple<hand, s32>),
         /// A player's extra slots, by name: one of what's in a hand put on, a new item, and what's in one of them (from 0) taken off, or
@@ -232,6 +236,9 @@ interface hooks {
     /// The block a player sits on, and whether it sleeps.
     entity-sits-on: func(id: string) -> option<pos>;
     entity-sleeps: func(id: string) -> bool;
+    /// What it rides, and who rides it.
+    entity-rides: func(id: string) -> option<entity-info>;
+    entity-riders: func(id: string) -> list<entity-info>;
     /// Whom it fights, by id.
     entity-target: func(id: string) -> option<entity-info>;
     /// An entity's saved value for a declared key (0.1.19); none when unset or gone.
@@ -1107,6 +1114,7 @@ interface registrar {
     record worn-parts {
         keeps-on-death: bool,
         only-one: bool,
+        glides: bool,
         /// Attributes, how, and how much; effects and their levels.
         modifiers: list<tuple<string, change-how, f64>>,
         effects: list<tuple<string, u32>>,
@@ -1186,7 +1194,12 @@ interface registrar {
         /// An animal: it has young, and eats these items and `#tags`.
         animal: bool,
         food: list<string>,
+        ride: option<ride-parts>,
     }
+    /// How a mob is ridden: how fast its rider goes, times its own speed (none: they only sit there); whether they fly; its seats, how high above
+    /// its feet and how far before its middle.
+    record ride-parts { speed: option<f64>, flies: bool, seats: list<tuple<f32, f32>> }
+
     /// Adds a mob, `<mod id>:<name>` (0.1.19). Returns its full name.
     mob: func(name: string, parts: mob-parts) -> string;
 
@@ -1356,6 +1369,9 @@ interface registrar {
         leaves: option<string>,
     }
 
+    /// How an item is thrown (0.1.19): blocks a tick, how far off, how much it falls each tick, how much it hurts, the sound, and the hook for
+    /// where it hits, one of `call-happening`'s: `who` is the thing thrown, `by` who threw it, `other` or `face` what it hit.
+    record throw-parts { speed: f32, spread: f32, gravity: f64, damage: f32, sound: option<string>, on-hit: option<u32> }
     resource item-builder {
         constructor(name: string);
         copy-of: func(key: string);
@@ -1381,6 +1397,8 @@ interface registrar {
         extra-slot: func(slot: string, parts: worn-parts);
         /// The block it places, as seeds do (0.1.19).
         places: func(block: u32);
+        /// A right-click throws it.
+        throws: func(how: throw-parts);
         register: func() -> u32;
     }
 

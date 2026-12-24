@@ -377,6 +377,11 @@ pub mod weld_mod {
         pub use super::super::weld_api::sounds::{BlockSounds, Sound, SoundBuilder, SoundKind, WorldSound};
     }
 
+    /// Things that are thrown: how (`ItemBuilder::throws`).
+    pub mod thrown {
+        pub use super::super::weld_api::thrown::ThrowBuilder;
+    }
+
     /// Tools, armour and food: which, and a set of them (`ItemBuilder::gear`, `Registrar::gear_set`).
     pub mod gear {
         pub use super::super::weld_api::gear::{Gear, GearSet};

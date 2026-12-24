@@ -5,6 +5,7 @@
 pub struct WornSpec {
     pub(crate) keeps: bool,
     pub(crate) only_one: bool,
+    pub(crate) glides: bool,
     pub(crate) modifiers: Vec<(String, super::Change, f64)>,
     pub(crate) effects: Vec<(String, u32)>,
 }
@@ -27,6 +28,12 @@ macro_rules! worn_words {
         /// Nobody wears two of this item.
         pub const fn only_one(mut self) -> Self {
             self.spec.only_one = true;
+            self
+        }
+        /// Who wears it glides as with an elytra: jump in the air. It wears out as one does, each second, if it has a durability, and stops
+        /// just before it breaks. The wings aren't drawn on them.
+        pub const fn glides(mut self) -> Self {
+            self.spec.glides = true;
             self
         }
         /// It stays on when the player dies (else it drops with the rest, unless the world keeps inventories).

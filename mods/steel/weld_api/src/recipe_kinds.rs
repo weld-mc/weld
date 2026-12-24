@@ -357,8 +357,15 @@ impl KeptLayout {
         let at = self.all_slots(names)?;
         let kinds = kinds();
         let kind = kinds.get(kind).ok_or_else(|| format!("there's no recipe kind \"{kind}\""))?;
-        let Some(first) = at.iter().map(|i| &slots[*i]).find(|s| !s.is_empty()) else { return Ok(None) };
-        let Some(some) = kind.by_item.get(&address(first.item)) else { return Ok(None) };
+        // A recipe uses every full slot: the item with the fewest recipes says which to try.
+        let mut some: Option<&[u32]> = None;
+        for stack in at.iter().map(|i| &slots[*i]).filter(|s| !s.is_empty()) {
+            let Some(uses) = kind.by_item.get(&address(stack.item)) else { return Ok(None) };
+            if some.is_none_or(|s| uses.len() < s.len()) {
+                some = Some(uses);
+            }
+        }
+        let Some(some) = some else { return Ok(None) };
         let found = some.iter().map(|i| &kind.all[*i as usize]).find(|r| {
             r.tool.as_ref().is_none_or(|t| tool.is_some_and(|held| t.takes(held))) && fit(r, kind.spec.in_order, slots, &at).is_some()
         });

@@ -99,6 +99,11 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.15.jar` (branch `holiday` t
 | 92 | 9l-8 | Craft ruby tools and armour as you would diamond ones; look at the tooltips | The sword says 8 attack damage; armour has toughness 3; the shovel also digs hay and leaves fast |
 | 93 | 9l-8 | Put the ruby armour on, look at yourself (F5); enchant a piece; repair one with a ruby in an anvil | It is seen on you, red; the enchantments are those vanilla's would get; rubies repair it, diamonds don't |
 | 94 | 9l-8 | Craft a Ruby Pie (pumpkin pie, ruby, bowl) and eat it with a full stomach | It goes down in a second, heals for five seconds and leaves a bowl |
+| 95 | 9l-9 | Craft Ruby Darts (ruby, stick, feather, corner to corner) and throw some at a pig and at the ground | They look like darts in the air, take two hearts, make who is hit glow, and sparkle where they land |
+| 96 | 9l-9 | Craft Ruby Wings, right-click to put them on (back slot), jump off something high and jump again in the air | You glide as with an elytra (the wings aren't drawn on you); their durability goes down by one a second |
+| 97 | 9l-9 | Click a ruby golem with an empty hand, walk about with it, up a hill, then sneak | You sit on its shoulders and steer it; it climbs whole blocks; you get off beside it |
+| 98 | 9l-9 | Click a grown ruby beetle, look up and walk, hold the jump key, then land from high up | It flies where you look and up with jump; the landing hurts neither of you |
+| 99 | 9l-9 | Hit a ruby golem and keep more than five blocks away from it | Now and then it throws a ruby dart at you |
 
 ## Decided by Claude meanwhile (easy to change)
 

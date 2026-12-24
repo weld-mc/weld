@@ -60,7 +60,13 @@ Design: `docs/design/step9l.md`.
   `.knockback_resistance(0.1)`, `.enchantable(18)`, `.worn_texture("ruby")`. `reg.gear_set("ruby", Tier::Diamond, "example_gems:ruby", &Gear::ALL, ..)` is
   all nine at once.
 - **Food**: `.always_edible()`, `.eaten_in(20)`, `.drunk()`, `.effect("minecraft:regeneration", 100, 2, 1.0)`, `.leaves("minecraft:bowl")`; `reg.on_eaten(..)`.
-- **Weld Client** 0.1.15 (bundle format 20) is needed where a mod has such blocks.
+- **Things thrown**: `reg.item("ruby_dart").copy_of("minecraft:snowball").throws(|t| t.speed(2.2).damage(4.0).on_hit(|ev| ..))`; players see the item fly.
+  Any entity throws one from code: `mob.throw_at(Item::new("example_gems:ruby_dart"), &target)`.
+- **Gliding**: `.extra_slot("back", |w| w.glides())` lets its wearer glide as with an elytra.
+- **Riding** a mod's mob: `.rideable(1.0)` is steered by who clicks it, `.seat(up, forward)` says where they sit (several for passengers),
+  `.flies_ridden()` flies. `player.ride(&mob)`, `.riding()`, `.riders()`, and `.stand_up()` to get off.
+- **An item needs only its picture**, `textures/item/<name>.png`: its model is made when the mod ships none, as tools' and armour's already was.
+- **Weld Client** 0.1.15 (bundle format 20) is needed where a mod has any of these.
 - Example Gems: a **ruby door**, a **ruby bloom**, a **ruby chair** (a click with wool lays a cushion on it), a **ruby lamp post**, a **ruby rail** and a **ruby bedroll**; **ruby bricks** with stairs, slab and wall, and
   **gemwood**, a kind of wood; a **ruby staff**, **ruby gloves** that carry chests and creatures, and a **ruby compass** that finds a village; ruby blocks
   shield what touches them from explosions, and pistons can't move them.

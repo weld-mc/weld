@@ -54,6 +54,8 @@ pub enum Kind {
     Piston,
     Flow,
     Eaten,
+    /// Only for who threw it (`thrown`): not in the interface.
+    Landed,
 }
 
 pub(crate) const KINDS: usize = 13;
@@ -74,6 +76,7 @@ impl Kind {
             Self::Piston => "on_piston",
             Self::Flow => "on_fluid_flow",
             Self::Eaten => "on_eaten",
+            Self::Landed => "on_hit (thrown)",
         }
     }
 }
@@ -256,7 +259,8 @@ pub(crate) fn may_drop(stacks: usize) -> bool {
 /// The tick ends (`Server::tick_command_data_autosave`): does what was asked for, and tells what happened.
 pub(crate) fn settle() {
     for happening in later(|l| std::mem::take(&mut l.told)) {
-        if let Some(defs) = asked(happening.kind) {
+        let defs = if happening.kind == Kind::Landed { super::thrown::hears(&happening.item) } else { asked(happening.kind) };
+        if let Some(defs) = defs {
             ask(defs, &happening);
         }
     }
@@ -546,6 +550,27 @@ pub(crate) fn projectile_hit<P: Projectile + ?Sized>(projectile: &Arc<P>, hit: &
         projectile.set_removed(RemovalReason::Discarded);
     }
     Some(ProjectileDeflection::None)
+}
+
+/// Something a mod has thrown hit: told to that mod when the tick ends.
+pub(crate) fn landed(ball: &SharedEntity, by: Option<SharedEntity>, item: ItemStack, hit: &ProjectileHit) {
+    let Some(world) = ball.level() else { return };
+    let mut happening = Happening::new(Kind::Landed, &world, ball.block_position());
+    happening.who = Some(Arc::clone(ball));
+    happening.by = by;
+    happening.item = item;
+    match hit {
+        ProjectileHit::Entity(hit) => {
+            happening.pos = hit.entity.block_position();
+            happening.other = Some(Arc::clone(&hit.entity));
+        }
+        ProjectileHit::Block { hit, .. } => {
+            happening.pos = hit.block_pos;
+            happening.state = world.get_block_state(hit.block_pos);
+            happening.face = Some(hit.direction);
+        }
+    }
+    later(|l| l.told.push(happening));
 }
 
 thread_local! {
@@ -979,4 +1004,4 @@ impl Across<'_> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

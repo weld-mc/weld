@@ -297,3 +297,56 @@ fn what_is_eaten_is_told() {
     settle();
     assert_eq!(heard.take(), ["true true 1"]);
 }
+
+/// As if something thrown had hit somebody: told to these handlers now.
+pub(in crate::mods::weld_api) fn landed_on(ball: &SharedEntity, by: &SharedEntity, target: &SharedEntity, defs: &[Def]) {
+    let mut happening = Happening::new(Kind::Landed, &ball.level().unwrap(), target.block_position());
+    happening.who = Some(Arc::clone(ball));
+    happening.by = Some(Arc::clone(by));
+    happening.other = Some(Arc::clone(target));
+    ask(defs, &happening);
+}
+
+/// The budgets of step9l.md §12, in the optimised build: `--include-ignored happening_timing --nocapture --test-threads=1`.
+#[test]
+#[ignore = "a measurement"]
+fn happening_timing() {
+    use crate::mods::weld_api::hooks::World;
+    use crate::mods::weld_api::package::tests::{load_test_package, one_at_a_time};
+    let _serial = one_at_a_time();
+    let (t, player) = field("weld_happen_timing");
+    let time = |what: &str, n: u32, f: &dyn Fn()| {
+        let start = std::time::Instant::now();
+        (0..n).for_each(|_| f());
+        println!("{what}: {:.1} ns", start.elapsed().as_nanos() as f64 / f64::from(n));
+    };
+    let water = crate::fluid::get_fluid_state_from_block(v::WATER.default_state());
+    // Over a chunk's border: the package asks for those alone.
+    let flow = || {
+        let (mut world, mut pos, mut fluid, mut to) = (&t.world, BlockPos::new(16, 65, 8), water, Direction::East);
+        std::hint::black_box(flows(&(), &mut world, &mut pos, &mut fluid, &mut to));
+    };
+    let none = set_test_events(Events::default());
+    time("a fluid nobody listens to", 10_000_000, &flow);
+    drop(none);
+    let woven = on(&[(Kind::Flow, false)], |h| if h.pos.y() == 3 { Verdict::Cancel } else { Verdict::Allow });
+    time("a fluid, one woven listener", 200_000, &flow);
+    settle();
+    drop(woven);
+    let mut registry = Registry::new_vanilla();
+    let mut reg = Registrar::new(&mut registry);
+    if load_test_package(&mut reg) {
+        let mut events = Events::default();
+        events.happenings = std::mem::take(&mut reg.events.happenings);
+        let _on = set_test_events(events);
+        time("a fluid, one package", 20_000, &flow);
+        settle();
+        crate::mods::weld_api::entities::said_to(&player);
+    }
+    for n in 0..100 {
+        pig(&t, 1.5 + f64::from(n % 13), 1.5 + f64::from(n / 13));
+    }
+    let world = World { world: &t.world, owner: OWNER, block: None };
+    let at = crate::mods::weld_api::hooks::Pos { x: 8, y: 65, z: 8 };
+    time("a hundred creatures near", 5_000, &|| assert!(std::hint::black_box(world.entities_near(at, 16.0).list()).len() >= 100));
+}

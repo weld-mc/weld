@@ -2113,6 +2113,38 @@ target = "Projectile::hit_target_or_deflect_self"
 at = "head"
 hook = "crate::mods::weld_api::happenings::projectile_hit"
 
+# Things thrown (step9l.md §9): what's in a snowball says how it falls, how it hurts and who hears where it hits (`thrown.rs`).
+[[inject]]
+file = "steel-core/src/entity/entities/objects/projectiles/snowball.rs"
+target = "SnowballEntity::get_default_gravity"
+at = "head"
+hook = "crate::mods::weld_api::thrown::gravity"
+
+[[inject]]
+file = "steel-core/src/entity/entities/objects/projectiles/snowball.rs"
+target = "SnowballEntity::on_hit_entity"
+at = "head"
+hook = "crate::mods::weld_api::thrown::hits_entity"
+
+[[inject]]
+file = "steel-core/src/entity/entities/objects/projectiles/snowball.rs"
+target = "SnowballEntity::on_hit"
+at = "head"
+hook = "crate::mods::weld_api::thrown::hits"
+
+# Gliding with something in an extra slot (step9l.md §9).
+[[inject]]
+file = "steel-core/src/player/mod.rs"
+target = "Player::can_glide"
+at = "head"
+hook = "crate::mods::weld_api::worn_code::can_glide"
+
+[[inject]]
+file = "steel-core/src/entity/living_entity.rs"
+target = "LivingEntity::damage_random_glider"
+at = "head"
+hook = "crate::mods::weld_api::worn_code::glider_wears"
+
 [[inject]]
 file = "steel-core/src/entity/projectile/mod.rs"
 target = "Projectile::projectile_on_hit_block"

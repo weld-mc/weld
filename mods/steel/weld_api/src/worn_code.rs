@@ -21,7 +21,7 @@ use steel_registry::item_stack::ItemStack;
 use steel_registry::items::ItemRef;
 use steel_registry::mob_effect::MobEffectRef;
 use steel_registry::stat::vanilla_stat_types;
-use steel_registry::{RegistryExt as _, sound_events};
+use steel_registry::{RegistryExt as _, sound_events, vanilla_mob_effects};
 use steel_utils::locks::SyncMutex;
 use steel_utils::types::{GameType, InteractionHand};
 use steel_utils::Identifier;
@@ -30,6 +30,7 @@ use crate::behavior::InteractionResult;
 use crate::entity::attribute::{AttributeModifier, AttributeModifierOperation};
 use crate::entity::{Entity as _, LivingEntity as _, MobEffectInstance};
 use crate::inventory::container::Container as _;
+use crate::inventory::equipment::EquipmentSlot;
 use crate::inventory::lock::{ContainerLockGuard, ContainerRef};
 use crate::player::Player;
 use crate::player::player_inventory::{PlayerInventory, Prediction};
@@ -274,6 +275,8 @@ struct State {
     modifiers: Vec<(AttributeRef, Identifier)>,
     effects: Vec<(MobEffectRef, i32)>,
     until_look: u32,
+    /// Whether their game was told they can glide.
+    told: Option<bool>,
     /// What they died in, for `on_entity_death`, which comes after it has dropped.
     died_in: Option<Vec<ItemStack>>,
 }
@@ -322,6 +325,11 @@ impl State {
         // Read again after it: making the store counts.
         self.store = Some((world.domain().to_owned(), super::worn::generation(), Arc::clone(&store)));
         store
+    }
+
+    /// The place of something they can glide with.
+    fn glider(&self) -> Option<usize> {
+        self.things.iter().find(|t| t.def.as_ref().is_some_and(|d| d.spec.glides) && !t.stack.next_damage_will_break()).map(|t| t.place)
     }
 
     /// Takes over what's worn now: what came and went.
@@ -469,7 +477,16 @@ pub(crate) fn tick(player: &Player) {
             }
             state.until_look -= 1;
         }
+        // Their game starts the glide, and doesn't know what they wear.
+        let told = (gave || state.told.is_none()) && super::menus::has_client(player);
+        let glides = told.then(|| state.glider().is_some()).filter(|now| state.told != Some(*now));
+        if glides.is_some() {
+            state.told = glides;
+        }
         drop(applied);
+        if let Some(glides) = glides {
+            super::hud::send_weld(player, "worn", &[u8::from(glides)]);
+        }
         if gave {
             no_more_than_full(player);
         }
@@ -708,6 +725,31 @@ pub(crate) fn apply(player: &Player, slot: &str, what: Move) {
             }
         }
     }
+}
+
+/// Where a player wears something to glide with.
+fn glider(player: &Player) -> Option<usize> {
+    if slots().defs.is_empty() {
+        return None;
+    }
+    player.living_base().weld_worn.0.lock().as_ref().and_then(|state| state.glider())
+}
+
+/// Hook (`head` on `Player::can_glide`): as with an elytra, by what's worn in an extra slot.
+pub(crate) fn can_glide(player: &Player) -> Option<bool> {
+    let may = !player.is_flying() && !player.on_ground() && !player.is_passenger() && !player.has_mob_effect(vanilla_mob_effects::LEVITATION);
+    (may && glider(player).is_some()).then_some(true)
+}
+
+/// Hook (`head` on `LivingEntity::damage_random_glider`): what's worn there wears out, if no elytra does.
+pub(crate) fn glider_wears<E: crate::entity::LivingEntity + ?Sized>(entity: &E) -> Option<()> {
+    let player = entity.as_player()?;
+    let place = glider(player)?;
+    if EquipmentSlot::ALL.iter().any(|slot| player.can_glide_using_equipment_slot(*slot)) {
+        return None;
+    }
+    wear_out(player, place, 1);
+    Some(())
 }
 
 /// Wear of what's in a place.

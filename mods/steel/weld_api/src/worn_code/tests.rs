@@ -40,6 +40,7 @@ pub(crate) fn register_test_items(reg: &mut Registrar<'_>) {
     }).register();
     reg.item("sight_ring").copy_of("minecraft:gold_nugget").extra_slot("ring", |w| w.effect("minecraft:speed", 2).keeps_on_death()).register();
     reg.item("slow_ring").copy_of("minecraft:gold_nugget").extra_slot("ring", |w| w.effect("minecraft:speed", 1)).register();
+    reg.item("wings").copy_of("minecraft:gold_nugget").durability(4).extra_slot("charm", WornBuilder::glides).register();
     reg.item("only_ring").copy_of("minecraft:gold_nugget").extra_slot("ring", WornBuilder::only_one).register();
     reg.item("proud_ring").copy_of("minecraft:gold_nugget").extra_slot("ring", |w| w.can_wear(|ctx| ctx.player().health() == Some(20.0))).register();
     reg.item("clock").copy_of("minecraft:gold_nugget").durability(3).extra_slot("charm", move |w| {
@@ -131,6 +132,28 @@ fn attributes_and_hooks_follow_what_is_worn() {
     put(&player, "ring", 1, ItemStack::empty());
     tick(&player);
     assert_eq!((player.get_max_health(), heard(&player).len()), (24.0, 0));
+}
+
+/// Worn, wings glide as an elytra does, and stop before they break.
+#[test]
+fn what_glides_lets_its_player_glide() {
+    let (_t, player) = server("wear_glide");
+    player.set_on_ground(false);
+    tick(&player);
+    assert!(!player.can_glide());
+    put(&player, "charm", 0, item("wings"));
+    tick(&player);
+    assert!(player.can_glide() && player.try_to_start_fall_flying());
+    player.set_on_ground(true);
+    assert!(!player.can_glide(), "not from the ground");
+    player.set_on_ground(false);
+    for left in [2, 1, 0] {
+        player.damage_random_glider();
+        tick(&player);
+        assert_eq!(player.can_glide(), left > 0, "{left}");
+    }
+    player.damage_random_glider();
+    assert_eq!(in_slot(&player, "charm", 0), "wings", "they don't break");
 }
 
 /// Bug K4: no hearts lost, and none won, at a join, a respawn and the way back from the End.

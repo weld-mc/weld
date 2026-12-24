@@ -220,3 +220,30 @@ fn a_package_finds_and_makes_them_too() {
     drop(items);
     assert_eq!(store.numbers()[1], 25, "the recipe's number");
 }
+
+/// The budget of step9l.md §12, in the optimised build: `--include-ignored recipe_timing --nocapture --test-threads=1`.
+#[test]
+#[ignore = "a measurement"]
+fn recipe_timing() {
+    crate::bootstrap::init_globals();
+    // Two hundred that all take sand, and then something else: the worst there is.
+    let others: Vec<String> = steel_registry::REGISTRY.items.iter().map(|(_, item)| item.key.to_string()).filter(|k| k != "minecraft:air" && k != "minecraft:sand").take(200).collect();
+    let names: Vec<String> = (0..200).map(|n| format!("r{n}")).collect();
+    let list: Vec<(&str, Value)> =
+        names.iter().zip(&others).map(|(name, other)| (name.as_str(), json!({"ingredients": ["minecraft:sand", other], "results": [{"id": "minecraft:glass"}]}))).collect();
+    let (layout, kind) = made("weld_kinds_time", |k| k.inputs(1..=3).register(), &list);
+    let last = steel_registry::REGISTRY.items.by_key(&others[199].parse().unwrap()).unwrap();
+    let slots = [ItemStack::empty(), some(&i::SAND, 3), ItemStack::empty(), some(last, 1), ItemStack::empty(), ItemStack::empty()];
+    let start = std::time::Instant::now();
+    for _ in 0..20_000 {
+        assert!(find(&layout, kind, &slots, &["many"], None).is_some());
+    }
+    println!("a recipe of 200: {:.0} ns", start.elapsed().as_nanos() as f64 / 20_000.0);
+    // Two of what all of them take: each is tried.
+    let slots = [some(&i::SAND, 3), some(&i::SAND, 1), ItemStack::empty(), ItemStack::empty(), ItemStack::empty(), ItemStack::empty()];
+    let start = std::time::Instant::now();
+    for _ in 0..2_000 {
+        assert!(find(&layout, kind, &slots, &["many"], None).is_none());
+    }
+    println!("200 recipes that all might: {:.0} ns", start.elapsed().as_nanos() as f64 / 2_000.0);
+}

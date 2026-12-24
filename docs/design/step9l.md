@@ -224,6 +224,17 @@ All components in 26.3, and SteelMC reads them (`equippable`, `attribute_modifie
 - `.glides()` on a worn slot: SteelMC and the game both ask `equippable` per vanilla slot (`living_entity.rs:2376`): a hook on both sides.
 - `reg.projectile("ruby_dart").looks_like_item().speed(1.5).gravity(0.03).on_hit(|ctx| ..)`; `player.throw(dart)`, `reg.item(..).throws(dart)`: SteelMC's base (`entity/projectile/`), a new entity type in Weld Client drawn as an item.
 
+**Built in 9l-9** (`thrown.rs`, `throw_model.rs`, `ride.rs`, `worn_code.rs`). Different from above, all *(Claude's)*:
+
+- `.throws(|t| t.speed(2.2).damage(4.0).on_hit(|ev| ..))` on the item itself, in place of `reg.projectile(..)`: what flies is vanilla's snowball with the mod's
+  item in it. Every game draws it as that item, it's saved with it, and without its mod it's a snowball. So there's no new kind of entity.
+- `entity.throw(item)` and `entity.throw_at(item, &target)`: a mob's shot, aimed higher the farther the target is.
+- `.glides()` on a worn slot is told to the player's game by one byte when it changes (`weld:worn`): their game starts the glide. The wings aren't drawn on the
+  body yet.
+- **Riding wasn't in this design, and many of the top mods have it**: `.rideable(speed)`, `.seat(up, forward)`, `.flies_ridden()` on a mob; `entity.ride(&other)`,
+  `.riding()`, `.riders()`; `.stand_up()` gets off too. The rider's own game moves the mob, as a horse, so it's smooth however far the server is.
+- Not made: a saddle's slot (a mod's `on_use` can ask for one), jumping with a ridden mob, boats and carts of a mod's own.
+
 ## 10. For packages
 Everything above in both forms. What decides or reacts is a handler by number, as today (`on_found`, `placed_as`, new events); lists cross once (`blocks`, `spare`, `entities_near().list()`); `Vec3` is a record of three `f64`. `weld:api@0.1.19`, unreleased, so nothing breaks.
 
@@ -237,13 +248,15 @@ Everything above in both forms. What decides or reacts is a handler by number, a
 
 ## 12. Budgets
 
-| What | Budget |
-|---|---|
-| A shape read of a vanilla block | one test of a pointer |
-| An event nobody listens to | 5 ns |
-| `on_fluid_flow`, `on_piston`, `on_pickup` with one woven listener | 200 ns; a package 3 µs |
-| `entities_near` with 100 around | 20 µs woven |
-| A recipe asked, of 200 | 5 µs |
+| What | Budget | Measured (9l-10, `happening_timing`, `recipe_timing`) |
+|---|---|---|
+| A shape read of a vanilla block | one test of a pointer | not measured |
+| An event nobody listens to | 5 ns | 5 ns |
+| `on_fluid_flow`, `on_piston`, `on_pickup` with one woven listener | 200 ns; a package 3 µs | **275 ns; a package 5.2 µs**, over chunk borders only unless it asks for all |
+| `entities_near` with 100 around | 20 µs woven | **41 µs** |
+| A recipe asked, of 200 | 5 µs | 1.3 µs (30 before the search started from the rarest item); 16 when all 200 share every item |
+
+The two missed ones are left for step 10 (performance): neither runs often.
 
 ## 13. Bugs to expect
 
@@ -275,6 +288,36 @@ Everything above in both forms. What decides or reacts is a handler by number, a
 10. **9l-10 The list again**: each mod marked done or blocked.
 
 Each: both forms, tests, an example in Example Gems, docs, commit.
+
+### The list again (9l-10)
+
+The table of §1, after 9l-1 to 9l-9. "Yes": all it does on the server has a call; the mods themselves aren't written, so a detail may still turn up.
+
+| Mods | Now | Still missing |
+|---|---|---|
+| Nature's Compass, Explorer's Compass | Yes | |
+| Let Me Despawn | Yes | |
+| Carry On | Yes | the carried thing isn't drawn in the arms |
+| Open Parties and Claims | Yes | the map's colours are the client's |
+| Lootr | Yes | |
+| Visual Workbench, Easy Anvils, Easy Magic, Polymorph | Mostly | a click on a vanilla block opens a mod's screen (`on_block_use`, `open_menu`), but it isn't kept in that block |
+| Waystones | Yes | |
+| Handcrafted, Another Furniture, Comforts | Yes | |
+| Amendments, Supplementaries, MmmMmmMmmMmm | Mostly | cloth, ropes and a dummy that wobbles are drawn by the client |
+| Chipped | Mostly | its kinds of blocks work; all of them at once don't fit in 65,536 states |
+| Traveler's Backpack, Sophisticated Core, Tom's Storage | Mostly | an item that holds an inventory |
+| Farmer's Delight, Vinery | Yes | |
+| Biomes O' Plenty, Deeper and Darker, BetterEnd, BetterNether, TerraBlender | Mostly | signs and boats of a wood |
+| Terralith, Tectonic | No | the shape of land (blocked) |
+| Artifacts, Elytra Slot | Yes | the wings aren't drawn on the body |
+| Better Combat, playerAnimator, EnhancedVisuals, Watut, Ping Wheel | Mostly | player animations |
+| Cobblemon, Mega Showdown | Yes | its battle's camera |
+| Immersive Aircraft | Mostly | a mob without goals that's flown is one; it turns and drifts as a creature, not as a plane |
+| Exposure; Steam 'n' Rails; Dynamic Trees | No | pictures from the client; moving blocks; growing by code |
+| Smarter Farmers | No | villagers (blocked) |
+
+So what's left that isn't blocked, the most wanted first: **an item that holds an inventory**, **worn and carried things drawn on the body**, **a mod's screen kept in a
+vanilla block**, **signs and boats**, **player animations**.
 
 ### Open questions *(answered by Claude for now)*
 

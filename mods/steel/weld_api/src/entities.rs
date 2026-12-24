@@ -54,6 +54,8 @@ pub(crate) enum Do {
     Worn { slot: String, what: Move },
     /// Items for a player.
     Give(ItemStack),
+    /// One of an item that's thrown, thrown by it, at somebody or where it looks (`thrown`).
+    Throw(ItemStack, Option<Uuid>),
     /// Sits a player down on a block, or lays them down (`seats`), or gets them up.
     Sit(steel_utils::BlockPos, f64),
     Sleep(steel_utils::BlockPos),
@@ -83,6 +85,7 @@ pub(crate) enum Ask {
     Send { dimension: String, to: super::dimensions::To },
     WearOut { hand: Hand, n: i32 },
     Give(super::values::Item),
+    Throw(super::values::Item, Option<String>),
     WearHeld { hand: Hand, slot: String },
     WearNew { slot: String, item: super::values::Item },
     TakeOff { slot: String, n: u32, destroy: bool },
@@ -146,6 +149,11 @@ impl Ask {
             Self::WearNew { slot, item } => Do::Worn { slot, what: Move::New(item.stack()?) },
             Self::TakeOff { slot, n, destroy } => Do::Worn { slot, what: if destroy { Move::Remove(n) } else { Move::TakeOff(n) } },
             Self::Give(item) => Do::Give(item.stack()?),
+            Self::Throw(item, at) => {
+                let stack = item.stack()?;
+                super::thrown::check(&stack)?;
+                Do::Throw(stack, at.map(|id| uuid(&id)).transpose()?)
+            }
             Self::Sit(pos, height) => Do::Sit(pos.into(), if height.is_finite() { height } else { return Err("a seat's height is a number".to_owned()) }),
             Self::Sleep(pos) => Do::Sleep(pos.into()),
             Self::StandUp => Do::StandUp,
@@ -233,6 +241,19 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
         }
         return;
     }
+    if let Do::Throw(stack, at) = what {
+        let at = at.and_then(|id| find_in(world, &id));
+        if super::happenings::may_spawn()
+            && let Err(why) = super::thrown::fly(world, &entity, &stack, at.as_ref())
+        {
+            super::saved::warn_once(&format!("{owner}: {why}"), || format!("[Weld API] `{owner}`: nothing is thrown: {why}"));
+        }
+        return;
+    }
+    if matches!(what, Do::StandUp) && entity.as_player().is_none() {
+        entity.stop_riding();
+        return;
+    }
     if let Do::Sit(..) | Do::Sleep(_) | Do::StandUp | Do::Respawn(_) = what {
         let Some(player) = entity.as_player() else { return };
         match what {
@@ -305,7 +326,7 @@ pub(crate) fn apply(world: &Arc<World>, owner: &str, id: &Uuid, what: Do) {
             entity.hurt(world, &source, amount);
         }
         Do::Attribute { attribute, name, to, lasting } => super::attributes::change(living, owner, attribute, &name, to, lasting),
-        Do::Value { .. } | Do::Worn { .. } | Do::WearOut { .. } | Do::Advancement { .. } | Do::Play { .. } | Do::Tell(_) | Do::Send { .. } | Do::Give(_) | Do::Sit(..) | Do::Sleep(_) | Do::StandUp | Do::Respawn(_) | Do::More(_) => {}
+        Do::Value { .. } | Do::Worn { .. } | Do::WearOut { .. } | Do::Advancement { .. } | Do::Play { .. } | Do::Tell(_) | Do::Send { .. } | Do::Give(_) | Do::Throw(..) | Do::Sit(..) | Do::Sleep(_) | Do::StandUp | Do::Respawn(_) | Do::More(_) => {}
     }
 }
 
@@ -407,6 +428,14 @@ impl EntityView<'_> {
     pub fn give(&self, item: super::values::Item) {
         self.ask(Ask::Give(item));
     }
+    /// Has it throw one of an item that's thrown (`ItemBuilder::throws`), where it looks, when the hook returns. None is taken from it.
+    pub fn throw(&self, item: super::values::Item) {
+        self.ask(Ask::Throw(item, None));
+    }
+    /// The same, at somebody, aimed a little higher the farther they are: a mob's shot.
+    pub fn throw_at(&self, item: super::values::Item, at: &EntityView<'_>) {
+        self.ask(Ask::Throw(item, Some(at.uuid())));
+    }
     /// Wears the item in a hand by `n` uses, when the hook returns, as using it does: Unbreaking spares some, it breaks at the end, and
     /// not in Creative.
     pub fn wear_out(&self, hand: Hand, n: i32) {
@@ -443,7 +472,25 @@ impl EntityView<'_> {
     pub fn sleep(&self, pos: super::hooks::Pos) {
         self.ask(Ask::Sleep(pos));
     }
-    /// Gets a player up from where they sit or sleep, when the hook returns.
+    /// Has it ride another entity, when the hook returns: a player on a mob, a mob on a mob. The other needs room: one place, or as many as
+    /// a mod's mob has seats (`.seat(..)`). Only a mod's `.rideable(..)` mob is steered.
+    pub fn ride(&self, on: &EntityView<'_>) {
+        self.more(super::asking::More::Ride(on.uuid()));
+    }
+    /// What it rides, a boat and a mob alike; not a block's seat (`sitting_on`).
+    #[must_use]
+    pub fn riding(&self) -> Option<EntityView<'static>> {
+        if super::seats::sitting_on(self.entity()).is_some() {
+            return None;
+        }
+        self.entity().vehicle().map(EntityView::shared)
+    }
+    /// Who rides it, the one in the first seat first.
+    #[must_use]
+    pub fn riders(&self) -> Vec<EntityView<'static>> {
+        self.entity().passengers().into_iter().map(EntityView::shared).collect()
+    }
+    /// Gets it up from where it sits or sleeps, or off what it rides, when the hook returns.
     pub fn stand_up(&self) {
         self.ask(Ask::StandUp);
     }

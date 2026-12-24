@@ -319,10 +319,11 @@ pub fn content_json(registered: &Registered, patches: &Patches) -> String {
         let egg = e.egg_of.as_ref().map_or_else(String::new, |mob| format!(", \"mob\": {}", json_text(&mob.to_string())));
         // Format 20: the block an item with a name of its own places; a block's own states and shapes.
         let places = e.places.as_ref().map_or_else(String::new, |block| format!(", \"places\": {}", json_text(&block.to_string())));
+        let throws = if registered.thrown.contains_key(&e.id) { ", \"thrown\": true" } else { "" };
         let own = e.own.as_ref().map_or_else(String::new, |own| format!(", \"own\": {own}"));
         let _ = writeln!(
             out,
-            "    {{ \"kind\": \"{kind}\", \"id\": {}, \"copy_of\": {}, \"looks_like\": {}, \"name\": {}{block}{light}{components}{egg}{places}{own} }}{comma}",
+            "    {{ \"kind\": \"{kind}\", \"id\": {}, \"copy_of\": {}, \"looks_like\": {}, \"name\": {}{block}{light}{components}{egg}{places}{throws}{own} }}{comma}",
             json_text(&e.id.to_string()),
             json_text(&e.copy_of.to_string()),
             json_text(&e.looks_like.to_string()),
@@ -441,7 +442,7 @@ fn worn_json(slots: &super::worn::Slots) -> serde_json::Value {
                 .map(|(a, how, amount)| serde_json::json!({ "attribute": a.key.to_string(), "how": how.name(), "amount": amount }))
                 .collect();
             let effects: Vec<_> = how.effects.iter().map(|(e, level)| serde_json::json!({ "effect": e.key.to_string(), "level": level + 1 })).collect();
-            serde_json::json!({ "item": how.item.to_string(), "slot": slots.defs[def].name, "only_one": how.spec.only_one, "modifiers": modifiers, "effects": effects })
+            serde_json::json!({ "item": how.item.to_string(), "slot": slots.defs[def].name, "only_one": how.spec.only_one, "glides": how.spec.glides, "modifiers": modifiers, "effects": effects })
         })
         .collect();
     serde_json::json!({ "slots": defs, "items": items })
@@ -698,7 +699,7 @@ mod tests {
         let files = read_zip(&b.bytes);
         assert_eq!(
             files.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["assets/gems/lang/en_us.json", "assets/gems/textures/item/ruby.png", "pack.mcmeta", "weld/content.json"]
+            ["assets/gems/items/ruby.json", "assets/gems/lang/en_us.json", "assets/gems/models/item/ruby.json", "assets/gems/textures/item/ruby.png", "pack.mcmeta", "weld/content.json"]
         );
         assert_eq!(files["assets/gems/textures/item/ruby.png"], b"png");
         let content: serde_json::Value = serde_json::from_slice(&files["weld/content.json"]).unwrap();

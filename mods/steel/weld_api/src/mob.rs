@@ -329,6 +329,7 @@ impl MobSounds {
 /// A mob being made, as both forms' builders collect it (its drops are the builder's own).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MobSpec {
+    pub(crate) ride: Option<RideSpec>,
     pub(crate) kind: MobKind,
     pub(crate) size: (f32, f32),
     pub(crate) eyes: Option<f32>,
@@ -348,6 +349,7 @@ pub struct MobSpec {
 impl Default for MobSpec {
     fn default() -> Self {
         Self {
+            ride: None,
             kind: MobKind::Creature,
             size: (0.6, 1.8),
             eyes: None,
@@ -364,6 +366,16 @@ impl Default for MobSpec {
             food: Vec::new(),
         }
     }
+}
+
+/// How a mob is ridden (step9l.md §9).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RideSpec {
+    /// Times its own; none when its rider only sits there.
+    pub(crate) speed: Option<f64>,
+    pub(crate) flies: bool,
+    /// How high above its feet, and how far before its middle.
+    pub(crate) seats: Vec<(f32, f32)>,
 }
 
 /// The mob builder's words, for a `self.spec`.
@@ -458,6 +470,25 @@ macro_rules! mob_words {
         /// the dark, also in caves. More than one is fine, each for its own biomes.
         pub fn spawn(mut self, spawn: Spawn) -> Self {
             self.spec.spawns.push(spawn);
+            self
+        }
+        /// A player who clicks it, not sneaking, gets on and steers it with the keys they walk with, at `speed` times its own (`.speed`). A
+        /// ridden mob goes as a horse of that speed does: 0.25 at 1.0 is about 10 blocks a second, at 0.45 as fast as a player walks. It
+        /// climbs whole blocks then. Sneaking gets off. Its `on_use` comes first: `true` there keeps them off (no saddle yet); young ones aren't
+        /// ridden.
+        pub fn rideable(mut self, speed: f64) -> Self {
+            self.spec.ride.get_or_insert_default().speed = Some(speed);
+            self
+        }
+        /// A seat: how high above its feet, and how far before its middle (below 0: behind), in blocks. The first one steers, if it's
+        /// `.rideable(..)`; else they only sit there. Without any there's one, on top of it.
+        pub fn seat(mut self, up: f32, forward: f32) -> Self {
+            self.spec.ride.get_or_insert_default().seats.push((up, forward));
+            self
+        }
+        /// Its rider flies it: where they look, and up with the jump key. No fall hurts it then, with a rider or without.
+        pub fn flies_ridden(mut self) -> Self {
+            self.spec.ride.get_or_insert_default().flies = true;
             self
         }
         /// What players read. Without it: its name in title case. An `entity.<mod>.<name>` in the mod's language files wins.

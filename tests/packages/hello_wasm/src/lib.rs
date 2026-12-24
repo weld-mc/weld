@@ -662,6 +662,21 @@ pub fn register(reg: &mut Registrar) {
     // A crop with seeds of another name (9l-7).
     let sprout = reg.block("tin_sprout").copy_of("minecraft:wheat").crop(1).drops(Loot::nothing()).register();
     reg.item("tin_seeds").copy_of("minecraft:wheat_seeds").places(sprout).register();
+    // Thrown, worn to glide with, ridden (9l-9).
+    let thrown = |t: weld_mod::thrown::ThrowBuilder| t.speed(2.0).spread(0.0).gravity(0.0).damage(3.0).sound("minecraft:entity.arrow.shoot");
+    let landed = |ev: &weld_mod::happenings::ProjectileHitEvent<'_>| {
+        let (Some(by), Some(hit)) = (ev.by(), ev.entity()) else { return };
+        by.tell(&format!("hit {} {} {}", hit.kind(), by.riding().is_some(), hit.riders().len()));
+        if by.riding().is_none() {
+            by.ride(&hit);
+        } else {
+            by.stand_up();
+            by.throw_at(Item::new("hello_wasm:tin_dart"), &hit);
+        }
+    };
+    reg.item("tin_dart").copy_of("minecraft:stick").throws(|t| thrown(t).on_hit(landed)).register();
+    reg.item("tin_wings").copy_of("minecraft:stick").durability(9).extra_slot("pouch", |w| w.glides()).register();
+    let _ = reg.animal("tin_steed").size(1.0, 1.2).rideable(1.5).seat(1.2, 0.3).seat(1.2, -0.5).flies_ridden().register();
 }
 
 /// More events (9l-6), each told to the players near. It only stops what no other test uses: a nether star, an endermite by command.

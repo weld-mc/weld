@@ -43,7 +43,7 @@ pub(in crate::mods::weld_api) fn pig(t: &Field, x: f64, z: f64) -> Arc<PigEntity
 pub(in crate::mods::weld_api) fn hook(t: &Field, f: impl FnOnce(&World<'_>)) {
     writes::open(100);
     f(&World { world: &t.world, owner: "weld_test", block: None });
-    writes::close().expect("few changes").apply(ModRef::of("example_gems"));
+    writes::close().expect("few changes").apply(ModRef::of("weld_test"));
 }
 
 fn close(a: f64, b: f64) -> bool {

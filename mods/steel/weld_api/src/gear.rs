@@ -35,7 +35,7 @@ use super::attributes::{Change, WornIn};
 use super::data::DataFile;
 use super::loot::{Tier, Tool};
 use super::sounds::did_you_mean;
-use super::{Registered, Registrar};
+use super::{Kind, Registered, Registrar};
 
 impl Gear {
     /// Vanilla's item of it in that tier.
@@ -319,19 +319,23 @@ fn worn_picture(id: &Identifier, layer: &str) -> String {
     format!("assets/{}/textures/entity/equipment/{layer}/{}.png", id.namespace, id.path)
 }
 
-/// Models of tools and armour that ship only their picture, and the file that names the pictures of worn armour.
+/// Models of items that ship only their picture, and the file that names the pictures of worn armour.
 pub(crate) fn add_files(registered: &Registered, files: &mut BTreeMap<String, Vec<u8>>) {
     let put = |files: &mut BTreeMap<String, Vec<u8>>, path: String, json: Value| {
         files.entry(path).or_insert_with(|| json.to_string().into_bytes());
     };
-    for made in &registered.gear {
-        let (owner, name) = (made.owner, &made.name);
+    for item in registered.client.iter().filter(|e| e.kind == Kind::Item) {
+        let (owner, name) = (&item.id.namespace, &item.id.path);
         // A model named by the mod has its definition already.
-        if files.contains_key(&format!("assets/{owner}/textures/item/{name}.png")) && !files.contains_key(&format!("assets/{owner}/items/{name}.json")) {
-            let parent = if made.gear.is_some_and(|g| !g.is_armor()) { "handheld" } else { "generated" };
+        let has = |path: String| files.contains_key(&format!("assets/{owner}/{path}"));
+        if (has(format!("textures/item/{name}.png")) || has(format!("models/item/{name}.json"))) && !has(format!("items/{name}.json")) {
+            let tool = registered.gear.iter().any(|m| m.owner == owner.as_ref() && m.name == name.as_ref() && m.gear.is_some_and(|g| !g.is_armor()));
+            let parent = if tool { "handheld" } else { "generated" };
             put(files, format!("assets/{owner}/models/item/{name}.json"), json!({ "parent": format!("minecraft:item/{parent}"), "textures": { "layer0": format!("{owner}:item/{name}") } }));
             put(files, format!("assets/{owner}/items/{name}.json"), json!({ "model": { "type": "minecraft:model", "model": format!("{owner}:item/{name}") } }));
         }
+    }
+    for made in &registered.gear {
         if let Some(id) = &made.worn_texture {
             let layers: serde_json::Map<String, Value> =
                 WORN.iter().filter(|l| files.contains_key(&worn_picture(id, l))).map(|l| ((*l).to_owned(), json!([{ "texture": id.to_string() }]))).collect();

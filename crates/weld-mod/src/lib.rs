@@ -414,7 +414,7 @@ pub mod happenings {
         static HOOKS: std::cell::RefCell<Vec<Handler>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    fn store(handler: impl Fn(&host::Happening) -> Verdict + Send + Sync + 'static) -> u32 {
+    pub(crate) fn store(handler: impl Fn(&host::Happening) -> Verdict + Send + Sync + 'static) -> u32 {
         HOOKS.with_borrow_mut(|v| {
             v.push(Box::new(handler));
             u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
@@ -1627,7 +1627,30 @@ pub mod events_ii {
         pub fn sleep(&self, pos: Pos) {
             self.ask(&host::EntityChange::Sleep(super::hooks::host_pos(pos)));
         }
-        /// Gets a player up from where they sit or sleep, when the hook returns.
+        /// Has it throw one of an item that's thrown (`ItemBuilder::throws`), where it looks, when the hook returns. None is taken from it.
+        pub fn throw(&self, item: super::Item) {
+            self.ask(&host::EntityChange::Throw((item.0, None)));
+        }
+        /// The same, at somebody, aimed a little higher the farther they are: a mob's shot.
+        pub fn throw_at(&self, item: super::Item, at: &Self) {
+            self.ask(&host::EntityChange::Throw((item.0, Some(at.0.uuid.clone()))));
+        }
+        /// Has it ride another entity, when the hook returns: a player on a mob, a mob on a mob. The other needs room: one place, or as many
+        /// as a mod's mob has seats (`.seat(..)`). Only a mod's `.rideable(..)` mob is steered.
+        pub fn ride(&self, on: &Self) {
+            self.ask(&host::EntityChange::Ride(on.0.uuid.clone()));
+        }
+        /// What it rides, a boat and a mob alike; not a block's seat (`sitting_on`).
+        #[must_use]
+        pub fn riding(&self) -> Option<Self> {
+            host::entity_rides(&self.0.uuid).map(Self)
+        }
+        /// Who rides it, the one in the first seat first.
+        #[must_use]
+        pub fn riders(&self) -> Vec<Self> {
+            host::entity_riders(&self.0.uuid).into_iter().map(Self).collect()
+        }
+        /// Gets it up from where it sits or sleeps, or off what it rides, when the hook returns.
         pub fn stand_up(&self) {
             self.ask(&host::EntityChange::StandUp);
         }
@@ -4133,7 +4156,7 @@ pub mod mobs {
     /// The same file as woven mods'.
     #[path = "../../../../mods/steel/weld_api/src/mob.rs"]
     mod words;
-    pub use words::{Goals, MobKind, MobSounds, MobSpec, ModMob, Order, Spawn, Targets};
+    pub use words::{Goals, MobKind, MobSounds, MobSpec, ModMob, Order, RideSpec, Spawn, Targets};
 
     type TickHook = Box<dyn Fn(&MobContext<'_>) + Send + Sync>;
     type UseHook = Box<dyn Fn(&MobUseContext<'_>) -> bool + Send + Sync>;
@@ -4201,6 +4224,7 @@ pub mod mobs {
                 monster: s.kind == MobKind::Monster,
                 animal: s.kind == MobKind::Animal,
                 food: s.food,
+                ride: s.ride.map(|r| host::RideParts { speed: r.speed, flies: r.flies, seats: r.seats }),
                 size: s.size,
                 eyes: s.eyes,
                 attributes: s.attributes,
@@ -4517,6 +4541,41 @@ pub mod gear {
     }
 }
 
+/// Things that are thrown (step9l.md): `reg.item("ruby_dart").throws(|t| t.damage(4.0).on_hit(|ev| ..))`.
+pub mod thrown {
+    use super::happenings::{self, ProjectileHitEvent};
+    use super::host;
+
+    /// The same file as woven mods'.
+    #[path = "../../../../mods/steel/weld_api/src/throw_model.rs"]
+    mod words;
+    pub use words::ThrowSpec;
+
+    /// How an item is thrown: what `.throws(|t| t..)` gets.
+    #[derive(Default)]
+    #[must_use]
+    pub struct ThrowBuilder {
+        spec: ThrowSpec,
+        on_hit: Option<u32>,
+    }
+    impl ThrowBuilder {
+        words::throw_words!();
+        /// Runs after it hit something, when the tick ends: `ev.entity()` or `ev.block()`, `ev.by()`, who threw it, and `ev.projectile()`, which is
+        /// gone by then, but knows where it was.
+        pub fn on_hit(mut self, hook: impl Fn(&ProjectileHitEvent<'_>) + Send + Sync + 'static) -> Self {
+            self.on_hit = Some(happenings::store(move |h| {
+                hook(&ProjectileHitEvent(h));
+                super::events::Verdict::Allow
+            }));
+            self
+        }
+        pub(crate) fn parts(self) -> host::ThrowParts {
+            let s = self.spec;
+            host::ThrowParts { speed: s.speed, spread: s.spread, gravity: s.gravity, damage: s.damage, sound: s.sound, on_hit: self.on_hit }
+        }
+    }
+}
+
 /// Extra slots to wear things in (step9k.md): `reg.item("ruby_ring")..extra_slot("ring", |w| w.modifier("minecraft:max_health", Change::Add, 4.0))`.
 pub mod worn {
     use std::cell::RefCell;
@@ -4617,6 +4676,7 @@ pub mod worn {
             host::WornParts {
                 keeps_on_death: s.keeps,
                 only_one: s.only_one,
+                glides: s.glides,
                 modifiers: s.modifiers.into_iter().map(|(attribute, how, amount)| (attribute, super::attributes::how(how), amount)).collect(),
                 effects: s.effects,
                 on_tick: self.every,
@@ -6954,6 +7014,13 @@ impl ItemBuilder {
     /// the eight agreed names (see `Registrar::extra_slot`), one of the mod's own, or another mod's as `"gems:socket"`.
     pub fn extra_slot(self, slot: &str, how: impl FnOnce(worn::WornBuilder) -> worn::WornBuilder) -> Self {
         self.inner.extra_slot(slot, &how(worn::WornBuilder::default()).parts());
+        self
+    }
+    /// A right-click throws it: `.throws(|t| t.speed(2.0).damage(4.0).on_hit(|ev| ..))`. It flies and falls as a snowball, looks like the
+    /// item, and one is used up. `player.throw(Item::new("gems:dart"))` throws one from code, any entity can. Start from `minecraft:snowball`,
+    /// or from anything that has no use of its own.
+    pub fn throws(self, how: impl FnOnce(thrown::ThrowBuilder) -> thrown::ThrowBuilder) -> Self {
+        self.inner.throws(&how(thrown::ThrowBuilder::default()).parts());
         self
     }
     /// Adds the item.

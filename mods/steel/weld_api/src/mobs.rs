@@ -63,7 +63,7 @@ use super::{ClientEntry, Kind, LookAlike, Registered, Registrar};
 mod words;
 pub(crate) use words::{Goal, Target};
 pub use super::mob_code::{MobContext, MobUseContext};
-pub use words::{Goals, MobKind, MobSounds, MobSpec, ModMob, Order, Spawn, Targets};
+pub use words::{Goals, MobKind, MobSounds, MobSpec, ModMob, Order, RideSpec, Spawn, Targets};
 
 /// What a mob has when its mod doesn't say.
 const BASE: [(&str, f64); 3] = [("max_health", 20.0), ("movement_speed", 0.25), ("attack_damage", 2.0)];
@@ -79,6 +79,8 @@ const STEP_VOLUME: f32 = 0.15;
 /// A mod's mob.
 #[derive(Debug)]
 pub struct MobDef {
+    /// How it's ridden.
+    pub(crate) ride: Option<RideSpec>,
     pub id: Identifier,
     /// Its mod.
     owner: &'static str,
@@ -247,6 +249,7 @@ impl<'r, 'a> MobBuilder<'r, 'a> {
         if code.tick.as_ref().is_some_and(|(every, _)| *every == 0) {
             errors.push("on_tick: every 0 ticks; at least 1".to_owned());
         }
+        errors.extend(spec.ride.as_ref().and_then(super::ride::check));
         for spawn in &spec.spawns {
             errors.extend(super::spawning::check(spawn, spec.despawns.unwrap_or(spec.kind == MobKind::Monster)));
         }
@@ -289,6 +292,7 @@ impl<'r, 'a> MobBuilder<'r, 'a> {
             step,
             ambient,
             of_mods,
+            ride: spec.ride,
             goals: spec.goals,
             targets,
             spawns: spec.spawns,
@@ -499,6 +503,10 @@ pub(crate) fn json(registered: &Registered) -> String {
         if m.code.used.is_some() {
             mob["used"] = json!(true);
         }
+        // Format 20: how it's ridden.
+        if let Some(ride) = &m.ride {
+            mob["ride"] = json!({ "speed": ride.speed, "flies": ride.flies, "seats": ride.seats });
+        }
         if m.animal() {
             let mut food: Vec<String> = m.eats.get().into_iter().flatten().map(ToString::to_string).collect();
             food.sort_unstable();
@@ -611,7 +619,10 @@ fn entity_type(key: Identifier, spec: &MobSpec, default_attributes: &'static [(&
         client_tracking_range: TRACKING_RANGE,
         update_interval: like.update_interval,
         track_deltas: like.track_deltas,
-        dimensions: spec.eyes.map_or_else(|| EntityDimensions::with_default_eye_height(width, height), |eyes| EntityDimensions::new(width, height, eyes)),
+        dimensions: super::ride::seated(
+            spec.eyes.map_or_else(|| EntityDimensions::with_default_eye_height(width, height), |eyes| EntityDimensions::new(width, height, eyes)),
+            spec.ride.as_ref(),
+        ),
         fixed: false,
         mob_category: if monster { MobCategory::Monster } else { MobCategory::Creature },
         spawn_placement: None,
@@ -748,6 +759,11 @@ impl ModMobEntity {
         self.def
     }
 
+    /// Whether its rider flies it.
+    fn flies(&self) -> bool {
+        self.def.ride.as_ref().is_some_and(|r| r.flies)
+    }
+
     pub(crate) const fn orders(&self) -> &SyncMutex<Orders> {
         &self.orders
     }
@@ -822,7 +838,22 @@ impl Entity for ModMobEntity {
     }
 
     fn base_tick(&self) {
+        if self.flies() {
+            self.reset_fall_distance();
+        }
         Mob::base_tick_mob(self);
+    }
+
+    fn controlling_passenger(&self) -> Option<SharedEntity> {
+        super::ride::steers(self).or_else(|| self.controlling_passenger_mob())
+    }
+
+    fn can_add_passenger(&self, _passenger: &dyn Entity) -> bool {
+        super::ride::has_room(self)
+    }
+
+    fn is_flying_vehicle(&self) -> bool {
+        self.flies()
     }
 
     fn dimensions_for_pose(&self, _pose: EntityPose) -> EntityDimensions {
@@ -841,7 +872,9 @@ impl Entity for ModMobEntity {
 
     #[expect(clippy::cast_possible_truncation, reason = "a step is a small number")]
     fn max_up_step(&self) -> f32 {
-        self.attributes().lock().get_value(vanilla_attributes::STEP_HEIGHT).unwrap_or(0.6) as f32
+        let step = self.attributes().lock().get_value(vanilla_attributes::STEP_HEIGHT).unwrap_or(0.6) as f32;
+        // As every ridden one, in its rider's game too.
+        if super::ride::steers(self).is_some() { step.max(1.0) } else { step }
     }
 
     fn sound_source(&self) -> SoundSource {
@@ -922,6 +955,15 @@ impl LivingEntity for ModMobEntity {
         LOOT_TABLES.by_key(&self.def.loot)
     }
 
+    fn tick_ridden(&self, controller: &Player, _ridden_input: DVec3) {
+        let (yaw, pitch) = controller.rotation();
+        self.set_rotation((yaw, pitch * 0.5));
+        self.base.set_old_yaw_to_current();
+        let yaw = self.rotation().0;
+        self.set_y_body_rot(yaw);
+        self.set_y_head_rot(yaw);
+    }
+
     fn server_ai_step(&self, entity: &SharedEntity) {
         Mob::mob_server_ai_step(self, entity);
     }
@@ -958,12 +1000,15 @@ impl Mob for ModMobEntity {
     fn mob_interact(&self, player: &Player, hand: InteractionHand) -> InteractionResult {
         // `SuccessServer`, as for a used block: the server sends the arm's swing.
         if mob_code::used(self, self.def.by, &self.def.code, player, hand) {
-            InteractionResult::SuccessServer
-        } else if self.def.animal() {
-            Animal::mob_interact_animal(self, player, hand)
-        } else {
-            InteractionResult::Pass
+            return InteractionResult::SuccessServer;
         }
+        if self.def.animal() {
+            let fed = Animal::mob_interact_animal(self, player, hand);
+            if fed != InteractionResult::Pass {
+                return fed;
+            }
+        }
+        if super::ride::gets_on(self, player) { InteractionResult::Success } else { InteractionResult::Pass }
     }
 
     fn finalize_spawn(&self, world: &Arc<World>, difficulty: DifficultyInstance, reason: EntitySpawnReason, group: Option<SpawnGroupData>) -> Option<SpawnGroupData> {
@@ -1091,6 +1136,9 @@ pub(crate) mod tests {
             })
             .on_use(|ctx| ctx.held().is("minecraft:brick") && ctx.take_held(2) > 0)
             .register();
+        reg.mob("test_steed").size(1.2, 1.4).rideable(1.0).register();
+        reg.animal("test_flier").food("minecraft:apple").rideable(2.0).flies_ridden().seat(1.5, 0.25).seat(1.5, -0.5).register();
+        reg.mob("test_cart").seat(0.5, 0.0).register();
         // Named as one of the game's, and with nothing said about it.
         reg.mob("cow").register();
     }
