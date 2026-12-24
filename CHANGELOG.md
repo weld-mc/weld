@@ -43,9 +43,16 @@ Design: `docs/design/step9l.md`.
 - **Loot for each player**: `ctx.world().loot_table(pos)` of a chest nobody opened, `.give_loot(table, pos, &player)` rolls it for one.
 - **Carrying**: `let held = reg.carried("held")`, then `ctx.world().pick_up_block(pos, &held, &player)`, `entity.pick_up(&held, &player)` and `.put_down(..)`: a
   chest with all in it, or a creature. It's saved with the player, and put down where they die.
+- **More events.** Asked before, where `Verdict::Cancel` stops it: `on_block_place` (`ev.positions()`: both halves), `on_explosion` (`ev.blocks()`,
+  `ev.spare(..)`, `ev.entities()`, `ev.spare_entity(..)`), `on_entity_spawn` (`ev.reason()`: an egg, a spawner, a command, breeding ..),
+  `on_entity_despawn`, `on_pickup` (items, arrows, experience; by mobs too), `on_projectile_hit`, `on_sleep`, `on_piston` (`ev.blocks()`), `on_fluid_flow`.
+  Told after: `on_item_dropped`, `on_crafted`, `on_woke`. `.across_chunks_only()` on pistons and fluids for land that belongs to someone.
+- `ev.open_menu(menu, "Title")` in `on_block_use` opens a mod's screen in place of a vanilla block's.
+- What such a handler changes in the world is done when the tick ends; an explosion that causes another can't go on for ever (16 in a tick).
 - **Weld Client** 0.1.15 (bundle format 20) is needed where a mod has such blocks.
 - Example Gems: a **ruby door**, a **ruby bloom**, a **ruby chair** (a click with wool lays a cushion on it), a **ruby lamp post**, a **ruby rail** and a **ruby bedroll**; **ruby bricks** with stairs, slab and wall, and
-  **gemwood**, a kind of wood; a **ruby staff**, **ruby gloves** that carry chests and creatures, and a **ruby compass** that finds a village.
+  **gemwood**, a kind of wood; a **ruby staff**, **ruby gloves** that carry chests and creatures, and a **ruby compass** that finds a village; ruby blocks
+  shield what touches them from explosions, and pistons can't move them.
 
 ## Next (branch `holiday`): Phase 2 step 9k, values on things and extra slots
 

@@ -475,6 +475,14 @@ pub mod weld_mod {
         pub use super::super::weld_api::dimensions::went::DimensionEvent;
     }
 
+    /// More events: placing, explosions, creatures that come and go, picking up, dropping, crafting, sleeping, pistons, fluids.
+    pub mod happenings {
+        pub use super::super::weld_api::happenings::{
+            Across, CraftedEvent, DespawnEvent, DroppedEvent, ExplosionEvent, FlowEvent, PickupEvent,
+            PistonEvent, PlaceEvent, ProjectileHitEvent, SleepEvent, SpawnEvent, WokeEvent,
+        };
+    }
+
     /// Commands (api.md 9d): `reg.command("gems").executes(..).then(literal("reset")..).register()`.
     pub mod commands {
         pub use super::super::weld_api::commands::{

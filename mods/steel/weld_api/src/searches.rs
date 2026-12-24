@@ -102,6 +102,9 @@ struct Search {
     player: Uuid,
     what: String,
     how: How,
+    /// Tests run beside each other: another one's tick, which doesn't know the player, leaves it be.
+    #[cfg(test)]
+    test: std::thread::ThreadId,
 }
 
 enum How {
@@ -132,7 +135,7 @@ impl World<'_> {
         let how = if structure { structures(self.world, what, from.into()).map(|s| How::Structure(Box::new(s))) } else { biomes(self.world, what, from) };
         match how {
             Ok(how) => {
-                searches.push(Search { def, player, what: what.to_owned(), how });
+                searches.push(Search { def, player, what: what.to_owned(), how, #[cfg(test)] test: std::thread::current().id() });
                 true
             }
             Err(why) => {
@@ -255,6 +258,11 @@ pub(crate) fn tick() {
     let mut going = Vec::new();
     let mut done = Vec::new();
     for mut search in all {
+        #[cfg(test)]
+        if search.test != std::thread::current().id() {
+            going.push(search);
+            continue;
+        }
         let Some(player) = super::saved::find_player(&search.player) else {
             match &mut search.how {
                 How::Biome { stop, .. } => stop.store(true, Ordering::Relaxed),

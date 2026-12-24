@@ -58,6 +58,7 @@ wasmtime::component::bindgen!({
         "weld:api/hooks.loot-event": LootCall,
         "weld:api/hooks.damage-event": DamageCall,
         "weld:api/hooks.hurt-event": HurtCall,
+        "weld:api/hooks.happening": HappeningCall,
         "weld:api/hooks.server-event": ServerCall,
         "weld:api/hooks.use-event": UseEventCall,
         "weld:api/hooks.chat-event": ChatCall,
@@ -465,6 +466,8 @@ enum Op {
     /// A handler of what searches find, and a place for what a player carries (0.1.19).
     Found(u32),
     Carried(String),
+    /// A handler of one of the events of `happenings` (0.1.19).
+    Happening(super::happenings::Kind, bool, u32),
     /// A saved data key (0.1.15).
     Data(super::saved::Scope, String),
     /// One of the mod's own permissions (0.1.16).
@@ -1862,6 +1865,25 @@ impl weld::api::registrar::Host for State {
     }
     fn on_found(&mut self, hook: u32) {
         self.ops.push(Op::Found(hook));
+    }
+    fn on_happening(&mut self, kind: weld::api::hooks::Happens, across: bool, hook: u32) {
+        use super::happenings::Kind as K;
+        use weld::api::hooks::Happens as H;
+        let kind = match kind {
+            H::Place => K::Place,
+            H::Explosion => K::Explosion,
+            H::Spawn => K::Spawn,
+            H::Despawn => K::Despawn,
+            H::Pickup => K::Pickup,
+            H::Dropped => K::Dropped,
+            H::Crafted => K::Crafted,
+            H::Hit => K::Hit,
+            H::Sleep => K::Sleep,
+            H::Woke => K::Woke,
+            H::Piston => K::Piston,
+            H::Flow => K::Flow,
+        };
+        self.ops.push(Op::Happening(kind, across, hook));
     }
     fn declare_carried(&mut self, name: String) {
         self.ops.push(Op::Carried(name));
@@ -3844,6 +3866,15 @@ event_host!(HostUseEvent, UseEventCall {
         let state = self.lent(&r).and_then(|c| c.2.map(|_| c.0.state))?;
         Some(self.lend(state))
     }
+    fn open_menu(&mut self, r: Resource<UseEventCall>, menu: u32, title: String) -> bool {
+        let owner = self.owner;
+        let Ok(c) = self.table.get_mut(&r) else { return false };
+        if !c.0.has_client || super::menus::of_mod(owner, menu).def().is_none() {
+            return false;
+        }
+        c.0.menu = Some((menu, title));
+        true
+    }
     fn entity(&mut self, r: Resource<UseEventCall>) -> Option<weld::api::hooks::EntityInfo> {
         self.lent(&r).and_then(|c| c.3.clone())
     }
@@ -3968,6 +3999,137 @@ pub(crate) fn call_found(live: Option<&mut Live>, n: u32, ev: &super::searches::
     let ((), MessageCall(call)): ((), MessageCall) = call_hook(live, "call-found", MessageCall(call), |c| (n, ev.what.to_owned(), found, c))?;
     deliver(ev.ctx.player, ev.ctx.owner, call, &ev.ctx.asked);
     Ok(())
+}
+
+/// What a WebAssembly handler of `happenings` is lent: copies, and what it spares.
+pub struct HappeningCall {
+    world: Arc<crate::world::World>,
+    owner: &'static str,
+    pos: super::hooks::Pos,
+    from: super::hooks::Pos,
+    who: Option<weld::api::hooks::EntityInfo>,
+    other: Option<weld::api::hooks::EntityInfo>,
+    by: Option<weld::api::hooks::EntityInfo>,
+    item: Held,
+    state: BlockView,
+    blocks: Vec<super::hooks::Pos>,
+    entities: Vec<weld::api::hooks::EntityInfo>,
+    face: Option<super::hooks::Face>,
+    number: f64,
+    word: &'static str,
+    on: bool,
+    by_mod: bool,
+    spared: Vec<super::hooks::Pos>,
+    spares_all: bool,
+    spared_entities: Vec<String>,
+}
+
+impl weld::api::hooks::HostHappening for State {
+    fn world(&mut self, r: Resource<HappeningCall>) -> Resource<WorldCall> {
+        let world = self.lent(&r).map(|c| WorldCall::event(&c.world, c.owner));
+        self.lend(WorldCall(world.and_then(|w| w.0)))
+    }
+    fn pos(&mut self, r: Resource<HappeningCall>) -> weld::api::hooks::Pos {
+        hook_wire::pos(self.lent(&r).map_or(super::hooks::Pos { x: 0, y: 0, z: 0 }, |c| c.pos))
+    }
+    fn from_pos(&mut self, r: Resource<HappeningCall>) -> weld::api::hooks::Pos {
+        hook_wire::pos(self.lent(&r).map_or(super::hooks::Pos { x: 0, y: 0, z: 0 }, |c| c.from))
+    }
+    fn who(&mut self, r: Resource<HappeningCall>) -> Option<weld::api::hooks::EntityInfo> {
+        self.lent(&r).and_then(|c| c.who.clone())
+    }
+    fn other(&mut self, r: Resource<HappeningCall>) -> Option<weld::api::hooks::EntityInfo> {
+        self.lent(&r).and_then(|c| c.other.clone())
+    }
+    fn by(&mut self, r: Resource<HappeningCall>) -> Option<weld::api::hooks::EntityInfo> {
+        self.lent(&r).and_then(|c| c.by.clone())
+    }
+    fn item(&mut self, r: Resource<HappeningCall>) -> Resource<Held> {
+        let item = self.lent(&r).map(|c| c.item.clone());
+        self.lend(item.unwrap_or_else(|| Held::new(steel_registry::item_stack::ItemStack::empty())))
+    }
+    fn state(&mut self, r: Resource<HappeningCall>) -> Resource<BlockView> {
+        let state = self.lent(&r).map_or_else(BlockView::air, |c| c.state);
+        self.lend(state)
+    }
+    fn blocks(&mut self, r: Resource<HappeningCall>) -> Vec<weld::api::hooks::Pos> {
+        self.lent(&r).map(|c| c.blocks.iter().map(|p| hook_wire::pos(*p)).collect()).unwrap_or_default()
+    }
+    fn entities(&mut self, r: Resource<HappeningCall>) -> Vec<weld::api::hooks::EntityInfo> {
+        self.lent(&r).map(|c| c.entities.clone()).unwrap_or_default()
+    }
+    fn face(&mut self, r: Resource<HappeningCall>) -> Option<weld::api::hooks::Face> {
+        self.lent(&r).and_then(|c| c.face).map(hook_wire::face)
+    }
+    fn number(&mut self, r: Resource<HappeningCall>) -> f64 {
+        self.lent(&r).map_or(0.0, |c| c.number)
+    }
+    fn word(&mut self, r: Resource<HappeningCall>) -> String {
+        self.lent(&r).map(|c| c.word.to_owned()).unwrap_or_default()
+    }
+    fn on(&mut self, r: Resource<HappeningCall>) -> bool {
+        self.lent(&r).is_some_and(|c| c.on)
+    }
+    fn by_mod(&mut self, r: Resource<HappeningCall>) -> bool {
+        self.lent(&r).is_some_and(|c| c.by_mod)
+    }
+    fn spare(&mut self, r: Resource<HappeningCall>, blocks: Vec<weld::api::hooks::Pos>) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.spared.extend(blocks.into_iter().map(|p| super::hooks::Pos { x: p.x, y: p.y, z: p.z }));
+        }
+    }
+    fn spare_all_blocks(&mut self, r: Resource<HappeningCall>) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.spares_all = true;
+        }
+    }
+    fn spare_entity(&mut self, r: Resource<HappeningCall>, id: String) {
+        if let Ok(c) = self.table.get_mut(&r) {
+            c.spared_entities.push(id);
+        }
+    }
+    fn drop(&mut self, _r: Resource<HappeningCall>) -> wasmtime::Result<()> {
+        Ok(())
+    }
+}
+
+/// A WebAssembly mod's handler number `n` of one of the events of `happenings`.
+pub(crate) fn call_happening(live: Option<&mut Live>, n: u32, ev: &super::happenings::Happening) -> Result<super::events::Verdict, String> {
+    use super::events_ii::EntityView;
+    let info = |e: &Option<crate::entity::SharedEntity>| e.as_deref().map(|e| entity_info(EntityView::inside(e)));
+    let explodes = ev.kind == super::happenings::Kind::Explosion;
+    let call = HappeningCall {
+        world: Arc::clone(&ev.world),
+        owner: ev.owner.get(),
+        pos: ev.pos.into(),
+        from: ev.from.into(),
+        who: info(&ev.who),
+        other: info(&ev.other),
+        by: info(&ev.by),
+        item: Held::new(ev.item.clone()),
+        state: BlockView { state: ev.state },
+        blocks: ev.blocks.iter().map(|p| (*p).into()).collect(),
+        entities: if explodes { ev.entities().into_iter().map(|e| entity_info(EntityView::shared(e))).collect() } else { Vec::new() },
+        face: ev.face.map(Into::into),
+        number: ev.number,
+        word: ev.word,
+        on: ev.on,
+        by_mod: ev.by_mod,
+        spared: Vec::new(),
+        spares_all: false,
+        spared_entities: Vec::new(),
+    };
+    let ((verdict,), call): ((weld::api::hooks::Verdict,), HappeningCall) = call_hook(live, "call-happening", call, |c| (n, c))?;
+    let mut spared = ev.spared.borrow_mut();
+    spared.extend(call.spared.into_iter().map(steel_utils::BlockPos::from));
+    if call.spares_all {
+        spared.extend(&ev.blocks);
+    }
+    ev.spared_entities.borrow_mut().extend(call.spared_entities.iter().filter_map(|id| id.parse::<uuid::Uuid>().ok()));
+    Ok(match verdict {
+        weld::api::hooks::Verdict::Allow => super::events::Verdict::Allow,
+        weld::api::hooks::Verdict::Cancel => super::events::Verdict::Cancel,
+    })
 }
 
 /// A package's place for what a player carries, by its short name.
@@ -4993,6 +5155,9 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
             Op::ClientMessage(channel, n) => super::messages::register(reg, &channel, super::hooks::Hook::Wasm(n)),
             Op::Found(n) => {
                 super::searches::register(reg, super::hooks::Hook::Wasm(n));
+            }
+            Op::Happening(kind, across, n) => {
+                super::happenings::add(&mut reg.events, reg.owner, kind, across, super::hooks::Hook::Wasm(n));
             }
             Op::Carried(name) => {
                 super::carried::register(reg, &name);

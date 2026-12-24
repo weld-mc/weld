@@ -98,7 +98,11 @@ fn held(entity: &dyn Entity, stacks: [ItemStack; 2]) -> Hands {
 impl<'a> EntityView<'a> {
     /// The player a hook is about (`ctx.player()`).
     pub(crate) fn player(player: &'a Player) -> Self {
-        Self { seen: Seen::Lent(player), hands: hands_inside(player) }
+        Self::inside(player)
+    }
+    /// Any entity, from inside a hook.
+    pub(crate) fn inside(entity: &'a dyn Entity) -> Self {
+        Self { seen: Seen::Lent(entity), hands: hands_inside(entity) }
     }
     pub(crate) fn entity(&self) -> &dyn Entity {
         match &self.seen {
@@ -454,6 +458,11 @@ impl UseEvent<'_> {
     pub fn give(&self, item: &str, count: i32) {
         self.asked.give(item, count);
     }
+    /// Opens one of the mod's screens for the player, in place of a block's own: answer `UseVerdict::Handled` after it. `false` when it can't:
+    /// the player has no Weld Client, the screen didn't register, or a block keeps it.
+    pub fn open_menu(&self, menu: super::menus::ModMenu, title: &str) -> bool {
+        self.asked.open_menu(self.player, menu, title)
+    }
     /// The player's world, to change it (applied unless a mod cancels the use).
     #[must_use]
     pub const fn world(&self) -> World<'_> {
@@ -775,6 +784,7 @@ pub fn server_tick<N, J>(server: &Arc<Server>, _next: &mut N, _saves: &mut J) ->
     TICKS.fetch_add(1, Ordering::Relaxed);
     super::settings_live::tick(server);
     super::searches::tick();
+    super::happenings::settle();
     let events = events()?;
     if !events.server_tick.is_empty() {
         events.server_event(&events.server_tick, "on_server_tick", server, 0);
@@ -836,6 +846,20 @@ pub fn entity_use(player: &Player, entity: &mut &dyn Entity, hand: &mut Interact
     use_result(player, *hand, verdict)
 }
 
+/// Sends the item in a hand again: the client has used it already.
+pub(crate) fn resend_hand(player: &Player, hand: InteractionHand) {
+    use crate::inventory::container::Container as _;
+    let (slot, stack) = {
+        let inventory = player.inventory.lock();
+        let slot = match hand {
+            InteractionHand::MainHand => usize::from(inventory.get_selected_slot()),
+            InteractionHand::OffHand => crate::player::player_inventory::PlayerInventory::SLOT_OFFHAND,
+        };
+        (slot, inventory.get_item(slot).clone())
+    };
+    player.send_packet(steel_protocol::packets::game::CSetPlayerInventory { slot: slot as i32, item_stack: stack });
+}
+
 /// What a use hook returns: SteelMC goes on for `Pass`; a cancel fails and resends the held slot (the client
 /// predicted a use: an item count, a bucket), `Handled` succeeds without SteelMC's own use.
 fn use_result(player: &Player, hand: InteractionHand, verdict: UseVerdict) -> Option<InteractionResult> {
@@ -843,16 +867,7 @@ fn use_result(player: &Player, hand: InteractionHand, verdict: UseVerdict) -> Op
         UseVerdict::Pass => None,
         UseVerdict::Handled => Some(InteractionResult::SuccessServer),
         UseVerdict::Cancel => {
-            use crate::inventory::container::Container as _;
-            let (slot, stack) = {
-                let inventory = player.inventory.lock();
-                let slot = match hand {
-                    InteractionHand::MainHand => usize::from(inventory.get_selected_slot()),
-                    InteractionHand::OffHand => crate::player::player_inventory::PlayerInventory::SLOT_OFFHAND,
-                };
-                (slot, inventory.get_item(slot).clone())
-            };
-            player.send_packet(steel_protocol::packets::game::CSetPlayerInventory { slot: slot as i32, item_stack: stack });
+            resend_hand(player, hand);
             Some(InteractionResult::Fail)
         }
     }

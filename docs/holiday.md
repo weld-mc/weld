@@ -90,6 +90,9 @@ Weld Client: `weld-client/build/libs/weld-client-0.1.15.jar` (branch `holiday` t
 | 83 | 9l-5 | Ruby compass: use it; right away again; sneaking | "The compass turns...", then where the nearest village is (`/locate structure #minecraft:village` says the same); "still turning"; the nearest ocean |
 | 84 | 9l-5 | Ruby gloves: on a chest with things in it, then on a block; on a cow | The chest is gone, nothing drops; it stands there with all in it, facing you. The cow too |
 | 85 | 9l-5 | Carry a chest, leave, join again, put it down; carry one and die | It comes along; it stands near where you died |
+| 86 | 9l-6 | Build a stone wall with one ruby block in it, set off TNT beside it | The ruby block and the blocks touching it stand; the rest goes as always |
+| 87 | 9l-6 | Push a ruby block with a piston; pull one with a sticky piston; then a stone block | The ruby block stays where it is (the piston doesn't come out; a sticky one's arm comes back alone); the stone moves |
+| 88 | 9l-6 | Craft a ruby block, one, then several with shift | A little experience for each |
 
 ## Decided by Claude meanwhile (easy to change)
 

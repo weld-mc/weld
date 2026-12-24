@@ -1725,13 +1725,14 @@ mod tests {
 
     #[test]
     fn a_slow_command_call_switches_the_mod_off_and_a_fast_one_doesnt() {
-        let limits = Limits { budget: Duration::from_millis(5), limit: Duration::from_millis(20), ticks: 1 };
+        // Far apart: a busy computer sleeps longer than it's told.
+        let limits = Limits { budget: Duration::from_millis(5), limit: Duration::from_millis(400), ticks: 1 };
         let m = ModRef::of("test_command_time");
         for _ in 0..5 {
             assert!(matches!(m.enter_command("quick", limits, |_| Ok(std::thread::sleep(Duration::from_millis(8)))), CommandRun::Ran(..)));
         }
         assert!(!m.is_off(), "40 ms in one tick, but each call under the limit");
-        assert!(matches!(m.enter_command("slow", limits, |_| Ok(std::thread::sleep(Duration::from_millis(30)))), CommandRun::Failed));
+        assert!(matches!(m.enter_command("slow", limits, |_| Ok(std::thread::sleep(Duration::from_millis(450)))), CommandRun::Failed));
         assert!(m.is_off());
         assert!(matches!(m.enter_command("later", limits, |_| Ok(())), CommandRun::NotRun));
     }

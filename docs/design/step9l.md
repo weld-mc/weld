@@ -164,6 +164,18 @@ As all before-events: the first `Cancel` ends the round, later mods aren't asked
 `.across_chunks_only()` on `on_piston` and `on_fluid_flow` for claims: asked only when a chunk's border is crossed.
 **Floods**: besides the 4,096 changes a call and 64 levels, a budget for a whole chain of events: 16 explosions, 256 spawns, 4,096 drops, said once in the log. `ev.by_mod()` as for breaks.
 
+**Built in 9l-6** (`happenings.rs`; one resource, one export for a package). Different from the table, all *(Claude's)*:
+
+- A handler *may* change the world; it's done when the tick ends (`happenings::settle`), so nothing changes in the middle of an explosion or a piston's push.
+  What's told after (`on_item_dropped`, `on_crafted`, `on_woke`) is told then too: no inventory is locked any more.
+- The flood budget is for a tick, not a chain: a chain goes over ticks now. 16 explosions, 256 creatures, 4,096 drops asked for by these handlers.
+- `on_entity_spawn` is about mobs only (items, arrows and orbs come by the thousand), not those that come with a chunk or are put down again.
+- A refused `on_projectile_hit` at an entity puts the projectile behind it. At a block it can't fly on: it's gone; an arrow sticks, and the block (a target, a
+  bell, a pot) doesn't notice.
+- A refused item can be asked about again after half a second, or somebody standing on it would ask 20 times a second.
+- `on_crafted` tells of the crafting grid and furnaces, where SteelMC counts what was made; not of the stonecutter, smithing table or anvil.
+- Mobs that go because the world is peaceful aren't asked about.
+
 ## 7. R: kinds of recipes
 
 ```rust

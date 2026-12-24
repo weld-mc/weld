@@ -104,6 +104,11 @@ pub(crate) fn queue(world: &Arc<World>, change: Change) {
     });
 }
 
+/// Whether a mod's changes are being done on this thread.
+pub(crate) fn is_applying() -> bool {
+    APPLYING.with_borrow(|a| !a.is_empty())
+}
+
 /// Whether a call that may write is running on this thread.
 pub(crate) fn is_open() -> bool {
     QUEUE.with_borrow(Option::is_some)
@@ -208,16 +213,17 @@ impl Writes {
                 }
                 Change::Tick { pos, block, delay } => w.world.schedule_block_tick_default(pos, block, delay),
                 Change::Drop { pos, stacks } => {
-                    for stack in stacks {
+                    for stack in stacks.into_iter().filter(|_| super::happenings::may_drop(1)) {
                         w.world.pop_resource(pos, stack);
                     }
                 }
-                Change::Loot { pos, table } => super::data::loot::drop_at(&w.world, owner.id(), pos, &table),
+                Change::Loot { pos, table } if super::happenings::may_drop(1) => super::data::loot::drop_at(&w.world, owner.id(), pos, &table),
                 Change::Items { from, to, item, n } => super::kept::moving::items(&w.world, from, to, item, n, w.by),
                 Change::Number { from, to, name, n } => super::kept::moving::amount(&w.world, from, to, &name, n),
                 Change::Sound { pos, sound, source, volume, pitch } => super::sounds::play(&w.world, pos, sound, source, volume, pitch),
                 Change::Particles(burst) => super::particles::send(&w.world, *burst),
-                Change::Spawn { pos, kind } => super::entities::spawn(&w.world, owner.id(), pos, kind),
+                Change::Spawn { pos, kind } if super::happenings::may_spawn() => super::entities::spawn(&w.world, owner.id(), pos, kind),
+                Change::Loot { .. } | Change::Spawn { .. } => {}
                 Change::World(what) => super::asking::apply(&w.world, *what),
                 Change::Entity { id, what } => super::entities::apply(&w.world, owner.id(), &id, *what),
                 Change::Data { slot, key, value } => super::saved::apply(Some(&w.world), slot, key, value),

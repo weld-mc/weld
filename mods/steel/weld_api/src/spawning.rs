@@ -260,7 +260,7 @@ fn make(world: &Arc<World>, mob: &MobDef, pos: BlockPos) -> bool {
         item_stack: None,
         user_is_operator: false,
     };
-    spawn_entity(world, request).is_ok()
+    super::happenings::by_nature(|| spawn_entity(world, request)).is_ok()
 }
 
 // ---- With new land ----

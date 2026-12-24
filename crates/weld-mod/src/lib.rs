@@ -47,6 +47,378 @@ mod block_states;
 #[path = "../../../mods/steel/weld_api/src/set_model.rs"]
 mod set_model;
 
+/// More events (step9l.md, 6): `reg.on_explosion(|ev| { ev.spare_all_blocks(); Verdict::Allow })`. What a handler changes in `ev.world()`, or on an
+/// entity, is done when the server's tick ends.
+pub mod happenings {
+    use super::events::Verdict;
+    use super::events_ii::EntityView;
+    use super::hooks::{Face, Held, Pos, State, World, host_pos, pos};
+    use super::asking::face;
+    use super::host_hooks as host;
+
+    /// An event's type over [`Happening`], with the calls all have.
+    macro_rules! event {
+        ($(#[$doc:meta])* $name:ident) => {
+            $(#[$doc])*
+            pub struct $name<'a>(pub(crate) &'a host::Happening);
+
+            impl $name<'_> {
+                /// The world, to ask anything; what's changed there is done when the server's tick ends.
+                #[must_use]
+                pub fn world(&self) -> World {
+                    World(self.0.world())
+                }
+                /// Whether a mod's change caused it: one that adds more of the same skips its own.
+                #[must_use]
+                pub fn by_mod(&self) -> bool {
+                    self.0.by_mod()
+                }
+            }
+        };
+    }
+
+    fn who(ev: &host::Happening) -> EntityView {
+        EntityView(ev.who().expect("this event has one"))
+    }
+
+    event!(
+        /// What `on_block_place` handlers get: a player is about to place a block.
+        PlaceEvent
+    );
+    impl PlaceEvent<'_> {
+        #[must_use]
+        pub fn player(&self) -> EntityView {
+            who(self.0)
+        }
+        /// Where; the lower half of two.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos())
+        }
+        /// All it will take up: both halves of a door or a bed.
+        #[must_use]
+        pub fn positions(&self) -> Vec<Pos> {
+            self.0.blocks().into_iter().map(pos).collect()
+        }
+        /// The block that will stand there.
+        #[must_use]
+        pub fn state(&self) -> State {
+            State(self.0.state())
+        }
+        /// The item it's placed from.
+        #[must_use]
+        pub fn held(&self) -> Held {
+            Held(self.0.item())
+        }
+    }
+
+    event!(
+        /// What `on_explosion` handlers get: its blocks are chosen, and nothing has happened yet. What mods spare adds up.
+        ExplosionEvent
+    );
+    impl ExplosionEvent<'_> {
+        /// Its middle.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos())
+        }
+        /// 4 for TNT, 3 for a creeper.
+        #[must_use]
+        pub fn power(&self) -> f32 {
+            self.0.number() as f32
+        }
+        /// What went off: a creeper, a lit TNT; `None` for a bed or a mod's.
+        #[must_use]
+        pub fn source(&self) -> Option<EntityView> {
+            self.0.who().map(EntityView)
+        }
+        /// Whose doing it is: the creeper, or who lit the TNT.
+        #[must_use]
+        pub fn by(&self) -> Option<EntityView> {
+            self.0.by().map(EntityView)
+        }
+        /// The blocks it will break; none for one that breaks nothing.
+        #[must_use]
+        pub fn blocks(&self) -> Vec<Pos> {
+            self.0.blocks().into_iter().map(pos).collect()
+        }
+        /// The entities it reaches.
+        #[must_use]
+        pub fn entities(&self) -> Vec<EntityView> {
+            self.0.entities().into_iter().map(EntityView).collect()
+        }
+        /// These blocks stay.
+        pub fn spare(&self, blocks: impl IntoIterator<Item = Pos>) {
+            self.0.spare(&blocks.into_iter().map(host_pos).collect::<Vec<_>>());
+        }
+        /// All blocks stay; it still hurts.
+        pub fn spare_all_blocks(&self) {
+            self.0.spare_all_blocks();
+        }
+        /// It neither hurts nor pushes this one.
+        pub fn spare_entity(&self, entity: &EntityView) {
+            self.0.spare_entity(&entity.uuid());
+        }
+    }
+
+    event!(
+        /// What `on_entity_spawn` handlers get: a creature is about to be in the world.
+        SpawnEvent
+    );
+    impl SpawnEvent<'_> {
+        /// The creature. It isn't in the world yet, so it can be asked but not changed.
+        #[must_use]
+        pub fn entity(&self) -> EntityView {
+            who(self.0)
+        }
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos())
+        }
+        /// How it comes: `"natural"`, `"spawn_egg"`, `"spawner"`, `"command"`, `"breeding"`, `"conversion"` (a pig struck by lightning), `"mod"`
+        /// (`world.spawn(..)`), or `"other"`.
+        #[must_use]
+        pub fn reason(&self) -> String {
+            self.0.word()
+        }
+    }
+
+    event!(
+        /// What `on_entity_despawn` handlers get: a mob is about to go because nobody is near.
+        DespawnEvent
+    );
+    impl DespawnEvent<'_> {
+        #[must_use]
+        pub fn entity(&self) -> EntityView {
+            who(self.0)
+        }
+    }
+
+    event!(
+        /// What `on_pickup` handlers get: a player, or a mob, is about to pick something up.
+        PickupEvent
+    );
+    impl PickupEvent<'_> {
+        /// Who.
+        #[must_use]
+        pub fn entity(&self) -> EntityView {
+            who(self.0)
+        }
+        /// The item; air for experience.
+        #[must_use]
+        pub fn item(&self) -> Held {
+            Held(self.0.item())
+        }
+        /// The experience in an orb; 0 for an item.
+        #[must_use]
+        pub fn xp(&self) -> i32 {
+            self.0.number() as i32
+        }
+        /// What lies there: a dropped item, an arrow or an orb.
+        #[must_use]
+        pub fn thing(&self) -> Option<EntityView> {
+            self.0.other().map(EntityView)
+        }
+    }
+
+    event!(
+        /// What `on_item_dropped` handlers get: a player threw something.
+        DroppedEvent
+    );
+    impl DroppedEvent<'_> {
+        #[must_use]
+        pub fn player(&self) -> EntityView {
+            who(self.0)
+        }
+        #[must_use]
+        pub fn item(&self) -> Held {
+            Held(self.0.item())
+        }
+        /// The item in the world.
+        #[must_use]
+        pub fn thing(&self) -> Option<EntityView> {
+            self.0.other().map(EntityView)
+        }
+    }
+
+    event!(
+        /// What `on_crafted` handlers get: a player took what a crafting grid, a furnace, a stonecutter or the like made.
+        CraftedEvent
+    );
+    impl CraftedEvent<'_> {
+        #[must_use]
+        pub fn player(&self) -> EntityView {
+            who(self.0)
+        }
+        /// What was made, and how many; by shift-click, an event for each time.
+        #[must_use]
+        pub fn item(&self) -> Held {
+            Held(self.0.item())
+        }
+    }
+
+    event!(
+        /// What `on_projectile_hit` handlers get: something thrown or shot is about to hit. Cancelled, it flies on through an entity. At a block it is
+        /// gone; an arrow sticks there, but the block doesn't notice.
+        ProjectileHitEvent
+    );
+    impl ProjectileHitEvent<'_> {
+        #[must_use]
+        pub fn projectile(&self) -> EntityView {
+            who(self.0)
+        }
+        /// Who threw or shot it.
+        #[must_use]
+        pub fn by(&self) -> Option<EntityView> {
+            self.0.by().map(EntityView)
+        }
+        /// The entity it hits.
+        #[must_use]
+        pub fn entity(&self) -> Option<EntityView> {
+            self.0.other().map(EntityView)
+        }
+        /// The block it hits, and which side of it.
+        #[must_use]
+        pub fn block(&self) -> Option<(Pos, Face)> {
+            self.0.face().map(|side| (pos(self.0.pos()), face(side)))
+        }
+    }
+
+    event!(
+        /// What `on_sleep` handlers get: a player is about to lie down.
+        SleepEvent
+    );
+    impl SleepEvent<'_> {
+        #[must_use]
+        pub fn player(&self) -> EntityView {
+            who(self.0)
+        }
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos())
+        }
+    }
+
+    event!(
+        /// What `on_woke` handlers get: a player got up.
+        WokeEvent
+    );
+    impl WokeEvent<'_> {
+        #[must_use]
+        pub fn player(&self) -> EntityView {
+            who(self.0)
+        }
+        /// Where they slept.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos())
+        }
+        /// Whether they slept long enough for the night to pass.
+        #[must_use]
+        pub fn slept_well(&self) -> bool {
+            self.0.on()
+        }
+    }
+
+    event!(
+        /// What `on_piston` handlers get: a piston is about to push or pull. A refused pull leaves the block; the arm comes back.
+        PistonEvent
+    );
+    impl PistonEvent<'_> {
+        /// The piston.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos())
+        }
+        /// Which way the blocks go.
+        #[must_use]
+        pub fn direction(&self) -> Face {
+            self.0.face().map_or(Face::Up, face)
+        }
+        /// The blocks it moves or breaks, where they are now.
+        #[must_use]
+        pub fn blocks(&self) -> Vec<Pos> {
+            self.0.blocks().into_iter().map(pos).collect()
+        }
+        /// Whether it pushes; otherwise a sticky one pulls.
+        #[must_use]
+        pub fn pushes(&self) -> bool {
+            self.0.on()
+        }
+    }
+
+    event!(
+        /// What `on_fluid_flow` handlers get: water or lava is about to flow into a block.
+        FlowEvent
+    );
+    impl FlowEvent<'_> {
+        /// Where it comes from.
+        #[must_use]
+        pub fn from(&self) -> Pos {
+            pos(self.0.from_pos())
+        }
+        /// Where it goes.
+        #[must_use]
+        pub fn pos(&self) -> Pos {
+            pos(self.0.pos())
+        }
+        /// The fluid, as its block: `ev.state().is("minecraft:lava")`.
+        #[must_use]
+        pub fn state(&self) -> State {
+            State(self.0.state())
+        }
+    }
+
+    /// `on_piston` and `on_fluid_flow` can be about a chunk's border alone.
+    pub struct Across {
+        kind: host::Happens,
+        hook: u32,
+        across: bool,
+    }
+
+    impl Across {
+        pub(crate) fn new(kind: host::Happens, handler: impl Fn(&host::Happening) -> Verdict + Send + Sync + 'static) -> Self {
+            Self { kind, hook: store(handler), across: false }
+        }
+        /// Asked only when it goes over a chunk's border: for land that belongs to someone by the chunk. Much cheaper for fluids.
+        pub fn across_chunks_only(mut self) {
+            self.across = true;
+        }
+    }
+
+    impl Drop for Across {
+        fn drop(&mut self) {
+            super::host::on_happening(self.kind, self.across, self.hook);
+        }
+    }
+
+    type Handler = Box<dyn Fn(&host::Happening) -> Verdict + Send + Sync>;
+
+    thread_local! {
+        static HOOKS: std::cell::RefCell<Vec<Handler>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn store(handler: impl Fn(&host::Happening) -> Verdict + Send + Sync + 'static) -> u32 {
+        HOOKS.with_borrow_mut(|v| {
+            v.push(Box::new(handler));
+            u32::try_from(v.len() - 1).expect("fewer than 4 billion hooks")
+        })
+    }
+
+    pub(crate) fn add(kind: host::Happens, across: bool, handler: impl Fn(&host::Happening) -> Verdict + Send + Sync + 'static) {
+        super::host::on_happening(kind, across, store(handler));
+    }
+
+    #[doc(hidden)]
+    pub fn __call_happening(n: u32, ev: &host::Happening) -> host::Verdict {
+        let ran = HOOKS.with_borrow(|v| v.get(n as usize).map(|h| h(ev)));
+        match ran.unwrap_or_else(|| panic!("the server asked for event handler {n}, which this mod never registered")) {
+            Verdict::Allow => host::Verdict::Allow,
+            Verdict::Cancel => host::Verdict::Cancel,
+        }
+    }
+}
+
 /// Asking the world and its entities (step9l.md): `ctx.world().is_day()`, `.biome(pos)`, `.entities_near(pos, 8.0).players().list()`,
 /// `ctx.player().looks_at(5.0)`, `.food()`; and more to change: `.explosion(pos, 3.0).explode()`, `.push(0.0, 0.5, 0.0)`.
 pub mod asking {
@@ -66,7 +438,7 @@ pub mod asking {
     fn corner(at: Pos) -> Vec3 {
         Vec3::new(f64::from(at.x) + 0.5, f64::from(at.y), f64::from(at.z) + 0.5)
     }
-    const fn face(side: host::Face) -> Face {
+    pub(crate) const fn face(side: host::Face) -> Face {
         match side {
             host::Face::Down => Face::Down,
             host::Face::Up => Face::Up,
@@ -1567,6 +1939,11 @@ pub mod events_ii {
         /// Gives the player `count` of an item, unless a mod cancels the use.
         pub fn give(&self, item: &str, count: i32) {
             self.0.give(item, count);
+        }
+        /// Opens one of the mod's screens for the player, in place of a block's own: answer `UseVerdict::Handled` after it. `false` when it
+        /// can't: the player has no Weld Client, or the screen didn't register.
+        pub fn open_menu(&self, menu: super::menus::ModMenu, title: &str) -> bool {
+            self.0.open_menu(menu.0, title)
         }
         /// The player's world, to change it (applied unless a mod cancels the use).
         #[must_use]
@@ -5730,6 +6107,63 @@ impl Registrar {
         host::on_client_message(channel, messages::store(hook));
     }
 
+    /// Before a player's block is placed: `Verdict::Cancel` leaves it in their hand (`happenings`).
+    pub fn on_block_place(&mut self, handler: impl Fn(&happenings::PlaceEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        happenings::add(host_hooks::Happens::Place, false, move |h| handler(&happenings::PlaceEvent(h)));
+    }
+    /// Before an explosion does anything: `ev.spare(blocks)` and `ev.spare_entity(..)` keep some whole, `Verdict::Cancel` stops all of it.
+    pub fn on_explosion(&mut self, handler: impl Fn(&happenings::ExplosionEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        happenings::add(host_hooks::Happens::Explosion, false, move |h| handler(&happenings::ExplosionEvent(h)));
+    }
+    /// Before a creature is new in the world; `ev.reason()` says how it comes. Not asked for ones that come with a chunk.
+    pub fn on_entity_spawn(&mut self, handler: impl Fn(&happenings::SpawnEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        happenings::add(host_hooks::Happens::Spawn, false, move |h| handler(&happenings::SpawnEvent(h)));
+    }
+    /// Before a mob goes because nobody is near: `Verdict::Cancel` keeps it.
+    pub fn on_entity_despawn(&mut self, handler: impl Fn(&happenings::DespawnEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        happenings::add(host_hooks::Happens::Despawn, false, move |h| handler(&happenings::DespawnEvent(h)));
+    }
+    /// Before a player, or a mob, picks up an item, an arrow or experience. Asked again and again while they stand there.
+    pub fn on_pickup(&mut self, handler: impl Fn(&happenings::PickupEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        happenings::add(host_hooks::Happens::Pickup, false, move |h| handler(&happenings::PickupEvent(h)));
+    }
+    /// Before something thrown or shot hits: `Verdict::Cancel` lets it fly on through an entity; at a block it's gone, and an arrow only sticks.
+    pub fn on_projectile_hit(&mut self, handler: impl Fn(&happenings::ProjectileHitEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        happenings::add(host_hooks::Happens::Hit, false, move |h| handler(&happenings::ProjectileHitEvent(h)));
+    }
+    /// Before a player lies down, once a bed (or a mod's own) would let them.
+    pub fn on_sleep(&mut self, handler: impl Fn(&happenings::SleepEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        happenings::add(host_hooks::Happens::Sleep, false, move |h| handler(&happenings::SleepEvent(h)));
+    }
+    /// After a player threw an item, when the tick ends.
+    pub fn on_item_dropped(&mut self, handler: impl Fn(&happenings::DroppedEvent<'_>) + Send + Sync + 'static) {
+        happenings::add(host_hooks::Happens::Dropped, false, move |h| {
+            handler(&happenings::DroppedEvent(h));
+            events::Verdict::Allow
+        });
+    }
+    /// After a player took what a grid, a furnace or the like made, when the tick ends.
+    pub fn on_crafted(&mut self, handler: impl Fn(&happenings::CraftedEvent<'_>) + Send + Sync + 'static) {
+        happenings::add(host_hooks::Happens::Crafted, false, move |h| {
+            handler(&happenings::CraftedEvent(h));
+            events::Verdict::Allow
+        });
+    }
+    /// After a player got up, when the tick ends; `ev.slept_well()`: for the whole night.
+    pub fn on_woke(&mut self, handler: impl Fn(&happenings::WokeEvent<'_>) + Send + Sync + 'static) {
+        happenings::add(host_hooks::Happens::Woke, false, move |h| {
+            handler(&happenings::WokeEvent(h));
+            events::Verdict::Allow
+        });
+    }
+    /// Before a piston pushes or pulls. A refused pull leaves the blocks, and the arm comes back.
+    pub fn on_piston(&mut self, handler: impl Fn(&happenings::PistonEvent<'_>) -> events::Verdict + Send + Sync + 'static) -> happenings::Across {
+        happenings::Across::new(host_hooks::Happens::Piston, move |h| handler(&happenings::PistonEvent(h)))
+    }
+    /// Before water or lava flows into a block. Asked very often: `.across_chunks_only()` where that's enough.
+    pub fn on_fluid_flow(&mut self, handler: impl Fn(&happenings::FlowEvent<'_>) -> events::Verdict + Send + Sync + 'static) -> happenings::Across {
+        happenings::Across::new(host_hooks::Happens::Flow, move |h| handler(&happenings::FlowEvent(h)))
+    }
     /// Runs `hook` with what the mod's searches find, a moment after `ctx.world().find_biome(&search, "minecraft:desert", pos, &player)` or
     /// `find_structure`. One can serve many searches: `ev.what()` says which.
     pub fn on_found(&mut self, hook: impl Fn(&asking::FoundEvent<'_>) + Send + Sync + 'static) -> asking::ModSearch {
@@ -6675,6 +7109,9 @@ macro_rules! export {
             }
             fn call_found(hook: u32, what: ::std::string::String, found: ::std::option::Option<($crate::bindings::weld::api::hooks::Pos, ::std::string::String)>, ctx: &$crate::bindings::weld::api::hooks::MessageContext) {
                 $crate::asking::__call_found(hook, what, found, ctx)
+            }
+            fn call_happening(hook: u32, ev: &$crate::bindings::weld::api::hooks::Happening) -> $crate::bindings::weld::api::hooks::Verdict {
+                $crate::happenings::__call_happening(hook, ev)
             }
             fn call_entity_damage(hook: u32, ev: &$crate::bindings::weld::api::hooks::DamageEvent) -> $crate::bindings::weld::api::hooks::Verdict {
                 $crate::events_ii::__call_entity_damage(hook, ev)

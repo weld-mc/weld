@@ -213,10 +213,8 @@ fn edge_edits(lines: &LineIndex, f: &FnRef, h: &Hook, by_value_self: bool) -> Re
     for input in &f.sig.inputs {
         match input {
             syn::FnArg::Receiver(_) => {
-                if by_value_self && at == At::Head {
-                    bail!("`head` on a method taking `self` by value isn't supported yet");
-                }
-                args.push("self".to_string());
+                // The body still needs a `self` it owns, so the hook only looks at it.
+                args.push(if by_value_self && at == At::Head { "&self" } else { "self" }.to_string());
             }
             syn::FnArg::Typed(pt) => {
                 let syn::Pat::Ident(pi) = &*pt.pat else {
@@ -679,7 +677,7 @@ trait Living {
 impl Tick for Food { fn tick(&mut self, amount: f32) -> i32 { 0 } }
 impl Id { fn found(&self) -> u32 { let Some(id) = find(self) else { return 0 }; id } }
 impl Id { fn chain(&self) -> u32 { self.raw().max(1) } }
-impl Id { fn shared(self: &Arc<Self>, n: i32) -> bool { n > 0 } }
+impl Id { fn shared(self: &Arc<Self>, n: i32) -> bool { n > 0 } fn owned(self: Arc<Self>, n: i32) -> bool { n > 0 } }
 pub static FOODS: LazyLock<Foods> = LazyLock::new(|| {
     let mut foods = Foods::new();
     foods
@@ -756,6 +754,10 @@ pub static FOODS: LazyLock<Foods> = LazyLock::new(|| {
         assert!(head.contains("if let Some(__weld_ret) = m::hook(self, &mut n) { return __weld_ret; }"), "{head}");
         let tail = weave(&base("tail", "").replace("Food::tick", "Id::shared")).unwrap();
         assert!(tail.contains("m::hook(self, &mut __weld_r)"), "{tail}");
+        // Taken by value (`self: Arc<Self>`), a `head` hook looks at it; what comes later can't.
+        let head = weave(&base("head", "").replace("Food::tick", "Id::owned")).unwrap();
+        assert!(head.contains("if let Some(__weld_ret) = m::hook(&self, &mut n) { return __weld_ret; }"), "{head}");
+        assert!(weave(&base("tail", "").replace("Food::tick", "Id::owned")).is_err());
     }
 
     #[test]

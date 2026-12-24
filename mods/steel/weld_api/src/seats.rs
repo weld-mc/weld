@@ -190,6 +190,9 @@ pub(crate) fn sleep(player: &Player, pos: BlockPos) -> Result<(), String> {
         player.send_overlay_message(&why);
         return Ok(());
     }
+    if !super::happenings::sleeps(player, pos) {
+        return Ok(());
+    }
     player.set_sleep_counter(0);
     if let Err(e) = player.start_sleeping(pos) {
         return Err(e.to_string());

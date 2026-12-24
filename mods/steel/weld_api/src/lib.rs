@@ -82,6 +82,7 @@ pub mod entities;
 pub mod events;
 pub mod features;
 pub mod events_ii;
+pub mod happenings;
 pub mod loot_event;
 pub mod hooks;
 pub mod hud;
@@ -1262,6 +1263,67 @@ impl<'a> Registrar<'a> {
     /// `channel`, in the sending player's tick. Answer with `ctx.send_to_client(..)`.
     pub fn on_client_message(&mut self, channel: &str, hook: impl Fn(&messages::MessageContext<'_>, &[u8]) + Send + Sync + 'static) {
         messages::register(self, channel, hooks::Hook::Native(std::sync::Arc::new(hook)));
+    }
+
+    /// Before a player's block is placed: `Verdict::Cancel` leaves it in their hand (`happenings`).
+    pub fn on_block_place(&mut self, handler: impl Fn(&happenings::PlaceEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        self.happens(happenings::Kind::Place, move |h| handler(&happenings::PlaceEvent(h)));
+    }
+    /// Before an explosion does anything: `ev.spare(blocks)` and `ev.spare_entity(..)` keep some whole, `Verdict::Cancel` stops all of it.
+    pub fn on_explosion(&mut self, handler: impl Fn(&happenings::ExplosionEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        self.happens(happenings::Kind::Explosion, move |h| handler(&happenings::ExplosionEvent(h)));
+    }
+    /// Before a creature is new in the world; `ev.reason()` says how it comes. Not asked for ones that come with a chunk.
+    pub fn on_entity_spawn(&mut self, handler: impl Fn(&happenings::SpawnEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        self.happens(happenings::Kind::Spawn, move |h| handler(&happenings::SpawnEvent(h)));
+    }
+    /// Before a mob goes because nobody is near: `Verdict::Cancel` keeps it.
+    pub fn on_entity_despawn(&mut self, handler: impl Fn(&happenings::DespawnEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        self.happens(happenings::Kind::Despawn, move |h| handler(&happenings::DespawnEvent(h)));
+    }
+    /// Before a player, or a mob, picks up an item, an arrow or experience. Asked again and again while they stand there.
+    pub fn on_pickup(&mut self, handler: impl Fn(&happenings::PickupEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        self.happens(happenings::Kind::Pickup, move |h| handler(&happenings::PickupEvent(h)));
+    }
+    /// Before something thrown or shot hits: `Verdict::Cancel` lets it fly on through an entity; at a block it's gone, and an arrow only sticks.
+    pub fn on_projectile_hit(&mut self, handler: impl Fn(&happenings::ProjectileHitEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        self.happens(happenings::Kind::Hit, move |h| handler(&happenings::ProjectileHitEvent(h)));
+    }
+    /// Before a player lies down, once a bed (or a mod's own) would let them.
+    pub fn on_sleep(&mut self, handler: impl Fn(&happenings::SleepEvent<'_>) -> events::Verdict + Send + Sync + 'static) {
+        self.happens(happenings::Kind::Sleep, move |h| handler(&happenings::SleepEvent(h)));
+    }
+    /// After a player threw an item, when the tick ends.
+    pub fn on_item_dropped(&mut self, handler: impl Fn(&happenings::DroppedEvent<'_>) + Send + Sync + 'static) {
+        self.happens(happenings::Kind::Dropped, move |h| {
+            handler(&happenings::DroppedEvent(h));
+            events::Verdict::Allow
+        });
+    }
+    /// After a player took what a grid, a furnace or the like made, when the tick ends.
+    pub fn on_crafted(&mut self, handler: impl Fn(&happenings::CraftedEvent<'_>) + Send + Sync + 'static) {
+        self.happens(happenings::Kind::Crafted, move |h| {
+            handler(&happenings::CraftedEvent(h));
+            events::Verdict::Allow
+        });
+    }
+    /// After a player got up, when the tick ends; `ev.slept_well()`: for the whole night.
+    pub fn on_woke(&mut self, handler: impl Fn(&happenings::WokeEvent<'_>) + Send + Sync + 'static) {
+        self.happens(happenings::Kind::Woke, move |h| {
+            handler(&happenings::WokeEvent(h));
+            events::Verdict::Allow
+        });
+    }
+    /// Before a piston pushes or pulls. A refused pull leaves the blocks, and the arm comes back.
+    pub fn on_piston(&mut self, handler: impl Fn(&happenings::PistonEvent<'_>) -> events::Verdict + Send + Sync + 'static) -> happenings::Across<'_> {
+        happenings::Across { def: self.happens(happenings::Kind::Piston, move |h| handler(&happenings::PistonEvent(h))) }
+    }
+    /// Before water or lava flows into a block. Asked very often: `.across_chunks_only()` where that's enough.
+    pub fn on_fluid_flow(&mut self, handler: impl Fn(&happenings::FlowEvent<'_>) -> events::Verdict + Send + Sync + 'static) -> happenings::Across<'_> {
+        happenings::Across { def: self.happens(happenings::Kind::Flow, move |h| handler(&happenings::FlowEvent(h))) }
+    }
+    fn happens(&mut self, kind: happenings::Kind, handler: impl Fn(&happenings::Happening) -> events::Verdict + Send + Sync + 'static) -> &mut happenings::Def {
+        happenings::add(&mut self.events, self.owner, kind, false, hooks::Hook::Native(std::sync::Arc::new(handler)))
     }
 
     /// Runs `hook` with what the mod's searches find, a moment after `ctx.world().find_biome(&search, "minecraft:desert", pos, &player)` or

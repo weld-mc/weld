@@ -327,7 +327,7 @@ pub(crate) fn spawn(world: &Arc<World>, owner: &str, pos: steel_utils::BlockPos,
         item_stack: None,
         user_is_operator: false,
     };
-    match spawn_entity(world, request) {
+    match super::happenings::from_mod(|| spawn_entity(world, request)) {
         Ok(_) | Err(EntitySpawnError::Peaceful) => {}
         Err(e) => log::warn!("[Weld API] `{owner}`: no {} at {} {} {}: {e:?}", kind.key, pos.x(), pos.y(), pos.z()),
     }

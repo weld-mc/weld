@@ -366,7 +366,7 @@ pub(crate) enum Change {
 /// Does a queued change.
 pub(crate) fn apply(world: &Arc<SteelWorld>, what: Change) {
     match what {
-        Change::Explode(blast) => {
+        Change::Explode(blast) if super::happenings::may_explode() => {
             let by = blast.by.and_then(|id| entities::find_in(world, &id));
             let how = match &by {
                 _ if blast.spares_blocks => ExplosionInteraction::None,
@@ -378,6 +378,7 @@ pub(crate) fn apply(world: &Arc<SteelWorld>, what: Change) {
             options.damage_source = by.map(|by| DamageSource::explosion(None, Some(by)));
             world.explode(options);
         }
+        Change::Explode(_) => {}
         Change::Grow(pos) => grow(world, pos),
         Change::Carry(carry) => super::carried::apply(world, &carry),
         Change::Loot { table, pos, player } => loot(world, &table, pos, &player),

@@ -1935,3 +1935,232 @@ target = "RespawnConfigFile::dimension"
 file = "steel-core/src/player/player_data_storage/mod.rs"
 visibility = "crate"
 target = "EnderPearlFile::world"
+
+# More events (src/happenings.rs, step9l.md 6).
+[[widen]]
+file = "steel-core/src/player/mod.rs"
+visibility = "crate"
+target = "sleep"
+
+[[inject]]
+file = "steel-core/src/behavior/items/block_item.rs"
+target = "BlockItem::place_with_policy"
+at = "before"
+call = "place_block"
+count = 1
+call_args = true
+hook = "crate::mods::weld_api::happenings::block_place"
+
+[[inject]]
+file = "steel-core/src/world/explosion/server.rs"
+target = "ServerExplosion::explode"
+at = "after"
+call = "calculate_exploded_positions"
+count = 1
+hook = "crate::mods::weld_api::happenings::explosion"
+
+[[inject]]
+file = "steel-core/src/world/explosion/server.rs"
+target = "ServerExplosion::explode"
+at = "before"
+call = "hurt_entities"
+count = 1
+hook = "crate::mods::weld_api::happenings::explosion_goes_on"
+
+[[inject]]
+file = "steel-core/src/world/explosion/server/entity_effects.rs"
+target = "ServerExplosion::hurt_entities"
+at = "after"
+call = "get_entities_in_aabb_matching"
+count = 1
+hook = "crate::mods::weld_api::happenings::explosion_spares"
+
+[[inject]]
+file = "steel-core/src/world/explosion/mod.rs"
+target = "World::explode"
+at = "before"
+call = "is_small"
+count = 1
+hook = "crate::mods::weld_api::happenings::explosion_is_told"
+
+[[inject]]
+file = "steel-core/src/world/entity_management.rs"
+target = "World::try_add_entity"
+at = "head"
+hook = "crate::mods::weld_api::happenings::entity_spawn"
+
+[[inject]]
+file = "steel-core/src/world/entity_management.rs"
+target = "World::try_add_fresh_entity_with_passengers"
+at = "head"
+hook = "crate::mods::weld_api::happenings::entity_spawn"
+
+[[inject]]
+file = "steel-core/src/command/builtins/summon.rs"
+target = "create_entity"
+at = "wrap"
+call = "try_add_fresh_entity_with_passengers"
+count = 1
+hook = "crate::mods::weld_api::happenings::from_command"
+
+[[inject]]
+file = "steel-core/src/block_entity/entities/spawner/base_spawner.rs"
+target = "BaseSpawner::server_tick"
+at = "wrap"
+call = "try_add_fresh_entity_with_passengers"
+count = 1
+hook = "crate::mods::weld_api::happenings::from_spawner"
+
+[[inject]]
+file = "steel-core/src/behavior/items/spawn_egg.rs"
+target = "SpawnEggItem::spawn_mob"
+at = "wrap"
+call = "spawn_entity"
+count = 1
+hook = "crate::mods::weld_api::happenings::from_egg"
+
+[[inject]]
+file = "steel-core/src/behavior/items/spawn_egg.rs"
+target = "SpawnEggItem::spawn_offspring"
+at = "wrap"
+call = "add_spawned_entity"
+count = 1
+hook = "crate::mods::weld_api::happenings::from_egg"
+
+[[inject]]
+file = "steel-core/src/inventory/slots/furnace_slots.rs"
+target = "FurnaceResultSlot::check_take_achievements"
+at = "before"
+call = "award_stat_with_count"
+count = 1
+fn_args = true
+call_args = true
+hook = "crate::mods::weld_api::happenings::crafted"
+
+[[inject]]
+file = "steel-core/src/inventory/slots/result_slot.rs"
+target = "ResultSlot::check_take_achievements"
+at = "before"
+call = "award_stat_with_count"
+count = 1
+fn_args = true
+call_args = true
+hook = "crate::mods::weld_api::happenings::crafted"
+
+[[inject]]
+file = "steel-core/src/entity/animal.rs"
+target = "Animal::spawn_child_from_breeding"
+at = "wrap"
+call = "try_add_entity"
+count = 1
+hook = "crate::mods::weld_api::happenings::from_breeding"
+
+[[inject]]
+file = "steel-core/src/entity/conversion.rs"
+target = "convert_to"
+at = "wrap"
+call = "try_add_entity"
+count = 1
+hook = "crate::mods::weld_api::happenings::from_conversion"
+
+[[inject]]
+file = "steel-core/src/entity/mob/mod.rs"
+target = "Mob::check_mob_despawn"
+at = "after"
+call = "remove_when_far_away"
+count = 2
+hook = "crate::mods::weld_api::happenings::entity_despawn"
+
+[[inject]]
+file = "steel-core/src/entity/entities/objects/items/item_entity.rs"
+target = "ItemEntity::try_pickup"
+at = "before"
+call = "get_item"
+count = 1
+fn_args = true
+hook = "crate::mods::weld_api::happenings::item_pickup"
+
+[[inject]]
+file = "steel-core/src/entity/entities/objects/items/experience_orb.rs"
+target = "ExperienceOrbEntity::try_pickup"
+at = "before"
+call = "set_take_xp_delay"
+count = 1
+fn_args = true
+hook = "crate::mods::weld_api::happenings::xp_pickup"
+
+[[inject]]
+file = "steel-core/src/entity/projectile/arrow.rs"
+target = "AbstractArrow::arrow_try_pickup"
+at = "head"
+hook = "crate::mods::weld_api::happenings::arrow_pickup"
+
+[[inject]]
+file = "steel-core/src/entity/mob/mod.rs"
+target = "Mob::pick_up_item"
+at = "head"
+hook = "crate::mods::weld_api::happenings::mob_pickup"
+
+[[inject]]
+file = "steel-core/src/player/player_inventory/player_handlers.rs"
+target = "Player::drop_item"
+at = "tail"
+hook = "crate::mods::weld_api::happenings::item_dropped"
+
+[[inject]]
+file = "steel-core/src/entity/projectile/mod.rs"
+target = "Projectile::hit_target_or_deflect_self"
+at = "head"
+hook = "crate::mods::weld_api::happenings::projectile_hit"
+
+[[inject]]
+file = "steel-core/src/entity/projectile/mod.rs"
+target = "Projectile::projectile_on_hit_block"
+at = "wrap"
+call = "on_projectile_hit"
+count = 1
+hook = "crate::mods::weld_api::happenings::block_notices"
+
+[[inject]]
+file = "steel-core/src/player/sleep.rs"
+target = "Player::start_sleep_in_bed"
+at = "before"
+call = "set_sleep_counter"
+count = 1
+fn_args = true
+hook = "crate::mods::weld_api::happenings::bed_sleep"
+
+[[inject]]
+file = "steel-core/src/player/sleep.rs"
+target = "Player::stop_sleep_in_bed"
+at = "head"
+hook = "crate::mods::weld_api::happenings::woke"
+
+[[inject]]
+file = "steel-core/src/behavior/blocks/redstone/piston/base.rs"
+target = "PistonBaseBlock::move_blocks"
+at = "after"
+call = "to_vec"
+count = 2
+hook = "crate::mods::weld_api::happenings::piston_moves"
+
+[[inject]]
+file = "steel-core/src/behavior/blocks/redstone/piston/base.rs"
+target = "PistonBaseBlock::move_blocks"
+at = "before"
+call = "push_direction"
+count = 1
+fn_args = true
+hook = "crate::mods::weld_api::happenings::piston"
+
+[[inject]]
+file = "steel-core/src/fluid/flowing_fluid.rs"
+target = "FlowingFluid::spread_to"
+at = "head"
+hook = "crate::mods::weld_api::happenings::flows"
+
+[[inject]]
+file = "steel-core/src/fluid/fluids/lava.rs"
+target = "<LavaFluid as FlowingFluid>::spread_to"
+at = "head"
+hook = "crate::mods::weld_api::happenings::flows"

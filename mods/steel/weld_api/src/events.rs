@@ -484,6 +484,8 @@ pub(crate) struct Events {
     pub(crate) worn_changed: Vec<(ModRef, Hook<Arc<super::worn_code::WornHook>>)>,
     pub(crate) dimension_changed: Vec<(ModRef, Hook<super::dimensions::went::DimensionHandler>)>,
     pub(crate) advancement: Vec<(ModRef, Hook<super::advancements::AdvancementHandler>)>,
+    /// By kind (`happenings`).
+    pub(crate) happenings: [Vec<super::happenings::Def>; super::happenings::KINDS],
 }
 
 /// The run's handlers, fixed when registration ends (`freeze`).

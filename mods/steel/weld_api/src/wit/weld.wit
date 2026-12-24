@@ -741,6 +741,48 @@ interface hooks {
         tell: func(player-id: string, message: string);
     }
 
+    /// More events (0.1.19). Told after it happened: `dropped`, `crafted`, `woke`; the others are asked before.
+    enum happens { place, explosion, spawn, despawn, pickup, dropped, crafted, hit, sleep, woke, piston, flow }
+
+    /// What `on-happening` gets (0.1.19): what each kind fills in is said with it.
+    resource happening {
+        /// To ask anything; what's changed there is done when the server's tick ends.
+        %world: func() -> %world;
+        /// Where: the block placed, the explosion's middle, the block hit, slept on, flowed into; the piston; else where the entity is.
+        pos: func() -> pos;
+        /// Where a fluid comes from.
+        from-pos: func() -> pos;
+        /// Who or what it's about: the player, the creature that comes or goes, the projectile, what exploded.
+        who: func() -> option<entity-info>;
+        /// What lies there to be picked up, was dropped, or is hit.
+        other: func() -> option<entity-info>;
+        /// Who threw it, or whose doing an explosion is.
+        by: func() -> option<entity-info>;
+        /// The item placed, picked up, dropped or crafted; else air.
+        item: func() -> held-item;
+        /// The block to be placed, hit or slept on; a fluid's.
+        state: func() -> block-state;
+        /// All a placed block takes up; what an explosion breaks; what a piston moves or breaks.
+        blocks: func() -> list<pos>;
+        /// Whom an explosion reaches.
+        entities: func() -> list<entity-info>;
+        /// The side hit; which way a piston moves blocks.
+        face: func() -> option<face>;
+        /// An explosion's power; an orb's experience.
+        number: func() -> f64;
+        /// How a creature comes: "natural", "spawn_egg", "spawner", "command", "breeding", "conversion", "mod", "other".
+        word: func() -> string;
+        /// Whether a piston pushes; whether a player slept long enough for the night to pass.
+        on: func() -> bool;
+        /// Whether a mod's change caused it.
+        by-mod: func() -> bool;
+        /// These blocks survive an explosion.
+        spare: func(blocks: list<pos>);
+        spare-all-blocks: func();
+        /// An explosion doesn't touch this entity (its uuid).
+        spare-entity: func(id: string);
+    }
+
     /// What `on-entity-damaged` (a hit landed) and `on-entity-death` (it died) get (0.1.14).
     resource hurt-event {
         entity: func() -> entity-info;
@@ -777,6 +819,8 @@ interface hooks {
         give: func(item: string, count: s32);
         %world: func() -> %world;
         break-block-as-player: func(pos: pos);
+        /// Opens one of the mod's screens (0.1.19), titled `title`, unless a mod cancels the use. False when it can't.
+        open-menu: func(menu: u32, title: string) -> bool;
     }
 
     /// What `on-chat` gets (0.1.14): a player's chat line (signed: read only).
@@ -919,7 +963,7 @@ interface hooks {
 /// Handles (`u32`) are this mod's own blocks and items, numbered as registered.
 interface registrar {
     use loot.{loot-node, tool, tier};
-    use hooks.{change-how};
+    use hooks.{change-how, happens};
 
     /// Adds an attribute, `<mod id>:<name>` (0.1.19): its value where nothing changed it, its range, who has it, and its name
     /// in tooltips. Returns its full name.
@@ -1478,6 +1522,8 @@ interface registrar {
     on-client-message: func(channel: string, hook: u32);
     /// A handler of what searches find (0.1.19), run through `call-found`.
     on-found: func(hook: u32);
+    /// A handler of one of `happens` (0.1.19), run through `call-happening`. `across`: only when it goes over a chunk's border (piston, flow).
+    on-happening: func(kind: happens, across: bool, hook: u32);
     /// A place on a player for a block or creature they carry (0.1.19).
     declare-carried: func(name: string);
     /// This mod's id.
@@ -1496,7 +1542,7 @@ world weld-mod {
     import hooks;
     use hooks.{pos, block-state, placing-context, use-context, drops-context, placed-context, neighbor-context, tick-context, block-context, used, drops};
     use hooks.{break-event, broken-event, placed-event, joined-event, left-event, verdict, loot-event, menu-context, key-context, message-context};
-    use hooks.{damage-event, hurt-event, server-event, use-event, use-verdict, chat-event, player-event};
+    use hooks.{damage-event, hurt-event, server-event, use-event, use-verdict, chat-event, player-event, happens, happening};
     use hooks.{command-event, suggest-context, effect-context, worn-context, mob-context, mob-use-context};
     use registrar.{other-block};
 
@@ -1546,6 +1592,8 @@ world weld-mod {
     export call-client-message: func(hook: u32, data: list<u8>, ctx: borrow<message-context>);
     /// What a search found (0.1.19): what was searched, the place and which of a tag it is; none when there's none in reach.
     export call-found: func(hook: u32, what: string, found: option<tuple<pos, string>>, ctx: borrow<message-context>);
+    /// One of `on-happening`'s handlers (0.1.19). The verdict of what is told after it happened isn't looked at.
+    export call-happening: func(hook: u32, ev: borrow<happening>) -> verdict;
     /// Step 9b's events (0.1.14), by handler number.
     export call-entity-damage: func(hook: u32, ev: borrow<damage-event>) -> verdict;
     export call-entity-damaged: func(hook: u32, ev: borrow<hurt-event>);

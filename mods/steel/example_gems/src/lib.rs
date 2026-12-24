@@ -695,6 +695,24 @@ pub fn register(reg: &mut Registrar) {
         }
         UseVerdict::Handled
     });
+
+    // Ruby blocks are stubborn: an explosion leaves them and what touches them whole, and no piston moves them.
+    reg.on_explosion(|ev| {
+        let world = ev.world();
+        let ruby = |p: Pos| world.block_at(p).is("example_gems:ruby_block");
+        ev.spare(ev.blocks().into_iter().filter(|p| ruby(*p) || sides(*p).into_iter().any(ruby)));
+        Verdict::Allow
+    });
+    reg.on_piston(|ev| {
+        let world = ev.world();
+        if ev.blocks().iter().any(|p| world.block_at(*p).is("example_gems:ruby_block")) { Verdict::Cancel } else { Verdict::Allow }
+    });
+    // Making one teaches something.
+    reg.on_crafted(|ev| {
+        if ev.item().is("example_gems:ruby_block") {
+            ev.player().give_xp(5 * ev.item().count());
+        }
+    });
 }
 
 /// Which of `sides` a face looks at.

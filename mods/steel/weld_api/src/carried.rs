@@ -225,7 +225,7 @@ fn put_down(world: &Arc<SteelWorld>, player: &Player, key: &str, pos: BlockPos) 
             }
             nbt.insert("Pos", NbtTag::List(NbtList::Double(vec![at.x, at.y, at.z])));
             let loaded = load_entity_recursive_owned(world, &nbt, EntitySpawnReason::Load, |_| {}).ok_or("this server doesn't know it, or it's a monster in Peaceful")?;
-            add_spawned_entity(world, loaded.root).map_err(|e| format!("{e:?}"))?;
+            super::happenings::not_new(|| add_spawned_entity(world, loaded.root)).map_err(|e| format!("{e:?}"))?;
         }
     }
     saved::apply(None, slot(player), key, None);

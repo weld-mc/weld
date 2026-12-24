@@ -641,6 +641,87 @@ pub fn register(reg: &mut Registrar) {
     reg.migrate_rename("old_tin", &wood);
     let _ = reg.block("tin_beam").copy_of("minecraft:oak_log").vanilla_behavior().drops(Loot::nothing()).strips_to("tin_post").grows_tree("minecraft:oak").register();
     let _ = reg.block("tin_post").copy_of("minecraft:oak_log").vanilla_behavior().drops(Loot::nothing()).register();
+    more_events(reg);
+}
+
+/// More events (9l-6), each told to the players near. It only stops what no other test uses: a nether star, an endermite by command.
+fn more_events(reg: &mut Registrar) {
+    fn tell(world: &World, pos: Pos, what: &str) {
+        for player in world.entities_near(pos, 24.0).players().list() {
+            player.tell(what);
+        }
+    }
+    reg.on_block_place(|ev| {
+        let all = ev.positions().len();
+        if ev.state().is("minecraft:dragon_egg") && ev.held().is("minecraft:dragon_egg") {
+            ev.player().tell(&format!("place {all} {}", ev.pos().y));
+            return Verdict::Cancel;
+        }
+        Verdict::Allow
+    });
+    reg.on_explosion(|ev| {
+        let world = ev.world();
+        ev.spare(ev.blocks().into_iter().filter(|p| world.block_at(*p).is("minecraft:sponge")));
+        for player in ev.entities().iter().filter(|e| e.kind() == "minecraft:player") {
+            ev.spare_entity(player);
+        }
+        tell(&world, ev.pos(), &format!("explosion {} {} {}", ev.power(), ev.source().is_some() || ev.by().is_some(), ev.by_mod()));
+        Verdict::Allow
+    });
+    reg.on_entity_spawn(|ev| {
+        if ev.entity().kind() == "minecraft:endermite" && ev.reason() == "command" {
+            tell(&ev.world(), ev.pos(), "no endermites");
+            return Verdict::Cancel;
+        }
+        Verdict::Allow
+    });
+    reg.on_entity_despawn(|ev| if ev.entity().custom_name().as_deref() == Some("Tin") { Verdict::Cancel } else { Verdict::Allow });
+    reg.on_pickup(|ev| {
+        if ev.item().is("minecraft:nether_star") {
+            ev.entity().tell(&format!("pickup {} {}", ev.xp(), ev.thing().is_some()));
+            return Verdict::Cancel;
+        }
+        Verdict::Allow
+    });
+    reg.on_item_dropped(|ev| {
+        if ev.item().is("minecraft:nether_star") {
+            ev.player().tell(&format!("dropped {}", ev.thing().is_some()));
+        }
+    });
+    reg.on_crafted(|ev| {
+        if ev.item().is("minecraft:nether_star") {
+            ev.player().tell(&format!("crafted {}", ev.item().count()));
+        }
+    });
+    reg.on_projectile_hit(|ev| {
+        if ev.projectile().kind() == "minecraft:egg" {
+            let (by, entity) = (ev.by().is_some(), ev.entity().map(|e| e.kind()));
+            tell(&ev.world(), ev.projectile().pos(), &format!("hit {by} {entity:?} {:?}", ev.block().map(|(at, side)| (at.y, side))));
+            return Verdict::Cancel;
+        }
+        Verdict::Allow
+    });
+    reg.on_sleep(|ev| {
+        ev.player().tell(&format!("sleep {}", ev.pos().y));
+        Verdict::Allow
+    });
+    reg.on_woke(|ev| ev.player().tell(&format!("woke {} {}", ev.pos().y, ev.slept_well())));
+    reg.on_piston(|ev| {
+        let world = ev.world();
+        if ev.blocks().iter().any(|p| world.block_at(*p).is("minecraft:sponge")) {
+            tell(&world, ev.pos(), &format!("piston {:?} {} {}", ev.direction(), ev.blocks().len(), ev.pushes()));
+            return Verdict::Cancel;
+        }
+        Verdict::Allow
+    });
+    reg.on_fluid_flow(|ev| {
+        if ev.world().block_at(Pos { y: ev.pos().y - 1, ..ev.pos() }).is("minecraft:sponge") {
+            tell(&ev.world(), ev.pos(), &format!("{} {}", ev.state().block(), ev.pos().x - ev.from().x));
+            return Verdict::Cancel;
+        }
+        Verdict::Allow
+    })
+    .across_chunks_only();
 }
 
 /// Every question to the world and its entities, and every change, once (9l-5). A wrong answer leaves the player's game mode as it was.
